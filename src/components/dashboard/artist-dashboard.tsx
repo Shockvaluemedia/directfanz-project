@@ -6,6 +6,7 @@ import { useSession } from 'next-auth/react';
 import {
   ChartBarIcon,
   ChatBubbleLeftIcon,
+  ChatBubbleLeftRightIcon,
   CogIcon,
   PlusIcon,
   EyeIcon,
@@ -181,6 +182,19 @@ export default function ArtistDashboard() {
               stats: 'In-person events',
             },
           ]),
+      // Fan boards are parked until launch (see src/lib/parked-features.ts).
+      ...(isFeatureParked('discussions') || !session?.user?.id
+        ? []
+        : [
+            {
+              title: 'Fan Board',
+              description: 'Talk with your members, pin and lock threads',
+              href: `/board/${session.user.id}`,
+              icon: ChatBubbleLeftRightIcon,
+              color: 'bg-violet-500',
+              stats: 'Members-only discussion',
+            },
+          ]),
       {
         title: 'Messages',
         description: 'Chat with your fans',
@@ -239,7 +253,7 @@ export default function ArtistDashboard() {
         stats: 'Configure pricing',
       },
     ],
-    [stats]
+    [stats, session?.user?.id]
   );
 
   const statCards = useMemo(

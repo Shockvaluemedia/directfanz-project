@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { DROP_STATUS, toPublicDrop } from '@/lib/drops';
 import { listUpcomingParties } from '@/lib/parties';
 import { MembershipView } from '@/components/stage/membership-view';
+import { isFeatureParked } from '@/lib/parked-features';
 import {
   getActiveTier,
   getDropMedia,
@@ -75,6 +76,7 @@ export default async function MembershipPage({ params }: MembershipPageProps) {
         )
       )}
       parties={parties}
+      boardHref={isFeatureParked('discussions') ? null : `/board/${artist.id}`}
     />
   );
 }
