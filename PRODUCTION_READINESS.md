@@ -1,197 +1,121 @@
-# DirectFanz — Production Readiness Report
+# DirectFanz — Production Readiness
 
-_Production Trust Sprint • authoritative status document_
-
-This report supersedes every older doc that claims the platform is
-"PRODUCTION READY", "LIVE", or "COMPLETE". Where this file and another doc
-disagree, this file is correct.
+**As of 2026-12-11.** Branch checked: `integration-testing` at `8b51747`
+(merge of #61). This file takes precedence over every other status doc
+(see `AGENTS.md`). Older docs that say "95% ready", "LIVE", or name Vercel as
+the platform (`NEXT_STEPS.md`, `PRODUCTION_STATUS_REPORT.md`) are out of date.
 
 ## Verdict
 
-**Not launch-ready yet, but materially closer.** The build, test suite, CI, and
-several serious security holes are fixed. A handful of **launch blockers**
-remain — most importantly, production secrets that were committed to the repo
-must be rotated, and the password-reset/email flow is a non-functional stub.
-Do not put real artists or fans on this until the blockers below are cleared.
+**Not launch-ready.** Nothing is deployed from this repo: no hosting target
+has been chosen or provisioned, and the Vercel workflow skips because its
+secrets are not set. Code-side, most of the July blockers are fixed. What is
+left: sign-in brute-force protection (#55), high `npm audit` advisories, and
+owner actions (secret rotation, hosting, production config).
 
-## Quality gates (local, this branch)
+## Launch blockers
 
-| Gate            | Status | Notes                                                        |
-| --------------- | ------ | ------------------------------------------------------------ |
-| `npm run typecheck` | ✅ pass | clean                                                    |
-| `npm run lint:check` | ✅ pass | warnings only                                           |
-| `npm test`      | ✅ pass | 55 suites, 684 passing, 1 skipped (was 9 suites / 28 failing) |
-| `npm audit`     | ⚠️ improved | 0 critical (was 2); 4 production high remain, all needing major upgrades. CI blocks on critical and reports highs. |
-| `npm run build` | ✅ pass | now build-safe with placeholder env (see below)              |
+| Item | Status | Evidence | Owner |
+| --- | --- | --- | --- |
+| Leaked secrets (`NEXTAUTH_SECRET`, `JWT_SECRET`, `ENCRYPTION_KEY`, DB password) rotated; sessions invalidated; resets forced for accounts in the old committed `*.db` files | **Unverified.** Nothing in the repo shows it happened | Values remain in git history | Owner |
+| Sign-in rate limit and account lockout | **Open.** The `/api/auth/*` limiter in `src/middleware.ts` still uses test values (100/min, burst and adaptive off). `AuthSecurityManager` in `src/lib/auth-security.ts` is not called from the sign-in path | [#55](https://github.com/Shockvaluemedia/directfanz-project/pull/55) (draft, being finished) | Engineering |
+| High `npm audit` advisories (11 high, 0 critical) | **Open.** The Security Scanning "Dependency Audit" job fails on `integration-testing` | `.github/workflows/security.yml`; fix PR in preparation | Engineering |
+| Hosting target chosen and provisioned | **Open.** Undecided; nothing provisioned | [#56](https://github.com/Shockvaluemedia/directfanz-project/pull/56) (draft) | Owner |
+| Production database migrated (Prisma migrations through `20261124000001_release_costs`) | **Open.** No production database is confirmed | `prisma/migrations/`; [#58](https://github.com/Shockvaluemedia/directfanz-project/pull/58) (draft) | Owner + Engineering |
+| Production services configured (Stripe live keys and webhook, SendGrid sender, Redis, private S3 bucket, IVS key pair) | **Unverified** | `.env.example`, `docs/stripe-webhooks.md`, `docs/aws-s3-setup.md` | Owner |
+| `ALLOW_SIMULATED_SUBSCRIPTIONS` unset or `false` in production | **Unverified** (no production environment exists to check). If unset, code fails closed in production | `src/lib/subscription-mode.ts` | Owner |
 
-## What was fixed this sprint
+## Done and verified in code
 
-### Security — routes & access control
+Checked by reading code on `integration-testing`. None of this has been
+exercised in a production environment.
 
-- **Deleted the entire test/debug/demo surface** that shipped to production: 18
-  pages (`/test`, `/test-auth*`, `/test-signin`, `/debug/websocket`,
-  `/ui-showcase`, `/home-demo`, `/simple-demo`, `/features-demo`,
-  `/upload-simple`, `/css-test`, `/minimal-test`, `/page-simple`,
-  `/simple-signin`, …), 4 backup homepage files, and 3 API routes
-  (`/api/test-new`, `/api/simple-upload` fake-upload stub, `/api/content-example`).
-- **`/api/admin/change-role`** — replaced the `x-test-admin: true` header
-  "auth" with a real authenticated-admin check (`getServerSession` + DB
-  `role === 'ADMIN'`) and made it actually perform an audited role update.
-- **`/api/admin/database/performance`** — was **completely unauthenticated**
-  (data exposure + DB-stress DoS + optimization mutations). Now gated behind an
-  admin check on both GET and POST.
-- **`/api/admin/dashboard/stats`** — removed a hardcoded email backdoor
-  (`admin@directfan.com`) that granted admin to anyone who registered that address.
-- **`/api/admin/metrics`** and **`/api/ai/admin`** — fixed role checks that
-  compared against lowercase `'admin'` (the DB enum is `'ADMIN'`).
+- **Password reset is real.** It uses hashed, single-use, expiring tokens,
+  sends email, rate-limits by IP and by email, and gives the same reply for
+  known and unknown addresses. Merged in #49. See
+  `src/app/api/auth/forgot-password/route.ts`,
+  `src/app/api/auth/reset-password/route.ts`, and `src/lib/password-reset.ts`.
+- **Stripe webhooks are idempotent.** Events are claimed by `event.id` in the
+  `stripe_webhook_events` table. Duplicates are skipped and events already in
+  progress return 409. See `src/lib/stripe-webhook-idempotency.ts` and
+  `src/app/api/payments/webhooks/route.ts`. Stripe Connect events are bound to
+  their account.
+- **Simulated subscriptions fail closed** in production unless
+  `ALLOW_SIMULATED_SUBSCRIPTIONS=true` is set explicitly
+  (`src/lib/subscription-mode.ts`).
+- **Storage uses a private S3 bucket with short-lived signed links** (#59,
+  `src/lib/storage/`). Gated media goes through a proxy (#52). A dry-run-first
+  Blob→S3 copy script is in `scripts/migrate-blob-to-s3.ts`. `@vercel/blob` is
+  no longer a runtime dependency. `next.config.js` still whitelists the Blob
+  image host.
+- **Payments portal:** the connected account comes from the member's own
+  membership on the server (`src/app/api/payments/portal/route.ts`).
+- **Content access checks `currentPeriodEnd`** (`src/lib/content-access.ts`).
+- **Server-side page gate** for `/dashboard`, `/profile`, `/messages`,
+  `/studio`, `/upload`, and `/settings` (session-cookie check in
+  `src/middleware.ts`).
+- **Next.js 15.5.x and patched next-auth** (#50, #53, #48). The critical audit
+  gate in CI passes.
+- **Product additions merged in November:** purchases, drops, presale,
+  memberships, 10% platform fee, fan list, marketing feed, listening parties on
+  Amazon IVS, video releases, and release cost report (#54, #57, #60, #61, #62).
+  This adds a dependency on AWS (S3, IVS), whichever host is chosen.
+- **July trust-sprint fixes are still in place:** test/debug routes removed,
+  admin role checks, upload path-traversal fix, no fallback JWT secret, and the
+  content search paywall bypass closed.
 
-### Security — auth, uploads, payments, content
+## Remaining risks (not blockers, should be fixed)
 
-- **`/api/auth/login`** — removed the hardcoded `'fallback-secret'` JWT signing
-  key; it now fails closed if no real secret is configured (a known key lets
-  anyone forge admin tokens).
-- **`/api/upload`** — was unauthenticated and wrote the **client-supplied
-  filename straight into a filesystem path** (path traversal → arbitrary file
-  write). Now requires an authenticated session, generates server-side random
-  filenames, and validates MIME type + size against an allowlist before writing.
-- **`streaming-auth`** — stream-URL HMAC no longer falls back to an empty
-  signing key (which made signatures forgeable); it fails closed instead.
-- **Content paywall/IDOR** — `GET /api/content` merged the `search` filter into
-  the subscription-gate `OR`, letting any fan retrieve premium content by
-  searching its title/description. The gate is now an enforced `AND`.
-- **`GET /api/fan/artists`** — stopped leaking every artist's `totalEarnings`
-  to all fans.
-- **GDPR** — verification tokens (which authorize data export/deletion) now use
-  `crypto.randomBytes` instead of the guessable `Math.random()`.
-- **Stripe webhook** — three correctness fixes: (1) handlers no longer swallow
-  errors and return 200, so a failed provisioning now returns 500 and Stripe
-  retries (was: paid-but-no-access, silently); (2) re-subscription after
-  cancellation now reactivates the existing row instead of crashing on the
-  `unique(fanId, tierId)` constraint; (3) a missing fan relation no longer
-  crashes the whole webhook.
+- `/admin` pages are not in the middleware page gate. The admin API routes do
+  check roles.
+- Upload validation in `src/lib/storage/validation.ts` does not check the file
+  signature (magic bytes), and there is no AV scan.
+- The CSP still allows `'unsafe-inline'` and `'unsafe-eval'`
+  (`src/lib/security-headers.ts`).
+- There are still two auth configs: `src/lib/auth.ts` and
+  `src/lib/auth-production.ts` (the latter is still imported by
+  `src/app/api/data-export/route.ts`).
+- Email verification is not enforced at sign-in.
+- `.env.example` points to `infra/aws`, which exists only in draft #56.
 
-### Secrets & hygiene
+## Open PRs relevant to launch
 
-- **Removed committed secrets and PII from the working tree**: ECS task
-  definitions with live `NEXTAUTH_SECRET` / `JWT_SECRET` / `ENCRYPTION_KEY` /
-  DB password, three SQLite `*.db` files containing real user rows/hashes,
-  `cookies.txt`, credential-dumping scripts (`diagnose-auth.cjs`,
-  `test-login.cjs`, `fix-auth.js`, `reset-password.js`, `auth-debug.js`), and
-  test HTML pages served from `/public`.
-- **Redacted the leaked secret values** from ~11 markdown/script docs.
-- Hardened `.gitignore` (`*.db`, `cookies.txt`, `*.pem`, `*.key`, the leaky ECS
-  task-def JSONs).
-- Removed the dead root `middleware.ts` (Next.js loads `src/middleware.ts`; the
-  root one was ignored) and added `poweredByHeader: false`.
+| PR | What | State |
+| --- | --- | --- |
+| [#55](https://github.com/Shockvaluemedia/directfanz-project/pull/55) | Redis-backed sign-in rate limit and account lockout | Draft; being finished. **Blocker** |
+| [#56](https://github.com/Shockvaluemedia/directfanz-project/pull/56) | AWS Terraform, Dockerfile, manual deploy workflow | Draft. Nothing applied; merging it provisions nothing |
+| [#58](https://github.com/Shockvaluemedia/directfanz-project/pull/58) | Database copy scripts, AWS runbook, key checklist | Draft |
+| [#45](https://github.com/Shockvaluemedia/directfanz-project/pull/45) | Password recovery (older attempt) | Merge conflicts. Looks superseded by merged #49; close or rebase |
+| [#46](https://github.com/Shockvaluemedia/directfanz-project/pull/46) | Protect local env files (`.gitignore`) | Open, mergeable |
+| [#47](https://github.com/Shockvaluemedia/directfanz-project/pull/47) | Remove inert backup artifacts | Open, mergeable |
+| Dependabot #2–#32 | Mostly majors from Dec 2025–Feb 2026 (zod 4, stripe 20, tailwind 4, eslint 9, node 25 image, …) | Stale. Each needs its own validation; do not bulk-merge |
 
-### CI / build / deps
+## CI state (on `8b51747`)
 
-- Upgraded **Next.js 14.0.4 → 14.2.35** (clears both critical advisories) and
-  ran safe `npm audit fix`. Criticals: 2 → 0.
-- Removed the unused **`next-pwa`** dependency (PWA has been disabled in
-  `next.config.js`); this alone cleared 5 high advisories from its
-  `workbox` / `rollup-plugin-terser` / `serialize-javascript` build chain.
-- The CI audit gate **blocks on `critical`** (currently 0) and **reports
-  `high` non-blocking**, so CI reflects reality and can go green while the
-  residual highs are tracked below.
-- Rewrote CI so it is **truthful**: `ci-cd.yml` now runs on the real branches
-  (`integration-testing`, `main`) and runs ci → typecheck → lint → test →
-  audit → build using scripts that actually exist. `security.yml` was stripped
-  of steps calling non-existent scripts (`type-check`, `security:check`,
-  `validate:secrets`, `test:coverage`, `test:e2e`) and now does dependency
-  audit + Semgrep + dependency-review only. Deleted the broken
-  `content-uploader-deploy.yml`. Fixed `vercel.json`'s non-existent `dev:next`.
-- **Build is now build-safe**: production config validation is skipped during
-  `next build` (Next's `phase-production-build`) so a placeholder
-  `NEXTAUTH_URL` no longer aborts the build, while still failing closed at
-  runtime. The build previously died collecting `/api/data-export`.
+| Check | Result |
+| --- | --- |
+| CI: typecheck, lint, test, critical audit, build (`.github/workflows/ci-cd.yml`) | Pass |
+| Security: SAST (Semgrep) | Pass |
+| Security: Dependency Audit (`npm audit --audit-level=high`) | **Fail.** 11 high: `minimatch`, `postcss`, `rollup`, `sharp` (libvips), `zod`, and others. Fix PR in preparation |
+| Security: Dependency Review | Skipped on push. **Fails on PRs** because the repo's dependency graph setting is off |
+| Deploy to Vercel (`.github/workflows/vercel-deploy.yml`) | "Success", but every deploy step is skipped because the Vercel secrets are not configured |
 
-## 🚫 Launch blockers (must clear before real users)
+## Owner actions
 
-1. **Rotate the leaked production secrets — they are compromised.** They were
-   committed to git history (removing them from the tree does not purge
-   history). Rotate now and invalidate existing sessions:
-   - `NEXTAUTH_SECRET`, `JWT_SECRET`, `ENCRYPTION_KEY`
-   - the RDS/Postgres database password
-   - force a password reset for any account whose hash was in the committed
-     `*.db` files.
-   Optionally purge the values from git history (BFG / `git filter-repo`).
-2. **Password reset & "forgot password" are non-functional stubs.**
-   `/api/auth/forgot-password` and `/api/auth/reset-password` always return
-   success without sending email or changing anything. Implement a real
-   token-based flow (hashed, single-use, short-TTL, emailed via SendGrid)
-   before launch. Requires SendGrid configured.
-3. **Login brute-force protection is effectively disabled.** The auth rate
-   limiter is set to test-mode values and the account-lockout code
-   (`AuthSecurityManager`) is never wired into the login path. Restore strict
-   limits and wire lockout in before launch.
-4. **No Stripe webhook idempotency.** Error propagation now makes Stripe retry
-   failed events (good), but retries can double-count earnings/subscriber
-   counts because processed events are not deduplicated. Add a
-   `processed_webhook_events` table (persist `event.id`, short-circuit on
-   replay) — this needs a Prisma migration.
-
-## ⚠️ Remaining risks (should fix soon; not all blockers)
-
-- **Uploads:** file-type validation still trusts client MIME on
-  `/api/content/upload` (no magic-byte sniffing / AV scan); gated content is
-  stored as world-readable Vercel Blob with guessable keys (paywall bypass via
-  direct URL); `local-storage.ts` can store `.html`/`.svg` (stored-XSS if
-  served same-origin).
-- **Page-route auth is client-side only** for `/studio`, `/admin`, `/upload`,
-  `/settings` (they check the session in `useEffect`, not server-side). The API
-  routes behind them do enforce auth, but add server-side guards
-  (layout `getServerSession` redirect or middleware) for defense in depth.
-- **Content access edge cases:** `GET /api/content/[id]` and the fan feed grant
-  access on lapsed subscriptions (no `currentPeriodEnd`/`tier.isActive` check).
-- **Payments portal IDOR:** `/api/payments/portal` trusts a client-supplied
-  `stripeAccountId`; derive it server-side from the fan's own subscription.
-- **Account deletion** requires only a session cookie (no step-up re-auth) and
-  there are two divergent deletion paths.
-- **Email verification** is not enforced at login.
-- **Duplicate/divergent auth configs** (`auth.ts`, `auth-production.ts`);
-  consolidate on one and make a missing/short `NEXTAUTH_SECRET` a hard failure
-  in all non-build environments.
-- **CSP** allows `unsafe-inline`/`unsafe-eval`; middleware imports Node `crypto`
-  which logs an Edge-runtime warning at build.
-- **Remaining `npm audit` highs — 4 production, 0 critical.** After removing
-  the unused `next-pwa` chain, the only highs left in production dependencies
-  each require a **major-version upgrade** with its own validation pass, so they
-  are deliberately deferred out of this trust sprint:
-  - `next` — DoS advisories (Image Optimizer `remotePatterns`, HTTP request
-    deserialization); patched line is Next 15/16 → App Router migration test.
-  - `@sentry/nextjs` (+ its `rollup`) — fix is `@sentry/nextjs` 10.x (major).
-  - `undici` (via `@vercel/blob`) — fix is `@vercel/blob` 2.x (major; storage
-    API surface must be re-tested).
-  None has a safe (non-major) fix. CI blocks on `critical` and reports these
-  highs so they stay visible without wedging the pipeline red.
-- **Repo hygiene:** ~50 debug/fix/test scripts and 100+ markdown docs remain at
-  the repo root, many contradicting each other. Recommend archiving them under
-  `docs/archive/` so the tree tells one story.
-
-## Manual actions required (external services / config)
-
-You must configure these yourself — they cannot be done from the codebase:
-
-| Service       | Action                                                                                  |
-| ------------- | --------------------------------------------------------------------------------------- |
-| **Secrets**   | **Rotate** `NEXTAUTH_SECRET`, `JWT_SECRET`, `ENCRYPTION_KEY`, DB password (see blocker 1). |
-| **Host**      | Set all env vars in the host's secret store. Never commit them.                         |
-| **Stripe**    | Live keys; create the webhook → `/api/payments/webhooks`; set `STRIPE_WEBHOOK_SECRET`.  |
-| **SendGrid**  | API key + verified sender (`FROM_EMAIL`) — required for notifications & password reset. |
-| **Redis**     | Redis instance (e.g. Upstash) → `REDIS_URL` (rate limiting, cache).                      |
-| **Object storage** | Configured object storage (S3 / Blob) → `BLOB_READ_WRITE_TOKEN` or the S3 config.   |
-| **Database**  | Managed Postgres (Supabase / RDS / etc.) → `DATABASE_URL`; run migrations.               |
-| **Domain**    | Point the domain at the host; set `NEXTAUTH_URL`/`NEXT_PUBLIC_APP_URL` (HTTPS).          |
-
-## Deployment path (decision)
-
-**Not settled in this repo.** The tree carries config for both a Vercel setup
-(`vercel.json`, `.github/workflows/vercel-deploy.yml`) and an AWS/ECS/Docker/
-Terraform setup from earlier iterations; both are history until a target is
-chosen, and neither should be read as the supported deploy path. The one
-enforced build gate is CI (`.github/workflows/ci-cd.yml`) — typecheck, lint,
-tests, the critical `npm audit` gate, and the production build. Application code
-currently wires `@vercel/blob`, Stripe, SendGrid, Redis, and external Postgres;
-swap object storage for your chosen provider (S3 / Blob) at deploy time. See the
-README for provider-neutral pre-launch steps.
+1. **Confirm the leaked secrets were rotated and existing sessions
+   invalidated.** This includes the database password, and forced resets for
+   accounts in the old `*.db` files. Until confirmed, treat them as
+   compromised. Purging them from git history is a separate, optional
+   approved task.
+2. **Confirm `ALLOW_SIMULATED_SUBSCRIPTIONS` is unset or `false`** in the
+   production environment once it exists.
+3. **Choose hosting.** The recommendation is AWS ECS Fargate in a dedicated
+   AWS account, since storage and IVS already need AWS. This is **undecided,
+   and nothing is provisioned.** Until it is decided, the Vercel and AWS files
+   in the repo are history.
+4. **Turn on the dependency graph** (repo Settings → Security / Code security)
+   so Dependency Review can run on PRs.
+5. After hosting is chosen: set Stripe live keys and the webhook
+   (`/api/payments/webhooks`), the SendGrid sender, Redis, the S3 bucket, the
+   IVS key pair, and the domain and `NEXTAUTH_URL`. Keep the values in the
+   host's secret store.
