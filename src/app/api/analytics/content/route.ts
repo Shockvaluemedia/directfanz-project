@@ -117,17 +117,17 @@ export async function POST(request: NextRequest) {
           },
         });
 
-        // Increment unique views counter on content
+        // Increment unique views counter on content. totalViews is
+        // incremented once below for every view, first or not.
         await prisma.content.update({
           where: { id: contentId },
           data: {
             uniqueViews: { increment: 1 },
-            totalViews: { increment: 1 },
           },
         });
       }
 
-      // Always increment total views
+      // Always increment total views (exactly once per tracked view)
       await prisma.content.update({
         where: { id: contentId },
         data: {
