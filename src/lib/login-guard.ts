@@ -29,8 +29,17 @@ export const LOGIN_LIMITS = {
 /** How long an unsettled in-flight attempt holds its reservation. */
 const PENDING_TTL_SECONDS = 60;
 
+/**
+ * An in-flight attempt reserved by begin(). It remembers the store that holds
+ * the reservation, so it is released there even if Redis goes down or comes
+ * back before the attempt settles.
+ */
+export interface LoginReservation {
+  readonly store: LoginGuardStore;
+}
+
 export type LoginCheck =
-  | { allowed: true }
+  | { allowed: true; reservation?: LoginReservation }
   | { allowed: false; reason: 'account_locked' | 'ip_limited'; retryAfterSeconds: number };
 
 /** Minimal key-value operations the guard needs; Redis or in-memory. */
@@ -231,8 +240,8 @@ export class LoginGuard {
    * failures, and a request is refused once failures + in-flight attempts would
    * pass ACCOUNT_MAX_FAILURES, so a concurrent burst can't get more passwords
    * checked than the limit allows. Settle every allowed begin() with
-   * recordFailure() or recordSuccess() passing `{ reserved: true }`; a request
-   * that never settles is released when PENDING_TTL_SECONDS runs out.
+   * recordFailure() or recordSuccess() passing `{ reservation }` from the
+   * result; a request that never settles is released when PENDING_TTL_SECONDS runs out.
    */
   async begin(email: string, ip?: string | null): Promise<LoginCheck> {
     // When Redis is in use, consult the in-process store first (see check()).
@@ -242,7 +251,7 @@ export class LoginGuard {
       const local = await this.evaluate(this.fallback, email, ip);
       if (!local.allowed) return local;
     }
-    return this.run(async store => {
+    return this.run(async (store): Promise<LoginCheck> => {
       const pre = await this.evaluate(store, email, ip);
       if (!pre.allowed) return pre;
       const pending = await store.incr(accountPendingKey(email), PENDING_TTL_SECONDS);
@@ -259,7 +268,7 @@ export class LoginGuard {
             lockSeconds > 0 ? lockSeconds : (await store.ttl(accountPendingKey(email))) || PENDING_TTL_SECONDS,
         };
       }
-      return { allowed: true as const };
+      return { allowed: true, reservation: { store } };
     });
   }
 
@@ -280,14 +289,14 @@ export class LoginGuard {
 
   /**
    * Count a wrong password (or unknown address). Returns true if this locked the
-   * account. Pass `reserved: true` when begin() already counted this attempt.
+   * account. Pass the `reservation` begin() returned for this attempt.
    */
   async recordFailure(
     email: string,
     ip?: string | null,
-    options: { reserved?: boolean } = {}
+    options: { reservation?: LoginReservation } = {}
   ): Promise<boolean> {
-    return this.run(async store => {
+    const locked = await this.run(async store => {
       if (ip) await store.incr(ipFailuresKey(ip), LOGIN_LIMITS.IP_WINDOW_SECONDS);
       // Count the failure (and set any lock) before releasing the reservation,
       // so failures + in-flight never dips below the true total and a
@@ -304,20 +313,35 @@ export class LoginGuard {
         });
         locked = true;
       }
-      if (options.reserved) await store.decr(accountPendingKey(email));
       return locked;
     });
+    await this.release(email, options.reservation);
+    return locked;
   }
 
   /**
-   * A correct password clears the account's failure count. Pass
-   * `reserved: true` when begin() reserved this attempt.
+   * Release a reservation in the store that holds it, after the attempt's
+   * outcome is counted. If that store is unreachable, the reservation expires
+   * on its own after PENDING_TTL_SECONDS.
    */
-  async recordSuccess(email: string, options: { reserved?: boolean } = {}): Promise<void> {
-    await this.run(async store => {
-      if (options.reserved) await store.decr(accountPendingKey(email));
-      await store.del(accountFailuresKey(email));
-    });
+  private async release(email: string, reservation?: LoginReservation) {
+    if (!reservation) return;
+    try {
+      await reservation.store.decr(accountPendingKey(email));
+    } catch (error) {
+      logger.error('Login guard: could not release a sign-in reservation', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /**
+   * A correct password clears the account's failure count. Pass the
+   * `reservation` begin() returned for this attempt.
+   */
+  async recordSuccess(email: string, options: { reservation?: LoginReservation } = {}): Promise<void> {
+    await this.run(store => store.del(accountFailuresKey(email)));
+    await this.release(email, options.reservation);
     // Also clear failures counted in-process during an earlier Redis outage,
     // so a later outage can't resurrect them.
     if (this.primary) await this.fallback.del(accountFailuresKey(email));

@@ -171,14 +171,24 @@ describe('login guard', () => {
     expect(store.size).toBe(1);
   });
 
+  /** begin() for an attempt the test expects to be admitted; returns its reservation. */
+  const admit = async (g: LoginGuard, email = 'fan@example.com', ip: string | null = null) => {
+    const result = await g.begin(email, ip);
+    expect(result.allowed).toBe(true);
+    return result.allowed ? result.reservation : undefined;
+  };
+
   it('lets only five concurrent attempts reach password checking', async () => {
     const results = await Promise.all(
       Array.from({ length: 12 }, () => guard.begin('fan@example.com', null))
     );
-    expect(results.filter(r => r.allowed)).toHaveLength(LOGIN_LIMITS.ACCOUNT_MAX_FAILURES);
+    const admitted = results.filter(r => r.allowed);
+    expect(admitted).toHaveLength(LOGIN_LIMITS.ACCOUNT_MAX_FAILURES);
 
-    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) {
-      await guard.recordFailure('fan@example.com', null, { reserved: true });
+    for (const r of admitted) {
+      await guard.recordFailure('fan@example.com', null, {
+        reservation: r.allowed ? r.reservation : undefined,
+      });
     }
     await expect(guard.check('fan@example.com')).resolves.toMatchObject({
       allowed: false,
@@ -187,49 +197,43 @@ describe('login guard', () => {
   });
 
   it('does not lock on one wrong password while other attempts are in flight', async () => {
-    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) {
-      await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
-    }
+    const reservations = [];
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) reservations.push(await admit(guard));
     await expect(
-      guard.recordFailure('fan@example.com', null, { reserved: true })
+      guard.recordFailure('fan@example.com', null, { reservation: reservations[0] })
     ).resolves.toBe(false);
-    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
-      await guard.recordSuccess('fan@example.com', { reserved: true });
+    for (const reservation of reservations.slice(1)) {
+      await guard.recordSuccess('fan@example.com', { reservation });
     }
     await expect(guard.check('fan@example.com')).resolves.toEqual({ allowed: true });
-    await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+    await admit(guard);
   });
 
   it('releases an unsettled reservation after a minute', async () => {
-    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) {
-      await guard.begin('fan@example.com', null);
-    }
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) await admit(guard);
     await expect(guard.begin('fan@example.com', null)).resolves.toMatchObject({ allowed: false });
     clock += 61_000;
-    await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+    await admit(guard);
   });
 
   it('counts a reserved attempt once and clears it on success', async () => {
     for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
-      await guard.begin('fan@example.com', null);
-      await guard.recordFailure('fan@example.com', null, { reserved: true });
+      const reservation = await admit(guard);
+      await guard.recordFailure('fan@example.com', null, { reservation });
     }
-    await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
-    await guard.recordSuccess('fan@example.com', { reserved: true });
-    await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
-    await expect(
-      guard.recordFailure('fan@example.com', null, { reserved: true })
-    ).resolves.toBe(false);
+    await guard.recordSuccess('fan@example.com', { reservation: await admit(guard) });
+    const reservation = await admit(guard);
+    await expect(guard.recordFailure('fan@example.com', null, { reservation })).resolves.toBe(false);
   });
 
   it('never frees a slot before the failure that held it is counted', async () => {
     const store = new MemoryLoginGuardStore(now);
     const racyGuard = new LoginGuard(null, store);
     for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
-      await racyGuard.begin('fan@example.com', null);
-      await racyGuard.recordFailure('fan@example.com', null, { reserved: true });
+      const reservation = await admit(racyGuard);
+      await racyGuard.recordFailure('fan@example.com', null, { reservation });
     }
-    await expect(racyGuard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+    const fifth = await admit(racyGuard);
 
     // While the fifth failure is being written, another sign-in arrives.
     let raced: unknown;
@@ -240,7 +244,7 @@ describe('login guard', () => {
       }
       return incr(key, ttl);
     };
-    await racyGuard.recordFailure('fan@example.com', null, { reserved: true });
+    await racyGuard.recordFailure('fan@example.com', null, { reservation: fifth });
     store.incr = incr;
 
     expect(raced).toMatchObject({ allowed: false, reason: 'account_locked' });
@@ -263,9 +267,26 @@ describe('login guard', () => {
         });
       }
       expect([...redis.data.keys()].some(key => key.startsWith('login:pend:'))).toBe(false);
-      await expect(recoveredGuard.begin('fan@example.com', '198.51.100.9')).resolves.toEqual({
-        allowed: true,
-      });
+      await admit(recoveredGuard, 'fan@example.com', '198.51.100.9');
+    });
+
+    it('releases a reservation in the store that admitted it when Redis flaps', async () => {
+      const redis = fakeRedis(now);
+      const outage = new Error('connection refused');
+      const flakyGuard = new LoginGuard(
+        new RedisLoginGuardStore(redis as any),
+        new MemoryLoginGuardStore(now)
+      );
+
+      redis.incr.mockRejectedValue(outage);
+      const reservations = [];
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) reservations.push(await admit(flakyGuard));
+      redis.incr.mockReset();
+      for (const reservation of reservations) {
+        await flakyGuard.recordSuccess('fan@example.com', { reservation });
+      }
+      redis.incr.mockRejectedValue(outage);
+      await admit(flakyGuard);
     });
 
     it('reserves and releases in-flight attempts with one atomic Redis call', async () => {
@@ -274,16 +295,15 @@ describe('login guard', () => {
         new RedisLoginGuardStore(redis as any),
         new MemoryLoginGuardStore(now)
       );
-      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) {
-        await expect(redisGuard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
-      }
+      const reservations = [];
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) reservations.push(await admit(redisGuard));
       await expect(redisGuard.begin('fan@example.com', null)).resolves.toMatchObject({ allowed: false });
-      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) {
-        await redisGuard.recordSuccess('fan@example.com', { reserved: true });
+      for (const reservation of reservations) {
+        await redisGuard.recordSuccess('fan@example.com', { reservation });
       }
       expect(redis.eval).toHaveBeenCalled();
       expect([...redis.data.keys()].some(key => key.startsWith('login:pend:'))).toBe(false);
-      await expect(redisGuard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+      await admit(redisGuard);
     });
 
     it('keeps counts in Redis with expiries on every key', async () => {

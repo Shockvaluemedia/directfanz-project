@@ -59,18 +59,18 @@ export const authOptions: NextAuthOptions = {
           const user = await findUserByLoginEmail(credentials.email);
 
           if (!user || !user.password) {
-            await guard.recordFailure(credentials.email, ip, { reserved: true });
+            await guard.recordFailure(credentials.email, ip, { reservation: check.reservation });
             return null;
           }
 
           const isPasswordValid = await bcrypt.compare(credentials.password, user.password);
 
           if (!isPasswordValid) {
-            await guard.recordFailure(credentials.email, ip, { reserved: true });
+            await guard.recordFailure(credentials.email, ip, { reservation: check.reservation });
             return null;
           }
 
-          await guard.recordSuccess(credentials.email, { reserved: true });
+          await guard.recordSuccess(credentials.email, { reservation: check.reservation });
 
           // Checked after the password so a banned account can't be told apart
           // from a wrong password by an unauthenticated caller.

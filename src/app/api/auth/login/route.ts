@@ -54,7 +54,7 @@ export const POST = withApiHandler(
     ]) as any;
 
     if (!user || !user.password) {
-      await guard.recordFailure(email, ip, { reserved: true });
+      await guard.recordFailure(email, ip, { reservation: check.reservation });
       // Track failed login (non-blocking)
       try {
         businessMetrics.track({
@@ -90,7 +90,7 @@ export const POST = withApiHandler(
     ]) as boolean;
 
     if (!isPasswordValid) {
-      await guard.recordFailure(email, ip, { reserved: true });
+      await guard.recordFailure(email, ip, { reservation: check.reservation });
       // Track failed login (non-blocking)
       try {
         businessMetrics.track({
@@ -112,7 +112,7 @@ export const POST = withApiHandler(
       );
     }
 
-    await guard.recordSuccess(email, { reserved: true });
+    await guard.recordSuccess(email, { reservation: check.reservation });
 
     // Checked after the password so a banned account can't be told apart from
     // a wrong password by an unauthenticated caller.
