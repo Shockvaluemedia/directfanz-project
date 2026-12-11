@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { useAnalytics } from '@/hooks/useAnalytics';
 import { motion } from 'framer-motion';
 import {
   ChartBarIcon,
@@ -52,6 +53,8 @@ interface AnalyticsData {
     totalLikes: number;
     totalContent: number;
     avgEngagement: number;
+    viewsChange?: number;
+    likesChange?: number;
   };
   demographics: {
     locations: Array<{ country: string; percentage: number; count: number }>;
@@ -151,116 +154,15 @@ export default function AnalyticsDashboard({
   timeRange = '30d',
   className,
 }: AnalyticsDashboardProps) {
-  const [data, setData] = useState<AnalyticsData | null>(null);
-  const [loading, setLoading] = useState(true);
   const [selectedTimeRange, setSelectedTimeRange] = useState(timeRange);
-
-  // Mock data - in real app, this would come from API
-  useEffect(() => {
-    const fetchAnalytics = async () => {
-      setLoading(true);
-
-      // Simulate API call
-      await new Promise(resolve => setTimeout(resolve, 1000));
-
-      const mockData: AnalyticsData = {
-        revenue: {
-          current: 2847.5,
-          previous: 2156.3,
-          change: 32.1,
-          currency: 'USD',
-        },
-        subscribers: {
-          current: 1243,
-          previous: 987,
-          change: 25.9,
-          growth: 256,
-        },
-        content: {
-          totalViews: 45620,
-          totalLikes: 3420,
-          totalContent: 78,
-          avgEngagement: 7.5,
-        },
-        demographics: {
-          locations: [
-            { country: 'United States', percentage: 35.2, count: 437 },
-            { country: 'United Kingdom', percentage: 18.7, count: 232 },
-            { country: 'Canada', percentage: 12.4, count: 154 },
-            { country: 'Australia', percentage: 9.8, count: 122 },
-            { country: 'Germany', percentage: 8.3, count: 103 },
-            { country: 'Others', percentage: 15.6, count: 195 },
-          ],
-          devices: [
-            { type: 'Mobile', percentage: 68.4, count: 850 },
-            { type: 'Desktop', percentage: 24.7, count: 307 },
-            { type: 'Tablet', percentage: 6.9, count: 86 },
-          ],
-          ageGroups: [
-            { range: '18-24', percentage: 28.5, count: 354 },
-            { range: '25-34', percentage: 42.1, count: 523 },
-            { range: '35-44', percentage: 19.8, count: 246 },
-            { range: '45-54', percentage: 7.2, count: 89 },
-            { range: '55+', percentage: 2.4, count: 31 },
-          ],
-        },
-        timeSeriesData: Array.from({ length: 30 }, (_, i) => ({
-          date: new Date(Date.now() - (29 - i) * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          revenue: Math.floor(Math.random() * 200) + 50,
-          subscribers: Math.floor(Math.random() * 50) + 1200,
-          views: Math.floor(Math.random() * 2000) + 1000,
-          engagement: Math.floor(Math.random() * 10) + 5,
-        })),
-        topContent: [
-          {
-            id: '1',
-            title: 'Midnight Melodies Vol. 1',
-            type: 'AUDIO',
-            views: 12450,
-            likes: 892,
-            revenue: 485.2,
-          },
-          {
-            id: '2',
-            title: 'Behind the Scenes: Studio Session',
-            type: 'VIDEO',
-            views: 8930,
-            likes: 654,
-            revenue: 342.15,
-          },
-          {
-            id: '3',
-            title: 'Exclusive Interview',
-            type: 'VIDEO',
-            views: 7650,
-            likes: 521,
-            revenue: 298.75,
-          },
-          {
-            id: '4',
-            title: 'Acoustic Sessions',
-            type: 'AUDIO',
-            views: 6890,
-            likes: 445,
-            revenue: 267.8,
-          },
-          {
-            id: '5',
-            title: 'Fan Q&A Session',
-            type: 'VIDEO',
-            views: 5430,
-            likes: 387,
-            revenue: 201.45,
-          },
-        ],
-      };
-
-      setData(mockData);
-      setLoading(false);
-    };
-
-    fetchAnalytics();
-  }, [selectedTimeRange, userId]);
+  // Admins see the whole platform unless a specific artist is asked for;
+  // artists always see their own numbers (the API enforces both).
+  const { data: fetched, loading: fetching, error } = useAnalytics({
+    timeRange: selectedTimeRange,
+    userId: userRole === 'ADMIN' ? undefined : userId,
+  });
+  const data = fetched as AnalyticsData | null;
+  const loading = fetching && !data;
 
   if (loading) {
     return (
@@ -281,7 +183,24 @@ export default function AnalyticsDashboard({
     );
   }
 
-  if (!data) return null;
+  if (!data) {
+    return error ? (
+      <div className={`rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-700 ${className}`}>
+        Analytics could not be loaded: {error}
+      </div>
+    ) : null;
+  }
+
+  const signed = (n: number, fmt: (v: number) => string) =>
+    `${n >= 0 ? '+' : '-'}${fmt(Math.abs(n))}`;
+  const hasDevices = data.demographics.devices.length > 0;
+  const hasAges = data.demographics.ageGroups.length > 0;
+  const hasLocations = data.demographics.locations.length > 0;
+  const notCollected = (
+    <p className='text-sm text-gray-500'>
+      Not collected yet. DirectFanz does not record this about fans today.
+    </p>
+  );
 
   const formatCurrency = (amount: number) => {
     return new Intl.NumberFormat('en-US', {
@@ -337,7 +256,7 @@ export default function AnalyticsDashboard({
           change={data.revenue.change}
           icon={BanknotesIcon}
           color='from-green-500 to-emerald-600'
-          subtitle={`+${formatCurrency(data.revenue.current - data.revenue.previous)} from last period`}
+          subtitle={`${signed(data.revenue.current - data.revenue.previous, formatCurrency)} from last period`}
         />
 
         <MetricCard
@@ -346,13 +265,13 @@ export default function AnalyticsDashboard({
           change={data.subscribers.change}
           icon={UserGroupIcon}
           color='from-blue-500 to-indigo-600'
-          subtitle={`+${data.subscribers.growth} new this period`}
+          subtitle={`${signed(data.subscribers.growth, v => v.toLocaleString())} net this period`}
         />
 
         <MetricCard
           title='Total Views'
           value={formatNumber(data.content.totalViews)}
-          change={15.3}
+          change={data.content.viewsChange ?? 0}
           icon={EyeIcon}
           color='from-purple-500 to-pink-600'
           subtitle={`${data.content.totalContent} pieces of content`}
@@ -361,10 +280,10 @@ export default function AnalyticsDashboard({
         <MetricCard
           title='Engagement Rate'
           value={`${data.content.avgEngagement}%`}
-          change={8.7}
+          change={data.content.likesChange ?? 0}
           icon={HeartIcon}
           color='from-pink-500 to-rose-600'
-          subtitle={`${formatNumber(data.content.totalLikes)} total likes`}
+          subtitle={`${formatNumber(data.content.totalLikes)} likes this period`}
         />
       </div>
 
@@ -455,6 +374,7 @@ export default function AnalyticsDashboard({
       <div className='grid grid-cols-1 lg:grid-cols-3 gap-6'>
         {/* Device Breakdown */}
         <ChartCard title='Device Usage'>
+          {!hasDevices ? notCollected : (
           <ResponsiveContainer width='100%' height={250}>
             <PieChart>
               <Pie
@@ -474,10 +394,12 @@ export default function AnalyticsDashboard({
               <Legend />
             </PieChart>
           </ResponsiveContainer>
+          )}
         </ChartCard>
 
         {/* Age Demographics */}
         <ChartCard title='Age Demographics'>
+          {!hasAges ? notCollected : (
           <ResponsiveContainer width='100%' height={250}>
             <BarChart data={data.demographics.ageGroups}>
               <XAxis
@@ -497,10 +419,12 @@ export default function AnalyticsDashboard({
               <Bar dataKey='percentage' fill='#8b5cf6' radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
+          )}
         </ChartCard>
 
         {/* Top Locations */}
         <ChartCard title='Top Locations' className='lg:row-span-1'>
+          {!hasLocations && notCollected}
           <div className='space-y-4'>
             {data.demographics.locations.slice(0, 5).map((location, index) => (
               <div key={location.country} className='flex items-center justify-between'>

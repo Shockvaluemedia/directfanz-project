@@ -112,6 +112,9 @@ export function useAnalytics(options: UseAnalyticsOptions = {}): UseAnalyticsRet
     if (!enabled || !session?.user) {
       return;
     }
+    // Key the cache by the signed-in user too, so a different account on the
+    // same browser tab never sees the previous account's numbers.
+    const cacheOwner = `${session.user.id}:${userId || 'self'}`;
 
     setLoading(true);
     setError(null);
@@ -119,7 +122,7 @@ export function useAnalytics(options: UseAnalyticsOptions = {}): UseAnalyticsRet
     try {
       // Check cache first (unless ignoring cache)
       if (!ignoreCache) {
-        const cachedData = getCachedData(timeRange, userId);
+        const cachedData = getCachedData(timeRange, cacheOwner);
         if (cachedData) {
           setData(cachedData);
           setLoading(false);
@@ -157,7 +160,7 @@ export function useAnalytics(options: UseAnalyticsOptions = {}): UseAnalyticsRet
       const analyticsData = result.data;
 
       // Cache the data
-      setCachedData(analyticsData, timeRange, userId);
+      setCachedData(analyticsData, timeRange, cacheOwner);
 
       setData(analyticsData);
       setError(null);
@@ -167,7 +170,7 @@ export function useAnalytics(options: UseAnalyticsOptions = {}): UseAnalyticsRet
       console.error('Analytics fetch error:', err);
 
       // Try to use cached data as fallback
-      const cachedData = getCachedData(timeRange, userId);
+      const cachedData = getCachedData(timeRange, cacheOwner);
       if (cachedData) {
         setData(cachedData);
         setError(`Using cached data: ${errorMessage}`);

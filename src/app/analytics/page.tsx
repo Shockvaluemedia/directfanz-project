@@ -5,7 +5,6 @@ import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import AnalyticsDashboard from '@/components/analytics/AnalyticsDashboard';
-import SearchAnalytics from '@/components/analytics/SearchAnalytics';
 import { useAnalytics } from '@/hooks/useAnalytics';
 import {
   ArrowPathIcon,
@@ -182,7 +181,7 @@ export default function AnalyticsPage() {
               timeRange={selectedTimeRange}
             />
             
-            <SearchAnalytics />
+            {/* SearchAnalytics shows sample data only; hidden until it is wired to real search logs. */}
           </div>
         )}
       </div>
