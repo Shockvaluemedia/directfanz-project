@@ -914,6 +914,8 @@ model users {
   gdpr_requests                        gdpr_requests[]
   consent_records                      consent_records[]
   age_verifications                    age_verifications?
+  // Also indexed: lower(email), for case-insensitive sign-in lookups. Prisma can't
+  // express expression indexes; see migration 20261211000001_users_email_lower_index.
 
   @@index([role, createdAt])
   @@index([lastSeenAt])
@@ -921,8 +923,6 @@ model users {
   @@index([displayName])
   @@index([role, lastSeenAt])
   @@index([status])
-  // Also indexed: lower(email), for case-insensitive sign-in lookups. Prisma can't
-  // express expression indexes; see migration 20261211000001_users_email_lower_index.
 }
 
 /// An artist's own fan list. A fan is on it only after opting in, and email
