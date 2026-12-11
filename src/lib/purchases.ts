@@ -15,6 +15,15 @@ import {
   reserveDropUnit,
   resolveDropAmountCents,
 } from '@/lib/drops';
+import {
+  confirmEventTicket,
+  EVENT_TICKET,
+  eventsEnabled,
+  getEventAvailability,
+  refundEventTicket,
+  releaseEventTicket,
+  reserveEventTicket,
+} from '@/lib/events';
 import { joinFanList } from '@/lib/fan-list';
 import { emitMarketingEvent, type MarketingEventType } from '@/lib/marketing-events';
 
@@ -37,7 +46,7 @@ export const PURCHASE_STATUS = {
 /** Marks a Checkout Session / PaymentIntent as belonging to a purchase. */
 export const PURCHASE_METADATA_KIND = 'one_time_purchase';
 
-export const PURCHASE_ITEM_TYPES = ['DROP', 'LIVE_STREAM_TICKET'] as const;
+export const PURCHASE_ITEM_TYPES = ['DROP', 'LIVE_STREAM_TICKET', 'EVENT_TICKET'] as const;
 export type PurchaseItemType = (typeof PURCHASE_ITEM_TYPES)[number];
 
 export interface ResolvedPurchaseItem {
@@ -165,7 +174,54 @@ const itemResolvers: Record<PurchaseItemType, ItemResolver> = {
       cancelPath: `/artist/${stream.artistId}?canceled=true`,
     };
   },
+
+  EVENT_TICKET: (itemId, options) => resolveEventTicket(itemId, options),
 };
+
+const EVENT_UNAVAILABLE_MESSAGES = {
+  not_started: 'Tickets are not on sale yet',
+  ended: 'Ticket sales for this event have closed',
+  sold_out: 'This event is sold out',
+  unavailable: 'Item not found',
+} as const;
+
+// A ticket to an in-person event (src/lib/events.ts). Fixed price; a members'
+// presale may open before general sales.
+async function resolveEventTicket(
+  itemId: string,
+  { amountCents: requested, fanId }: ResolveItemOptions
+): Promise<ResolvedPurchaseItem> {
+  if (!eventsEnabled()) {
+    throw new PurchaseError('Item not found', 404);
+  }
+  if (requested !== undefined) {
+    throw new PurchaseError('This item has a fixed price', 400);
+  }
+  const event = await prisma.events.findUnique({ where: { id: itemId } });
+  if (!event) {
+    throw new PurchaseError('Item not found', 404);
+  }
+  const availability = getEventAvailability(event);
+  const presale = availability === 'presale';
+  if (presale && !(fanId && (await isActiveMember(fanId, event.artistId)))) {
+    throw new PurchaseError('Tickets are in presale for members only', 403);
+  }
+  if (availability !== 'on_sale' && !presale) {
+    throw new PurchaseError(
+      EVENT_UNAVAILABLE_MESSAGES[availability],
+      availability === 'unavailable' ? 404 : 400
+    );
+  }
+  return {
+    artistId: event.artistId,
+    title: `Ticket: ${event.title}`,
+    description: `${event.venueName}, ${event.city}`,
+    amountCents: decimalToCents(event.ticketPrice),
+    currency: event.currency,
+    cancelPath: `/events/${event.id}?canceled=true`,
+    presale,
+  };
+}
 
 export async function resolvePurchaseItem(
   itemType: PurchaseItemType,
@@ -235,11 +291,21 @@ export async function createPurchaseCheckout(
   if (holdsDropUnit && !(await reserveDropUnit(itemId, item.presale === true))) {
     throw new PurchaseError('This drop is sold out', 409);
   }
+  // An event ticket checkout holds a place the same way.
+  const holdsEventTicket = itemType === EVENT_TICKET;
+  if (holdsEventTicket && !(await reserveEventTicket(itemId, item.presale === true))) {
+    throw new PurchaseError('This event is sold out', 409);
+  }
 
   const purchaseId = crypto.randomUUID();
   const platformFeeCents = calculatePlatformFeeCents(item.amountCents);
 
   const releaseHold = async () => {
+    if (holdsEventTicket) {
+      await releaseEventTicket(itemId).catch(releaseError =>
+        console.error('Failed to release event ticket:', releaseError)
+      );
+    }
     if (!holdsDropUnit) return;
     await releaseDropUnit(itemId).catch(releaseError =>
       console.error('Failed to release drop unit:', releaseError)
@@ -452,6 +518,9 @@ export async function handlePurchaseCheckoutPaid(
     }
     await confirmDropUnit(purchase.itemId, heldUnit);
   }
+  if (purchase.itemType === EVENT_TICKET) {
+    await confirmEventTicket(purchase.itemId, heldUnit);
+  }
 
   await emitMarketingEvent({
     type: purchaseEventType(purchase.itemType),
@@ -471,7 +540,7 @@ export async function handlePurchaseCheckoutPaid(
 /** The marketing feed event for a paid purchase of this kind of item. */
 function purchaseEventType(itemType: string): MarketingEventType {
   if (itemType === 'DROP') return 'drop.purchased';
-  if (itemType === 'LIVE_STREAM_TICKET') return 'ticket.purchased';
+  if (itemType === 'LIVE_STREAM_TICKET' || itemType === EVENT_TICKET) return 'ticket.purchased';
   return 'purchase.completed';
 }
 
@@ -490,6 +559,9 @@ async function endPendingPurchase(
 
   if (transitioned.count === 1 && purchase.itemType === 'DROP') {
     await releaseDropUnit(purchase.itemId);
+  }
+  if (transitioned.count === 1 && purchase.itemType === EVENT_TICKET) {
+    await releaseEventTicket(purchase.itemId);
   }
 }
 
@@ -547,5 +619,8 @@ export async function handlePurchaseChargeRefunded(
       where: { id: purchase.itemId, soldCount: { gt: 0 } },
       data: { soldCount: { decrement: 1 } },
     });
+  }
+  if (purchase.itemType === EVENT_TICKET) {
+    await refundEventTicket(purchase.itemId);
   }
 }

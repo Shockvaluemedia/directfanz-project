@@ -814,6 +814,55 @@ model drops {
   @@index([status, startsAt])
 }
 
+/// An in-person show (concert, meet-and-greet, pop-up) with paid tickets.
+/// Tickets are purchases with itemType EVENT_TICKET (src/lib/events.ts).
+/// Parked behind the "events" feature switch until it launches.
+/// status: DRAFT | PUBLISHED | CANCELED
+model events {
+  id              String           @id
+  artistId        String
+  title           String
+  description     String?
+  venueName       String
+  address         String?
+  city            String
+  startsAt        DateTime
+  endsAt          DateTime?
+  /// IANA time zone of the venue, for showing local times (e.g. America/Chicago).
+  timezone        String           @default("America/Chicago")
+  ticketPrice     Decimal
+  currency        String           @default("usd")
+  /// Ticket sales open here; null means as soon as the event is published.
+  salesStartAt    DateTime?
+  /// Members-only presale: from here until salesStartAt only active members may buy.
+  presaleStartsAt DateTime?
+  capacity        Int?
+  soldCount       Int              @default(0)
+  /// Tickets held by checkouts still in progress (see reserveEventTicket).
+  reservedCount   Int              @default(0)
+  status          String           @default("DRAFT")
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  users           users            @relation(fields: [artistId], references: [id], onDelete: Cascade)
+  event_checkins  event_checkins[]
+
+  @@index([artistId, status])
+  @@index([status, startsAt])
+}
+
+/// A ticket scanned at the door. One row per ticket (purchase), so a ticket
+/// can only be used once.
+model event_checkins {
+  id          String   @id
+  eventId     String
+  purchaseId  String   @unique
+  checkedInBy String
+  checkedInAt DateTime @default(now())
+  events      events   @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId])
+}
+
 model drop_content {
   dropId    String
   contentId String
@@ -907,6 +956,7 @@ model users {
   subscriptions                        subscriptions[]
   purchases                            purchases[]
   drops                                drops[]
+  events                               events[]
   fanListMemberships                   fan_list_members[]         @relation("FanListFan")
   fanListMembers                       fan_list_members[]         @relation("FanListArtist")
   fanListAnnouncements                 fan_list_announcements[]

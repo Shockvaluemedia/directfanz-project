@@ -13,6 +13,18 @@ describe('parked features', () => {
     expect(parkedFeatureForPath('/playlists', '')).toBe('playlists');
   });
 
+  it('parks in-person events until switched on', () => {
+    expect(parkedFeatureForPath('/events/ev-1', '')).toBe('events');
+    expect(parkedFeatureForPath('/api/events/ev-1', '')).toBe('events');
+    expect(parkedFeatureForPath('/api/artist/events/ev-1/checkin', '')).toBe('events');
+    expect(parkedFeatureForPath('/dashboard/artist/events', '')).toBe('events');
+    expect(parkedFeatureForPath('/api/artist/events', 'events')).toBeNull();
+    // Paths that only share a prefix are not caught.
+    expect(parkedFeatureForPath('/api/eventsfeed', '')).toBeNull();
+    expect(isFeatureParked('events', '')).toBe(true);
+    expect(isFeatureParked('events', 'events')).toBe(false);
+  });
+
   it('leaves the launch paths alone', () => {
     for (const path of [
       '/',

@@ -1,0 +1,32 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { getServerSession } from 'next-auth';
+import { authOptions } from '@/lib/auth';
+import { prisma } from '@/lib/prisma';
+import { EVENT_STATUS, EVENT_TICKET, toPublicEvent } from '@/lib/events';
+
+// GET /api/events/:id - what a fan sees before buying, plus their own ticket
+// code when they have one. Drafts are hidden. Parked with the "events" feature.
+export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = await params;
+    const event = await prisma.events.findUnique({ where: { id } });
+    if (!event || event.status === EVENT_STATUS.DRAFT) {
+      return NextResponse.json({ error: 'Event not found' }, { status: 404 });
+    }
+
+    const session = await getServerSession(authOptions);
+    const ticket = session?.user?.id
+      ? await prisma.purchases.findFirst({
+          where: { fanId: session.user.id, itemType: EVENT_TICKET, itemId: id, status: 'PAID' },
+          select: { id: true },
+        })
+      : null;
+
+    return NextResponse.json({
+      data: { ...toPublicEvent(event), myTicketCode: ticket?.id ?? null },
+    });
+  } catch (error) {
+    console.error('Error fetching event:', error);
+    return NextResponse.json({ error: 'Failed to fetch event' }, { status: 500 });
+  }
+}
