@@ -87,6 +87,9 @@ export const authOptions: NextAuthOptions = {
             role: user.role,
           };
         } catch (error) {
+          // An infrastructure error is not a wrong password: free the slot
+          // without counting a failure (a no-op if it was already settled).
+          await guard.cancel(credentials.email, check.reservation);
           console.error('Authorization error:', error instanceof Error ? error.message : 'Unknown error');
           return null;
         }

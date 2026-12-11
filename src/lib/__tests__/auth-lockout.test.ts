@@ -90,4 +90,16 @@ describe('credentials authorize() lockout', () => {
       id: 'u1',
     });
   });
+
+  it('frees the slot when the database errors, without counting a wrong password', async () => {
+    (prisma.users.findUnique as jest.Mock).mockRejectedValue(new Error('connection lost'));
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES + 2; i++) {
+      await expect(authorize({ email: user.email, password: 'right' }, req)).resolves.toBeNull();
+    }
+    (prisma.users.findUnique as jest.Mock).mockResolvedValue(user);
+    (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+    await expect(authorize({ email: user.email, password: 'right' }, req)).resolves.toMatchObject({
+      id: user.id,
+    });
+  });
 });

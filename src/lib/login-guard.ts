@@ -36,6 +36,8 @@ const PENDING_TTL_SECONDS = 60;
  */
 export interface LoginReservation {
   readonly store: LoginGuardStore;
+  /** Set once released, so settling twice never frees someone else's slot. */
+  released?: boolean;
 }
 
 export type LoginCheck =
@@ -255,7 +257,7 @@ export class LoginGuard {
       const pre = await this.evaluate(store, email, ip);
       if (!pre.allowed) return pre;
       const pending = await store.incr(accountPendingKey(email), PENDING_TTL_SECONDS);
-      const failures = (await store.get(accountFailuresKey(email))) ?? 0;
+      const failures = await this.accountFailures(store, email);
       // recordFailure() sets the lock before it clears the failure count, so a
       // count that was just cleared by a lock is caught by this second lock read.
       const lockSeconds = await store.ttl(accountLockKey(email));
@@ -270,6 +272,30 @@ export class LoginGuard {
       }
       return { allowed: true, reservation: { store } };
     });
+  }
+
+  /**
+   * Confirmed failures for the account in `store`, plus any counted in-process
+   * during a Redis outage, so recovering from an outage doesn't reset the
+   * account's budget of wrong passwords.
+   */
+  private async accountFailures(store: LoginGuardStore, email: string, counted?: number) {
+    const inStore = counted ?? (await store.get(accountFailuresKey(email))) ?? 0;
+    if (!this.primary || store === this.fallback) return inStore;
+    try {
+      return inStore + ((await this.fallback.get(accountFailuresKey(email))) ?? 0);
+    } catch {
+      return inStore;
+    }
+  }
+
+  /**
+   * Release a reservation without counting a failure, for an attempt that
+   * ended in an error (database or bcrypt failure, timeout) rather than a
+   * password result. Confirmed failures are left as they are.
+   */
+  async cancel(email: string, reservation?: LoginReservation): Promise<void> {
+    await this.release(email, reservation);
   }
 
   private async evaluate(store: LoginGuardStore, email: string, ip?: string | null): Promise<LoginCheck> {
@@ -302,11 +328,13 @@ export class LoginGuard {
       // so failures + in-flight never dips below the true total and a
       // concurrent begin() can't take the slot before this failure counts.
       // The lock is set before the count is cleared, which begin() relies on.
-      const failures = await store.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
+      const counted = await store.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
+      const failures = await this.accountFailures(store, email, counted);
       let locked = false;
       if (failures >= LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
         await store.set(accountLockKey(email), 1, LOGIN_LIMITS.LOCK_SECONDS);
         await store.del(accountFailuresKey(email));
+        if (store !== this.fallback) await this.fallback.del(accountFailuresKey(email));
         logger.securityEvent('Account locked after repeated failed sign-ins', 'medium', {
           account: hash(normalizeLoginEmail(email)),
           lockSeconds: LOGIN_LIMITS.LOCK_SECONDS,
@@ -325,7 +353,8 @@ export class LoginGuard {
    * on its own after PENDING_TTL_SECONDS.
    */
   private async release(email: string, reservation?: LoginReservation) {
-    if (!reservation) return;
+    if (!reservation || reservation.released) return;
+    reservation.released = true;
     try {
       await reservation.store.decr(accountPendingKey(email));
     } catch (error) {

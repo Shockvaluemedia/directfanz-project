@@ -39,8 +39,20 @@ export const POST = withApiHandler(
       );
     }
 
+    // A database or bcrypt error or timeout is not a wrong password: free the
+    // reservation without counting a failure, then let the error propagate.
+    const reservation = check.reservation;
+    const releaseOnError = async <T>(work: Promise<T>): Promise<T> => {
+      try {
+        return await work;
+      } catch (error) {
+        await guard.cancel(email, reservation);
+        throw error;
+      }
+    };
+
     // Find user by email with timeout protection
-    const user = await Promise.race([
+    const user = await releaseOnError(Promise.race([
       findUserByLoginEmail(email),
       new Promise((_, reject) => 
         setTimeout(() => reject(new AppError(
@@ -51,10 +63,10 @@ export const POST = withApiHandler(
           context.requestId
         )), 10000)
       )
-    ]) as any;
+    ])) as any;
 
     if (!user || !user.password) {
-      await guard.recordFailure(email, ip, { reservation: check.reservation });
+      await guard.recordFailure(email, ip, { reservation });
       // Track failed login (non-blocking)
       try {
         businessMetrics.track({
@@ -76,7 +88,7 @@ export const POST = withApiHandler(
     }
 
     // Compare password with timeout protection
-    const isPasswordValid = await Promise.race([
+    const isPasswordValid = await releaseOnError(Promise.race([
       bcrypt.compare(password, user.password),
       new Promise((_, reject) => 
         setTimeout(() => reject(new AppError(
@@ -87,10 +99,10 @@ export const POST = withApiHandler(
           context.requestId
         )), 5000)
       )
-    ]) as boolean;
+    ])) as boolean;
 
     if (!isPasswordValid) {
-      await guard.recordFailure(email, ip, { reservation: check.reservation });
+      await guard.recordFailure(email, ip, { reservation });
       // Track failed login (non-blocking)
       try {
         businessMetrics.track({
@@ -112,7 +124,7 @@ export const POST = withApiHandler(
       );
     }
 
-    await guard.recordSuccess(email, { reservation: check.reservation });
+    await guard.recordSuccess(email, { reservation });
 
     // Checked after the password so a banned account can't be told apart from
     // a wrong password by an unauthenticated caller.

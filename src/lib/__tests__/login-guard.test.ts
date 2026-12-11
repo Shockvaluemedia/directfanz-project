@@ -251,7 +251,54 @@ describe('login guard', () => {
     await expect(racyGuard.check('fan@example.com')).resolves.toMatchObject({ allowed: false });
   });
 
+  it('cancel() frees a slot without counting a failure, and settles only once', async () => {
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
+      const reservation = await admit(guard);
+      await guard.recordFailure('fan@example.com', null, { reservation });
+    }
+    const errored = await admit(guard);
+    await guard.cancel('fan@example.com', errored);
+    await guard.cancel('fan@example.com', errored);
+    // Four failures stand; the cancelled attempt added none.
+    const last = await admit(guard);
+    await expect(guard.recordFailure('fan@example.com', null, { reservation: last })).resolves.toBe(true);
+
+    // Settling an already-settled reservation again must not free another slot.
+    const fresh = new LoginGuard(null, new MemoryLoginGuardStore(now));
+    const first = await admit(fresh);
+    await fresh.recordSuccess('fan@example.com', { reservation: first });
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) await admit(fresh);
+    await fresh.cancel('fan@example.com', first);
+    await expect(fresh.begin('fan@example.com', null)).resolves.toMatchObject({ allowed: false });
+  });
+
   describe('with Redis', () => {
+    it('keeps failures counted during an outage in the budget after Redis recovers', async () => {
+      const redis = fakeRedis(now);
+      const outage = new Error('connection refused');
+      const flakyGuard = new LoginGuard(
+        new RedisLoginGuardStore(redis as any),
+        new MemoryLoginGuardStore(now)
+      );
+      const incr = redis.incr.getMockImplementation()!;
+
+      redis.incr.mockRejectedValue(outage);
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
+        const reservation = await admit(flakyGuard);
+        await flakyGuard.recordFailure('fan@example.com', null, { reservation });
+      }
+      redis.incr.mockImplementation(incr);
+
+      const reservation = await admit(flakyGuard);
+      await expect(
+        flakyGuard.recordFailure('fan@example.com', null, { reservation })
+      ).resolves.toBe(true);
+      await expect(flakyGuard.begin('fan@example.com', null)).resolves.toMatchObject({
+        allowed: false,
+        reason: 'account_locked',
+      });
+    });
+
     it('leaves no Redis reservation behind when the in-process store refuses', async () => {
       const redis = fakeRedis(now);
       const local = new MemoryLoginGuardStore(now);
