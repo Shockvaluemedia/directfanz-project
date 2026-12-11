@@ -273,7 +273,7 @@ export async function processFailedPaymentRetries(): Promise<BillingCycleEvent[]
 
           await prisma.subscriptions.update({
             where: { id: failure.subscriptionId },
-            data: { status: 'CANCELED' },
+            data: { status: 'CANCELED', updatedAt: new Date() },
           });
 
           // Send cancellation notification
@@ -626,7 +626,7 @@ export async function recordPaymentFailure(
     // Update subscription status
     await prisma.subscriptions.update({
       where: { id: subscriptionId },
-      data: { status: 'PAST_DUE' },
+      data: { status: 'PAST_DUE', updatedAt: new Date() },
     });
   } catch (error) {
     console.error('Error recording payment failure:', error);

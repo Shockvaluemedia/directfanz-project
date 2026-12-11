@@ -72,10 +72,11 @@ export async function POST(request: NextRequest) {
       }
 
       // Check if we already have a view record for this user/content today
+      // Days are UTC days, matching the analytics windows (src/lib/audience-analytics.ts).
       const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      today.setUTCHours(0, 0, 0, 0);
       const tomorrow = new Date(today);
-      tomorrow.setDate(tomorrow.getDate() + 1);
+      tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
 
       const existingView = await prisma.content_views.findFirst({
         where: {

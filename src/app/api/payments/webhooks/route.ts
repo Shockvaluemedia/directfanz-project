@@ -318,6 +318,34 @@ async function handleCheckoutSessionCompleted(
   }
 }
 
+async function recordPaidInvoice(invoice: Stripe.Invoice, subscriptionId: string) {
+  const now = new Date();
+  const paidAtSeconds = invoice.status_transitions?.paid_at;
+  const paidAt = paidAtSeconds ? new Date(paidAtSeconds * 1000) : now;
+  const amount = invoice.amount_paid / 100;
+  const items = (invoice.lines?.data ?? []).map(line => ({
+    description: line.description ?? null,
+    amount: line.amount / 100,
+  }));
+  await prisma.invoices.upsert({
+    where: { stripeInvoiceId: invoice.id },
+    create: {
+      id: crypto.randomUUID(),
+      subscriptionId,
+      stripeInvoiceId: invoice.id,
+      amount,
+      status: 'PAID',
+      dueDate: invoice.due_date ? new Date(invoice.due_date * 1000) : paidAt,
+      paidAt,
+      periodStart: new Date(invoice.period_start * 1000),
+      periodEnd: new Date(invoice.period_end * 1000),
+      items,
+      updatedAt: now,
+    },
+    update: { amount, status: 'PAID', paidAt, updatedAt: now },
+  });
+}
+
 async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
   try {
     const subscriptionId = invoice.subscription as string;
@@ -340,6 +368,12 @@ async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
           currentPeriodEnd: new Date(invoice.period_end * 1000),
         },
       });
+
+      // Record the paid invoice so revenue reports (src/lib/audience-analytics.ts)
+      // see subscription payments. Upsert on the Stripe invoice id keeps it
+      // idempotent, and it runs before the earnings increment so a failure here
+      // retries the event without double-counting earnings.
+      await recordPaidInvoice(invoice, subscription.id);
 
       // Update artist earnings
       const amount = invoice.amount_paid / 100; // Convert from cents
@@ -386,7 +420,7 @@ async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
     if (subscription) {
       await prisma.subscriptions.update({
         where: { id: subscription.id },
-        data: { status: 'PAST_DUE' },
+        data: { status: 'PAST_DUE', updatedAt: new Date() },
       });
 
       // Create a payment failure record for tracking
@@ -454,6 +488,7 @@ async function handleSubscriptionUpdated(subscription: Stripe.Subscription) {
           status: subscription.status.toUpperCase() as any,
           currentPeriodStart: new Date(subscription.current_period_start * 1000),
           currentPeriodEnd: new Date(subscription.current_period_end * 1000),
+          updatedAt: new Date(),
         },
       });
 
@@ -474,7 +509,7 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription) {
       // Update subscription status
       await prisma.subscriptions.update({
         where: { id: subscriptionRecord.id },
-        data: { status: 'CANCELED' },
+        data: { status: 'CANCELED', updatedAt: new Date() },
       });
 
       // Decrement tier subscriber count

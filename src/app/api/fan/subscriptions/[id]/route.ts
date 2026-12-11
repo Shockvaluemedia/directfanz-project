@@ -176,7 +176,7 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ id
       // Update local database (webhook will handle the final status update)
       await prisma.subscriptions.update({
         where: { id: subscription.id },
-        data: { status: 'CANCELED' },
+        data: { status: 'CANCELED', updatedAt: new Date() },
       });
 
       return NextResponse.json({

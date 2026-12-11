@@ -662,7 +662,7 @@ export class GDPRComplianceService {
     // Cancel active subscriptions
     await prisma.subscriptions.updateMany({
       where: { fanId: userId, status: 'ACTIVE' },
-      data: { status: 'CANCELED' },
+      data: { status: 'CANCELED', updatedAt: new Date() },
     });
     // Mark account as deleted but preserve record for referential integrity
     await prisma.users.update({

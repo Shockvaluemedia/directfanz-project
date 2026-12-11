@@ -249,7 +249,7 @@ describe('Extended Billing Cycle Functions', () => {
 
       expect(mockPrisma.subscriptions.update).toHaveBeenCalledWith({
         where: { id: 'sub123' },
-        data: { status: 'PAST_DUE' },
+        data: { status: 'PAST_DUE', updatedAt: expect.any(Date) },
       });
     });
 

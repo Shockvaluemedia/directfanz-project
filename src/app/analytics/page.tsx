@@ -5,7 +5,6 @@ import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import AnalyticsDashboard from '@/components/analytics/AnalyticsDashboard';
-import SearchAnalytics from '@/components/analytics/SearchAnalytics';
 import { useAnalytics } from '@/hooks/useAnalytics';
 import {
   ArrowPathIcon,
@@ -178,11 +177,14 @@ export default function AnalyticsPage() {
           <div className='space-y-8'>
             <AnalyticsDashboard
               userRole={userRole as 'ARTIST' | 'ADMIN'}
-              userId={session?.user?.id}
+              data={analyticsData}
+              loading={loading}
+              error={error}
               timeRange={selectedTimeRange}
+              onTimeRangeChange={setSelectedTimeRange}
             />
             
-            <SearchAnalytics />
+            {/* SearchAnalytics shows sample data only; hidden until it is wired to real search logs. */}
           </div>
         )}
       </div>
