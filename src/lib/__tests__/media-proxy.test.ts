@@ -21,7 +21,6 @@ import {
   isAllowedRemoteHost,
   mimeFor,
   mimeFromExtension,
-  ownBlobStoreHost,
   parseRange,
   proxyMedia,
   resolveMediaSource,
@@ -38,46 +37,37 @@ async function readBody(body: unknown): Promise<string> {
   return Buffer.concat(chunks).toString();
 }
 
-const OWN_TOKEN = 'vercel_blob_rw_StoreAbc123_0123456789abcdef';
-const OWN_HOST = 'storeabc123.public.blob.vercel-storage.com';
+const OWN_HOST = 'media.example.com';
 const OWN_URL = `https://${OWN_HOST}/content/u1/video/a.mp4`;
 
 function resetEnv() {
   delete process.env.MEDIA_PROXY_ALLOWED_HOSTS;
   delete process.env.STORAGE_DIR;
   delete process.env.NEXT_PUBLIC_BASE_URL;
-  delete process.env.BLOB_READ_WRITE_TOKEN;
 }
 
 describe('remote host allowlist', () => {
   beforeEach(resetEnv);
 
-  it("derives this deployment's Blob store host from the read-write token", () => {
-    expect(ownBlobStoreHost()).toBeNull();
-    process.env.BLOB_READ_WRITE_TOKEN = OWN_TOKEN;
-    expect(ownBlobStoreHost()).toBe(OWN_HOST);
-    process.env.BLOB_READ_WRITE_TOKEN = 'not-a-blob-token';
-    expect(ownBlobStoreHost()).toBeNull();
-  });
-
-  it("accepts only this deployment's store, not any tenant of the shared Blob suffix", () => {
-    process.env.BLOB_READ_WRITE_TOKEN = OWN_TOKEN;
+  it('accepts only the exact configured host, not look-alikes', () => {
+    process.env.MEDIA_PROXY_ALLOWED_HOSTS = OWN_HOST;
     expect(resolveMediaSource(OWN_URL)).toEqual({ kind: 'remote', url: new URL(OWN_URL) });
-    expect(resolveMediaSource('https://someone-else.public.blob.vercel-storage.com/a.mp4')).toBeNull();
+    expect(resolveMediaSource('https://other.example.com/a.mp4')).toBeNull();
     expect(resolveMediaSource(`https://${OWN_HOST}.evil.com/a.mp4`)).toBeNull();
   });
 
-  it('refuses every Blob host when no token is configured', () => {
+  it('refuses every remote host by default, including legacy Vercel Blob URLs', () => {
     expect(resolveMediaSource(OWN_URL)).toBeNull();
+    expect(resolveMediaSource('https://store.public.blob.vercel-storage.com/a.mp4')).toBeNull();
   });
 
   it('refuses http, foreign hosts, and link-local metadata addresses', () => {
-    process.env.BLOB_READ_WRITE_TOKEN = OWN_TOKEN;
+    process.env.MEDIA_PROXY_ALLOWED_HOSTS = OWN_HOST;
     expect(resolveMediaSource(`http://${OWN_HOST}/a.mp4`)).toBeNull();
     expect(resolveMediaSource('https://evil.example.com/a.mp4')).toBeNull();
     expect(resolveMediaSource('http://169.254.169.254/latest/meta-data/')).toBeNull();
     expect(resolveMediaSource('https://169.254.169.254/latest/meta-data/')).toBeNull();
-    expect(isAllowedRemoteHost(new URL('https://public.blob.vercel-storage.com.evil.com/x'))).toBe(false);
+    expect(isAllowedRemoteHost(new URL(`https://${OWN_HOST}.evil.com/x`))).toBe(false);
   });
 
   it('honours MEDIA_PROXY_ALLOWED_HOSTS for additional https hosts', () => {
@@ -206,7 +196,7 @@ describe('proxyMedia (remote)', () => {
 
   beforeEach(() => {
     resetEnv();
-    process.env.BLOB_READ_WRITE_TOKEN = OWN_TOKEN;
+    process.env.MEDIA_PROXY_ALLOWED_HOSTS = OWN_HOST;
     fetchMock = jest.fn();
     global.fetch = fetchMock as any;
   });

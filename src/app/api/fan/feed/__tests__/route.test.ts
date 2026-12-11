@@ -13,8 +13,8 @@ jest.mock('@/lib/logger', () => ({
 const { getServerSession } = require('next-auth');
 const { GET } = require('@/app/api/fan/feed/route');
 
-const GATED_URL = 'https://store.public.blob.vercel-storage.com/content/artist-1/video/gated.mp4';
-const PUBLIC_URL = 'https://store.public.blob.vercel-storage.com/content/artist-1/video/free.mp4';
+const GATED_URL = 'https://cdn.example.com/content/artist-1/video/gated.mp4';
+const PUBLIC_URL = 'https://cdn.example.com/content/artist-1/video/free.mp4';
 
 const item = (overrides: Record<string, unknown>) => ({
   id: 'c-gated',

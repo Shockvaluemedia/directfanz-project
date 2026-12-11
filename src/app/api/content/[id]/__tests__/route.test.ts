@@ -24,7 +24,7 @@ jest.mock('@/lib/api-auth', () => ({
 const { checkContentAccess } = require('@/lib/content-access');
 const { GET } = require('@/app/api/content/[id]/route');
 
-const BLOB_URL = 'https://store.public.blob.vercel-storage.com/content/artist-1/video/a.mp4';
+const BLOB_URL = 'https://cdn.example.com/content/artist-1/video/a.mp4';
 const row = (overrides: Record<string, unknown> = {}) => ({
   id: 'c1',
   title: 'Backstage',
@@ -33,7 +33,7 @@ const row = (overrides: Record<string, unknown> = {}) => ({
   visibility: 'SUBSCRIBERS_ONLY',
   artistId: 'artist-1',
   fileUrl: BLOB_URL,
-  thumbnailUrl: 'https://store.public.blob.vercel-storage.com/content/artist-1/video/a-thumb.jpg',
+  thumbnailUrl: 'https://cdn.example.com/content/artist-1/video/a-thumb.jpg',
   tags: '["tour"]',
   createdAt: new Date('2026-01-02T00:00:00Z'),
   totalViews: 12,

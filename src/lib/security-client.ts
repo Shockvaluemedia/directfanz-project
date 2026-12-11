@@ -17,12 +17,12 @@ export const SECURITY_CONSTANTS = {
   COOKIE_HTTP_ONLY: true,
   CONTENT_SECURITY_POLICY: {
     'default-src': ["'self'"],
-    'script-src': ["'self'", "'unsafe-inline'", 'js.stripe.com', 'cdn.vercel-insights.com'],
+    'script-src': ["'self'", "'unsafe-inline'", 'js.stripe.com'],
     'style-src': ["'self'", "'unsafe-inline'"],
-    'img-src': ["'self'", 'data:', 'blob:', '*.stripe.com', '*.public.blob.vercel-storage.com'],
+    'img-src': ["'self'", 'data:', 'blob:', '*.stripe.com'],
     'font-src': ["'self'"],
-    'connect-src': ["'self'", 'api.stripe.com', '*.vercel-insights.com', '*.sentry.io'],
-    'media-src': ["'self'", 'blob:', '*.public.blob.vercel-storage.com'],
+    'connect-src': ["'self'", 'api.stripe.com', '*.sentry.io'],
+    'media-src': ["'self'", 'blob:'],
     'frame-src': ["'self'", 'js.stripe.com', 'hooks.stripe.com'],
   },
 };

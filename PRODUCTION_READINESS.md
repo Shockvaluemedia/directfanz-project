@@ -43,10 +43,8 @@ exercised in a production environment.
 - **Simulated subscriptions are always off in production**, even if
   `ALLOW_SIMULATED_SUBSCRIPTIONS=true` is set (`src/lib/subscription-mode.ts`).
 - **Storage uses a private S3 bucket with short-lived signed links** (#59,
-  `src/lib/storage/`). Gated media goes through a proxy (#52). A dry-run-first
-  Blob→S3 copy script is in `scripts/migrate-blob-to-s3.ts`. `@vercel/blob` is
-  no longer a runtime dependency. `next.config.js` still whitelists the Blob
-  image host.
+  `src/lib/storage/`). Gated media goes through a proxy (#52). Vercel Blob support
+  has been removed; no real data was ever stored there.
 - **Payments portal:** the connected account comes from the member's own
   membership on the server (`src/app/api/payments/portal/route.ts`).
 - **Content access checks `currentPeriodEnd`** (`src/lib/content-access.ts`).

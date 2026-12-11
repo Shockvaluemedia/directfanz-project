@@ -19,8 +19,8 @@ jest.mock('@/lib/api-auth', () => {
 
 const { GET } = require('@/app/api/content/route');
 
-const GATED_URL = 'https://store.public.blob.vercel-storage.com/content/artist-1/audio/gated.mp3';
-const PUBLIC_URL = 'https://store.public.blob.vercel-storage.com/content/artist-1/audio/free.mp3';
+const GATED_URL = 'https://cdn.example.com/content/artist-1/audio/gated.mp3';
+const PUBLIC_URL = 'https://cdn.example.com/content/artist-1/audio/free.mp3';
 
 const item = (overrides: Record<string, unknown>) => ({
   id: 'c-gated',

@@ -394,14 +394,6 @@ export const createMockFile = (name = 'test.jpg', type = 'image/jpeg', size = 10
   lastModified: Date.now(),
 });
 
-export const mockBlobUpload = {
-  upload: (jest.fn() as any).mockResolvedValue({
-    url: 'https://test-storage.public.blob.vercel-storage.com/test.jpg',
-    pathname: 'test.jpg',
-  }),
-  getSignedUrl: (jest.fn() as any).mockResolvedValue('https://signed-url.example.com'),
-};
-
 // Email/notification helpers
 export const mockNotifications = {
   sendEmail: (jest.fn() as any).mockResolvedValue(true),

@@ -11,16 +11,15 @@ import { getObjectStorage, isStoredFile, signedUrlTtl, storageKeyOf } from '@/li
  * - a private S3 reference (`s3://<bucket>/<key>`): answered with a redirect
  *   to a short-lived signed link, with the response type and disposition
  *   fixed by the signature, so bytes go straight from S3 to the viewer;
- * - an older public Vercel Blob URL (proxied with a server-side fetch that
- *   forwards Range requests) until the copy script has moved it to S3;
+ * - an https URL on a host listed in MEDIA_PROXY_ALLOWED_HOSTS (proxied with
+ *   a server-side fetch that forwards Range requests);
  * - a local-disk path written by the dev uploaders (read from disk with Range
  *   support).
  *
  * Artists control `fileUrl` and `format`, so:
  * - S3 references are pinned to the configured bucket (AWS_S3_BUCKET_NAME);
- * - remote hosts are pinned to this deployment's own Blob store (derived from
- *   BLOB_READ_WRITE_TOKEN) plus MEDIA_PROXY_ALLOWED_HOSTS, never a shared
- *   suffix that any tenant can obtain, and never http;
+ * - remote hosts are pinned to the exact hosts in MEDIA_PROXY_ALLOWED_HOSTS
+ *   (none by default), never a shared suffix, and never http;
  * - local paths are confined to the upload roots;
  * - the Content-Type is derived only from a safe audio/video/image table,
  *   never from a database MIME string or the upstream response, and anything
@@ -31,7 +30,6 @@ import { getObjectStorage, isStoredFile, signedUrlTtl, storageKeyOf } from '@/li
 /** Open-ended ranges are capped so one request never streams a whole file. */
 export const MAX_CHUNK_BYTES = 4 * 1024 * 1024;
 
-const BLOB_HOST_SUFFIX = '.public.blob.vercel-storage.com';
 const OPAQUE_TYPE = 'application/octet-stream';
 
 /**
@@ -133,25 +131,12 @@ function allowedRemoteHosts(): string[] {
 }
 
 /**
- * The Blob store this deployment writes to. Tokens look like
- * `vercel_blob_rw_<STORE_ID>_<secret>` and the store's public host is
- * `<store_id>.public.blob.vercel-storage.com`.
- */
-export function ownBlobStoreHost(): string | null {
-  const match = /^vercel_blob_rw_([A-Za-z0-9]+)_/.exec(process.env.BLOB_READ_WRITE_TOKEN ?? '');
-  return match ? `${match[1].toLowerCase()}${BLOB_HOST_SUFFIX}` : null;
-}
-
-/**
- * Only https on this deployment's own Blob store or an explicitly configured
- * host may be fetched. The shared Blob suffix is deliberately not enough: any
- * account can obtain a host under it.
+ * Only https on an explicitly configured host may be fetched. There are none
+ * by default, so every remote URL is refused unless an operator opts in.
  */
 export function isAllowedRemoteHost(url: URL): boolean {
   if (url.protocol !== 'https:') return false;
-  const host = url.hostname.toLowerCase();
-  const own = ownBlobStoreHost();
-  return (own !== null && host === own) || allowedRemoteHosts().includes(host);
+  return allowedRemoteHosts().includes(url.hostname.toLowerCase());
 }
 
 function isLocalOrigin(url: URL): boolean {
