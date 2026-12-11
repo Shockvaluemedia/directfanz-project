@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import Stripe from 'stripe';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import {
   calculatePlatformFeeCents,
@@ -492,24 +493,38 @@ export async function handlePurchaseCheckoutPaid(
     paidAt: new Date(),
   };
 
-  let heldUnit = true;
-  let transitioned = await prisma.purchases.updateMany({
-    where: { id: purchase.id, status: PURCHASE_STATUS.PENDING },
-    data: paidData,
-  });
-
-  if (transitioned.count !== 1) {
-    heldUnit = false;
-    transitioned = await prisma.purchases.updateMany({
-      where: {
-        id: purchase.id,
-        status: { in: [PURCHASE_STATUS.FAILED, PURCHASE_STATUS.EXPIRED] },
-      },
+  const isEventTicket = purchase.itemType === EVENT_TICKET;
+  // Returns whether the purchase held a unit, or null when it did not
+  // transition (already paid, refunded, ...). For an event ticket the status
+  // change and the ticket counter change commit together, so a failed counter
+  // update is retried with the webhook and a refund can't land in between.
+  const markPaid = async (db: Prisma.TransactionClient | typeof prisma) => {
+    let held = true;
+    let transitioned = await db.purchases.updateMany({
+      where: { id: purchase.id, status: PURCHASE_STATUS.PENDING },
       data: paidData,
     });
-  }
+    if (transitioned.count !== 1) {
+      held = false;
+      transitioned = await db.purchases.updateMany({
+        where: {
+          id: purchase.id,
+          status: { in: [PURCHASE_STATUS.FAILED, PURCHASE_STATUS.EXPIRED] },
+        },
+        data: paidData,
+      });
+    }
+    if (transitioned.count !== 1) return null;
+    if (isEventTicket) {
+      await confirmEventTicket(purchase.itemId, held, db);
+    }
+    return held;
+  };
 
-  if (transitioned.count !== 1) {
+  const heldUnit = isEventTicket
+    ? await prisma.$transaction(tx => markPaid(tx))
+    : await markPaid(prisma);
+  if (heldUnit === null) {
     return;
   }
 
@@ -528,9 +543,6 @@ export async function handlePurchaseCheckoutPaid(
       );
     }
     await confirmDropUnit(purchase.itemId, heldUnit);
-  }
-  if (purchase.itemType === EVENT_TICKET) {
-    await confirmEventTicket(purchase.itemId, heldUnit);
   }
 
   await emitMarketingEvent({
@@ -563,6 +575,20 @@ async function endPendingPurchase(
   const purchase = await findPurchaseForSession(session, connectedAccountId);
   if (!purchase) return;
 
+  if (purchase.itemType === EVENT_TICKET) {
+    // Status and ticket counter change together.
+    await prisma.$transaction(async tx => {
+      const ended = await tx.purchases.updateMany({
+        where: { id: purchase.id, status: PURCHASE_STATUS.PENDING },
+        data: { status },
+      });
+      if (ended.count === 1) {
+        await releaseEventTicket(purchase.itemId, tx);
+      }
+    });
+    return;
+  }
+
   const transitioned = await prisma.purchases.updateMany({
     where: { id: purchase.id, status: PURCHASE_STATUS.PENDING },
     data: { status },
@@ -570,9 +596,6 @@ async function endPendingPurchase(
 
   if (transitioned.count === 1 && purchase.itemType === 'DROP') {
     await releaseDropUnit(purchase.itemId);
-  }
-  if (transitioned.count === 1 && purchase.itemType === EVENT_TICKET) {
-    await releaseEventTicket(purchase.itemId);
   }
 }
 
@@ -610,12 +633,23 @@ export async function handlePurchaseChargeRefunded(
   if (!purchase) return;
   if (!belongsToAccount(purchase, connectedAccountId)) return;
 
-  const transitioned = await prisma.purchases.updateMany({
-    where: { id: purchase.id, status: PURCHASE_STATUS.PAID },
-    data: { status: PURCHASE_STATUS.REFUNDED, refundedAt: new Date() },
-  });
+  const markRefunded = async (db: Prisma.TransactionClient | typeof prisma) => {
+    const transitioned = await db.purchases.updateMany({
+      where: { id: purchase.id, status: PURCHASE_STATUS.PAID },
+      data: { status: PURCHASE_STATUS.REFUNDED, refundedAt: new Date() },
+    });
+    if (transitioned.count === 1 && purchase.itemType === EVENT_TICKET) {
+      await refundEventTicket(purchase.itemId, db);
+    }
+    return transitioned.count === 1;
+  };
+  // For an event ticket the status and the ticket counter change together.
+  const refunded =
+    purchase.itemType === EVENT_TICKET
+      ? await prisma.$transaction(tx => markRefunded(tx))
+      : await markRefunded(prisma);
 
-  if (transitioned.count !== 1) return;
+  if (!refunded) return;
 
   const artistEarnings =
     (decimalToCents(purchase.amount) - decimalToCents(purchase.platformFee)) / 100;
@@ -630,8 +664,5 @@ export async function handlePurchaseChargeRefunded(
       where: { id: purchase.itemId, soldCount: { gt: 0 } },
       data: { soldCount: { decrement: 1 } },
     });
-  }
-  if (purchase.itemType === EVENT_TICKET) {
-    await refundEventTicket(purchase.itemId);
   }
 }

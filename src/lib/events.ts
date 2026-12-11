@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { z } from 'zod';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { isFeatureParked } from '@/lib/parked-features';
 
@@ -72,11 +73,16 @@ const eventFields = {
   startsAt: isoDate,
   endsAt: isoDate.nullish(),
   timezone: timezone.optional(),
-  /** Ticket price in dollars. */
+  /** Ticket price in dollars, whole cents only. */
   ticketPrice: z
     .number()
     .min(MIN_TICKET_PRICE_CENTS / 100)
-    .max(MAX_TICKET_PRICE_CENTS / 100),
+    .max(MAX_TICKET_PRICE_CENTS / 100)
+    .refine(dollars => Math.abs(dollars * 100 - Math.round(dollars * 100)) < 1e-6, {
+      message: 'Ticket price must be in whole cents',
+    })
+    // Store exactly two decimals so JavaScript and PostgreSQL agree on the cents.
+    .transform(dollars => Math.round(dollars * 100) / 100),
   salesStartAt: isoDate.nullish(),
   presaleStartsAt: isoDate.nullish(),
   capacity: z.number().int().min(1).max(MAX_CAPACITY).nullish(),
@@ -254,18 +260,28 @@ export async function reserveEventTicket(
   return updated === 1;
 }
 
+/**
+ * The client the counter updates below run on: the app client, or a
+ * transaction so a counter changes together with its purchase's status.
+ */
+type EventsDb = Pick<Prisma.TransactionClient, 'events' | '$executeRaw'>;
+
 /** Give back a ticket held by a checkout that failed or expired. */
-export async function releaseEventTicket(eventId: string): Promise<void> {
-  await prisma.events.updateMany({
+export async function releaseEventTicket(eventId: string, db: EventsDb = prisma): Promise<void> {
+  await db.events.updateMany({
     where: { id: eventId, reservedCount: { gt: 0 } },
     data: { reservedCount: { decrement: 1 } },
   });
 }
 
 /** Count a paid ticket as sold (the hold, if any, becomes the sale). */
-export async function confirmEventTicket(eventId: string, heldTicket: boolean): Promise<void> {
+export async function confirmEventTicket(
+  eventId: string,
+  heldTicket: boolean,
+  db: EventsDb = prisma
+): Promise<void> {
   if (heldTicket) {
-    await prisma.$executeRaw`
+    await db.$executeRaw`
       UPDATE "events"
       SET "soldCount" = "soldCount" + 1,
           "reservedCount" = GREATEST("reservedCount" - 1, 0),
@@ -274,12 +290,12 @@ export async function confirmEventTicket(eventId: string, heldTicket: boolean): 
     `;
     return;
   }
-  await prisma.events.update({ where: { id: eventId }, data: { soldCount: { increment: 1 } } });
+  await db.events.update({ where: { id: eventId }, data: { soldCount: { increment: 1 } } });
 }
 
 /** A refunded ticket frees its place. */
-export async function refundEventTicket(eventId: string): Promise<void> {
-  await prisma.events.updateMany({
+export async function refundEventTicket(eventId: string, db: EventsDb = prisma): Promise<void> {
+  await db.events.updateMany({
     where: { id: eventId, soldCount: { gt: 0 } },
     data: { soldCount: { decrement: 1 } },
   });

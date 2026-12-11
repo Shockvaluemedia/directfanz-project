@@ -116,6 +116,10 @@ describe('creating and editing events', () => {
 
   it('rejects bad input', () => {
     expect(() => createEventSchema.parse({ ...valid, ticketPrice: 0.1 })).toThrow();
+    expect(() => createEventSchema.parse({ ...valid, ticketPrice: 1.005 })).toThrow(
+      'Ticket price must be in whole cents'
+    );
+    expect(createEventSchema.parse({ ...valid, ticketPrice: 19.99 }).ticketPrice).toBe(19.99);
     expect(() => createEventSchema.parse({ ...valid, timezone: 'Mars/Base' })).toThrow();
     expect(() => createEventSchema.parse({ ...valid, status: 'PUBLISHED' })).toThrow();
   });
@@ -290,32 +294,77 @@ describe('event tickets through the purchase flow', () => {
     metadata: { kind: PURCHASE_METADATA_KIND, purchaseId: 'pur_ev' },
   } as any;
 
-  it('turns the hold into a sale when paid', async () => {
+  // A separate transaction client, so the tests can see which writes ran in it.
+  function useTransaction() {
+    const tx = {
+      purchases: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      events: { updateMany: jest.fn().mockResolvedValue({ count: 1 }), update: jest.fn() },
+      $executeRaw: jest.fn().mockResolvedValue(1),
+    };
+    db.$transaction.mockImplementation((callback: (client: unknown) => unknown) => callback(tx));
+    return tx;
+  }
+
+  it('turns the hold into a sale when paid, in the same transaction as the status', async () => {
+    const tx = useTransaction();
     db.purchases.findUnique.mockResolvedValue(evPurchase);
-    db.purchases.updateMany.mockResolvedValue({ count: 1 });
     db.artists.update.mockResolvedValue({});
     await handlePurchaseCheckoutPaid(session);
-    const sql = (db.$executeRaw.mock.calls[0][0] as string[]).join('?');
+    expect(tx.purchases.updateMany.mock.calls[0][0]).toMatchObject({
+      where: { id: evPurchase.id, status: 'PENDING' },
+      data: { status: 'PAID' },
+    });
+    const sql = (tx.$executeRaw.mock.calls[0][0] as string[]).join('?');
     expect(sql).toContain('"soldCount" = "soldCount" + 1');
-    expect(db.$executeRaw.mock.calls[0][1]).toBe('ev_1');
+    expect(tx.$executeRaw.mock.calls[0][1]).toBe('ev_1');
+    expect(db.purchases.updateMany).not.toHaveBeenCalled();
+    expect(db.$executeRaw).not.toHaveBeenCalled();
   });
 
-  it('gives the place back when the checkout expires, and on a full refund', async () => {
+  it('fails the webhook (so Stripe retries) when the ticket counter cannot be updated', async () => {
+    const tx = useTransaction();
+    tx.$executeRaw.mockRejectedValue(new Error('db down'));
     db.purchases.findUnique.mockResolvedValue(evPurchase);
-    db.purchases.updateMany.mockResolvedValue({ count: 1 });
+    await expect(handlePurchaseCheckoutPaid(session)).rejects.toThrow('db down');
+    expect(db.artists.update).not.toHaveBeenCalled();
+  });
+
+  it('gives the place back when the checkout expires, and on a full refund, in the same transaction', async () => {
+    let tx = useTransaction();
+    db.purchases.findUnique.mockResolvedValue(evPurchase);
     await handlePurchaseCheckoutExpired(session);
-    expect(db.events.updateMany).toHaveBeenCalledWith({
+    expect(tx.purchases.updateMany.mock.calls[0][0]).toMatchObject({
+      where: { id: evPurchase.id, status: 'PENDING' },
+      data: { status: 'EXPIRED' },
+    });
+    expect(tx.events.updateMany).toHaveBeenCalledWith({
       where: { id: 'ev_1', reservedCount: { gt: 0 } },
       data: { reservedCount: { decrement: 1 } },
     });
 
+    tx = useTransaction();
     db.purchases.findUnique.mockResolvedValue({ ...evPurchase, status: 'PAID', stripePaymentIntentId: 'pi_ev' });
     db.artists.update.mockResolvedValue({});
     await handlePurchaseChargeRefunded({ refunded: true, payment_intent: 'pi_ev' } as any);
-    expect(db.events.updateMany).toHaveBeenCalledWith({
+    expect(tx.purchases.updateMany.mock.calls[0][0]).toMatchObject({
+      where: { id: evPurchase.id, status: 'PAID' },
+      data: { status: 'REFUNDED' },
+    });
+    expect(tx.events.updateMany).toHaveBeenCalledWith({
       where: { id: 'ev_1', soldCount: { gt: 0 } },
       data: { soldCount: { decrement: 1 } },
     });
+    expect(db.events.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not touch the counter when the purchase was already handled', async () => {
+    const tx = useTransaction();
+    tx.purchases.updateMany.mockResolvedValue({ count: 0 });
+    db.purchases.findUnique.mockResolvedValue(evPurchase);
+    await handlePurchaseCheckoutExpired(session);
+    await handlePurchaseCheckoutPaid(session);
+    expect(tx.events.updateMany).not.toHaveBeenCalled();
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
   });
 });
 
