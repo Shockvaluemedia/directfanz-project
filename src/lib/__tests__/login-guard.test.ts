@@ -201,6 +201,26 @@ describe('login guard', () => {
       expect(logger.error).toHaveBeenCalled();
     });
 
+    it('clears failures counted during an outage after a later successful sign-in', async () => {
+      const redis = fakeRedis(now);
+      const outage = new Error('connection refused');
+      const flakyGuard = new LoginGuard(
+        new RedisLoginGuardStore(redis as any),
+        new MemoryLoginGuardStore(now)
+      );
+
+      redis.incr.mockRejectedValue(outage);
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
+        await flakyGuard.recordFailure('fan@example.com', null);
+      }
+      redis.incr.mockReset();
+      await flakyGuard.recordSuccess('fan@example.com');
+
+      redis.incr.mockRejectedValue(outage);
+      await expect(flakyGuard.recordFailure('fan@example.com', null)).resolves.toBe(false);
+      await expect(flakyGuard.check('fan@example.com')).resolves.toEqual({ allowed: true });
+    });
+
     it('still locks when Redis reads work but writes fail', async () => {
       const redis = fakeRedis(now);
       const writeError = new Error('READONLY You can\'t write against a read only replica.');

@@ -231,6 +231,9 @@ export class LoginGuard {
   /** A correct password clears the account's failure count. */
   async recordSuccess(email: string): Promise<void> {
     await this.run(store => store.del(accountFailuresKey(email)));
+    // Also clear failures counted in-process during an earlier Redis outage,
+    // so a later outage can't resurrect them.
+    if (this.primary) await this.fallback.del(accountFailuresKey(email));
   }
 }
 
