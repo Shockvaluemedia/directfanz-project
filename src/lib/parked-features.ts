@@ -29,6 +29,12 @@ export const PARKED_FEATURES = {
     pages: ['/playlists'],
     api: ['/api/playlists'],
   },
+  // In-person events with paid tickets and door check-in (src/lib/events.ts).
+  // Parked until the Nahvee pilot is ready to sell its first show.
+  events: {
+    pages: ['/events', '/dashboard/artist/events'],
+    api: ['/api/events', '/api/artist/events'],
+  },
 } as const;
 
 export type ParkedFeature = keyof typeof PARKED_FEATURES;
