@@ -187,6 +187,26 @@ describe('login guard', () => {
       });
       expect(logger.error).toHaveBeenCalled();
     });
+
+    it('still locks when Redis reads work but writes fail', async () => {
+      const redis = fakeRedis(now);
+      const writeError = new Error('READONLY You can\'t write against a read only replica.');
+      redis.incr.mockRejectedValue(writeError);
+      redis.set.mockRejectedValue(writeError);
+      redis.del.mockRejectedValue(writeError);
+      const partialGuard = new LoginGuard(
+        new RedisLoginGuardStore(redis as any),
+        new MemoryLoginGuardStore(now)
+      );
+
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) {
+        await partialGuard.recordFailure('fan@example.com', '203.0.113.7');
+      }
+      await expect(partialGuard.check('fan@example.com', '198.51.100.9')).resolves.toMatchObject({
+        allowed: false,
+        reason: 'account_locked',
+      });
+    });
   });
 });
 

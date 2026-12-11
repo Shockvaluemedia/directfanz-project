@@ -166,20 +166,27 @@ export class LoginGuard {
   }
 
   async check(email: string, ip?: string | null): Promise<LoginCheck> {
-    return this.run(async store => {
-      const lockSeconds = await store.ttl(accountLockKey(email));
-      if (lockSeconds > 0) {
-        return { allowed: false, reason: 'account_locked', retryAfterSeconds: lockSeconds };
+    const result = await this.run(store => this.evaluate(store, email, ip));
+    if (!result.allowed || !this.primary) return result;
+    // If Redis reads work but writes fail (read-only failover, missing write
+    // permission), recordFailure() counts into the in-process store. Check it
+    // too, so a partial Redis failure cannot silently switch the lockout off.
+    return this.evaluate(this.fallback, email, ip);
+  }
+
+  private async evaluate(store: LoginGuardStore, email: string, ip?: string | null): Promise<LoginCheck> {
+    const lockSeconds = await store.ttl(accountLockKey(email));
+    if (lockSeconds > 0) {
+      return { allowed: false, reason: 'account_locked', retryAfterSeconds: lockSeconds };
+    }
+    if (ip) {
+      const ipFailures = (await store.get(ipFailuresKey(ip))) ?? 0;
+      if (ipFailures >= LOGIN_LIMITS.IP_MAX_FAILURES) {
+        const retryAfterSeconds = (await store.ttl(ipFailuresKey(ip))) || LOGIN_LIMITS.IP_WINDOW_SECONDS;
+        return { allowed: false, reason: 'ip_limited', retryAfterSeconds };
       }
-      if (ip) {
-        const ipFailures = (await store.get(ipFailuresKey(ip))) ?? 0;
-        if (ipFailures >= LOGIN_LIMITS.IP_MAX_FAILURES) {
-          const retryAfterSeconds = (await store.ttl(ipFailuresKey(ip))) || LOGIN_LIMITS.IP_WINDOW_SECONDS;
-          return { allowed: false, reason: 'ip_limited', retryAfterSeconds };
-        }
-      }
-      return { allowed: true };
-    });
+    }
+    return { allowed: true };
   }
 
   /** Count a wrong password (or unknown address). Returns true if this locked the account. */
