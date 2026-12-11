@@ -111,5 +111,15 @@
     "prisma": "^5.7.1",
     "ts-jest": "^29.4.6",
     "tsx": "^4.7.0"
+  },
+  "overrides": {
+    "ws": "^8.23.1",
+    "postcss": "^8.5.34",
+    "@sentry/nextjs": {
+      "rollup": "^3.30.0"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "^9.0.9"
+    }
   }
 }
