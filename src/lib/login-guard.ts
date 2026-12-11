@@ -195,6 +195,28 @@ export class LoginGuard {
     return this.evaluate(this.fallback, email, ip);
   }
 
+  /**
+   * check() plus an atomic reservation of one account attempt, made before the
+   * password is verified. Concurrent requests each take a distinct count, so a
+   * burst can't get more than ACCOUNT_MAX_FAILURES passwords checked before
+   * the first failure is recorded. Pair with recordFailure(..., { reserved: true }).
+   */
+  async begin(email: string, ip?: string | null): Promise<LoginCheck> {
+    const result = await this.run(async store => {
+      const pre = await this.evaluate(store, email, ip);
+      if (!pre.allowed) return pre;
+      const attempts = await store.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
+      if (attempts > LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
+        const retryAfterSeconds =
+          (await store.ttl(accountFailuresKey(email))) || LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS;
+        return { allowed: false as const, reason: 'account_locked' as const, retryAfterSeconds };
+      }
+      return { allowed: true as const };
+    });
+    if (!result.allowed || !this.primary) return result;
+    return this.evaluate(this.fallback, email, ip);
+  }
+
   private async evaluate(store: LoginGuardStore, email: string, ip?: string | null): Promise<LoginCheck> {
     const lockSeconds = await store.ttl(accountLockKey(email));
     if (lockSeconds > 0) {
@@ -210,11 +232,20 @@ export class LoginGuard {
     return { allowed: true };
   }
 
-  /** Count a wrong password (or unknown address). Returns true if this locked the account. */
-  async recordFailure(email: string, ip?: string | null): Promise<boolean> {
+  /**
+   * Count a wrong password (or unknown address). Returns true if this locked the
+   * account. Pass `reserved: true` when begin() already counted this attempt.
+   */
+  async recordFailure(
+    email: string,
+    ip?: string | null,
+    options: { reserved?: boolean } = {}
+  ): Promise<boolean> {
     return this.run(async store => {
       if (ip) await store.incr(ipFailuresKey(ip), LOGIN_LIMITS.IP_WINDOW_SECONDS);
-      const failures = await store.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
+      const failures = options.reserved
+        ? ((await store.get(accountFailuresKey(email))) ?? 0)
+        : await store.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
       if (failures >= LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
         await store.set(accountLockKey(email), 1, LOGIN_LIMITS.LOCK_SECONDS);
         await store.del(accountFailuresKey(email));

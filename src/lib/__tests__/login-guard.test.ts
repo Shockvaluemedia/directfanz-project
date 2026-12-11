@@ -156,6 +156,34 @@ describe('login guard', () => {
     expect(store.size).toBe(1);
   });
 
+  it('lets only five concurrent attempts reach password checking', async () => {
+    const results = await Promise.all(
+      Array.from({ length: 12 }, () => guard.begin('fan@example.com', null))
+    );
+    expect(results.filter(r => r.allowed)).toHaveLength(LOGIN_LIMITS.ACCOUNT_MAX_FAILURES);
+
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) {
+      await guard.recordFailure('fan@example.com', null, { reserved: true });
+    }
+    await expect(guard.check('fan@example.com')).resolves.toMatchObject({
+      allowed: false,
+      reason: 'account_locked',
+    });
+  });
+
+  it('counts a reserved attempt once and clears it on success', async () => {
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
+      await guard.begin('fan@example.com', null);
+      await guard.recordFailure('fan@example.com', null, { reserved: true });
+    }
+    await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+    await guard.recordSuccess('fan@example.com');
+    await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+    await expect(
+      guard.recordFailure('fan@example.com', null, { reserved: true })
+    ).resolves.toBe(false);
+  });
+
   describe('with Redis', () => {
     it('keeps counts in Redis with expiries on every key', async () => {
       const redis = fakeRedis(now);

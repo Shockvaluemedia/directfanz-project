@@ -49,7 +49,7 @@ export const authOptions: NextAuthOptions = {
         // what signIn() returns as `error`, so the sign-in page can explain it.
         const guard = getLoginGuard();
         const ip = clientIpFromHeaders(req?.headers as Record<string, string> | undefined);
-        const check = await guard.check(credentials.email, ip);
+        const check = await guard.begin(credentials.email, ip);
         if (!check.allowed) {
           throw new Error(LOGIN_BLOCKED_ERROR);
         }
@@ -62,14 +62,14 @@ export const authOptions: NextAuthOptions = {
           });
 
           if (!user || !user.password) {
-            await guard.recordFailure(credentials.email, ip);
+            await guard.recordFailure(credentials.email, ip, { reserved: true });
             return null;
           }
 
           const isPasswordValid = await bcrypt.compare(credentials.password, user.password);
 
           if (!isPasswordValid) {
-            await guard.recordFailure(credentials.email, ip);
+            await guard.recordFailure(credentials.email, ip, { reserved: true });
             return null;
           }
 

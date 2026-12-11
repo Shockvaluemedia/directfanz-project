@@ -28,7 +28,7 @@ export const POST = withApiHandler(
     // the database or bcrypt run.
     const guard = getLoginGuard();
     const ip = clientIpFromHeaders(request.headers);
-    const check = await guard.check(email, ip);
+    const check = await guard.begin(email, ip);
     if (!check.allowed) {
       throw new AppError(
         ErrorCode.RATE_LIMIT_EXCEEDED,
@@ -56,7 +56,7 @@ export const POST = withApiHandler(
     ]) as any;
 
     if (!user || !user.password) {
-      await guard.recordFailure(email, ip);
+      await guard.recordFailure(email, ip, { reserved: true });
       // Track failed login (non-blocking)
       try {
         businessMetrics.track({
@@ -92,7 +92,7 @@ export const POST = withApiHandler(
     ]) as boolean;
 
     if (!isPasswordValid) {
-      await guard.recordFailure(email, ip);
+      await guard.recordFailure(email, ip, { reserved: true });
       // Track failed login (non-blocking)
       try {
         businessMetrics.track({
