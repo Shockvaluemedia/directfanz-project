@@ -44,7 +44,8 @@ function zoneOffsetMs(instant: number, timeZone: string): number {
 /**
  * The instant at which the wall clock in `timeZone` reads `local`
  * ("YYYY-MM-DDTHH:mm", as from an <input type="datetime-local">).
- * Returns null for input that is not a date and time.
+ * Returns null for input that is not a date and time, or for a time the
+ * venue's clock skips when daylight saving time starts.
  */
 export function venueLocalToInstant(local: string, timeZone: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(local);
@@ -54,5 +55,8 @@ export function venueLocalToInstant(local: string, timeZone: string): Date | nul
   // Two passes settle the offset across a daylight-saving change.
   let instant = wall - zoneOffsetMs(wall, timeZone);
   instant = wall - zoneOffsetMs(instant, timeZone);
+  // A time skipped when the clocks spring forward (2:30 AM on that night)
+  // never shows on the venue's clock: refuse it rather than save another time.
+  if (instant + zoneOffsetMs(instant, timeZone) !== wall) return null;
   return new Date(instant);
 }

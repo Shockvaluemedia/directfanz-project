@@ -5,6 +5,7 @@ import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { VENUE_TIME_ZONES, venueLocalToInstant } from '@/lib/venue-time';
+import { primaryButton } from '@/components/stage/primitives';
 
 // The artist's in-person shows: create, publish or cancel, see the door list,
 // and check tickets in. Parked with the "events" feature until it launches.
@@ -44,7 +45,7 @@ const emptyForm = {
 };
 
 const inputClass =
-  'mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none';
+  'mt-1 w-full rounded-control border border-stage-line-strong bg-stage-ink px-3 py-2 text-sm text-stage-text placeholder:text-stage-subtle focus:border-stage-pulse focus:outline-none [color-scheme:dark]';
 
 function showTime(iso: string, timeZone: string) {
   return new Date(iso).toLocaleString('en-US', {
@@ -104,7 +105,7 @@ function DoorPanel({ event }: { event: ArtistEvent }) {
   const inCount = attendees?.filter(a => a.checkedInAt).length ?? 0;
 
   return (
-    <div className='mt-4 rounded-lg border border-gray-200 bg-gray-50 p-4'>
+    <div className='mt-4 rounded-control border border-stage-line bg-stage-ink p-4'>
       <form
         className='flex flex-col gap-2 sm:flex-row'
         onSubmit={e => {
@@ -125,33 +126,33 @@ function DoorPanel({ event }: { event: ArtistEvent }) {
         <button
           type='submit'
           disabled={busy || !code.trim()}
-          className='rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50'
+          className={primaryButton}
         >
           Check in
         </button>
       </form>
       {message && (
-        <p role='status' className='mt-2 text-sm text-gray-700'>
+        <p role='status' className='mt-2 text-sm text-stage-text'>
           {message}
         </p>
       )}
       {attendees && (
         <>
-          <p className='mt-4 text-sm text-gray-600'>
+          <p className='mt-4 text-sm text-stage-muted'>
             {inCount} of {attendees.length} ticket holders checked in
           </p>
-          <ul className='mt-2 divide-y divide-gray-200 text-sm'>
+          <ul className='mt-2 divide-y divide-stage-line text-sm'>
             {attendees.map(a => (
               <li key={a.ticketId} className='flex items-center justify-between py-2'>
                 <span>{a.fanName ?? 'Fan'}</span>
                 {a.checkedInAt ? (
-                  <span className='text-green-700'>In</span>
+                  <span className='font-mono text-xs uppercase tracking-[0.14em] text-stage-pulse'>In</span>
                 ) : (
                   <button
                     type='button'
                     disabled={busy}
                     onClick={() => void checkIn(a.ticketId)}
-                    className='text-indigo-600 underline disabled:opacity-50'
+                    className='text-stage-pulse underline underline-offset-4 disabled:opacity-50'
                   >
                     Check in
                   </button>
@@ -205,7 +206,11 @@ export default function ArtistEventsPage() {
     const venueZone = form.timezone || defaultZone;
     const startsAt = venueLocalToInstant(form.startsAt, venueZone);
     if (!startsAt) {
-      setError('Enter the date and time of the show');
+      setError(
+        form.startsAt
+          ? "That time doesn't exist at the venue (the clocks spring forward that night). Pick another time."
+          : 'Enter the date and time of the show'
+      );
       return;
     }
     setSaving(true);
@@ -250,26 +255,26 @@ export default function ArtistEventsPage() {
   if (status === 'loading' || !session || session.user.role !== 'ARTIST') return null;
 
   return (
-    <div className='min-h-screen bg-gray-50 p-4 sm:p-6 lg:p-8'>
+    <div className='min-h-screen bg-stage-ink p-4 text-stage-text sm:p-6 lg:p-8'>
       <div className='mx-auto max-w-4xl space-y-8'>
         <div>
-          <Link href='/dashboard/artist' className='text-sm text-gray-600 hover:text-gray-900'>
+          <Link href='/dashboard/artist' className='text-sm text-stage-muted hover:text-stage-text'>
             Back to dashboard
           </Link>
-          <h1 className='mt-2 text-3xl font-bold text-gray-900'>Live shows</h1>
-          <p className='mt-1 text-gray-600'>
+          <h1 className='stage-display mt-2 text-[clamp(2.25rem,5vw,3.5rem)] text-stage-text'>Live shows</h1>
+          <p className='mt-1 text-stage-muted'>
             Sell tickets to in-person shows and check fans in at the door.
           </p>
         </div>
 
         {error && (
-          <p role='alert' className='rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700'>
+          <p role='alert' className='rounded-control border border-stage-ember/40 bg-stage-ember/10 p-3 text-sm text-stage-ember'>
             {error}
           </p>
         )}
 
-        <section className='rounded-xl border border-gray-200 bg-white p-6'>
-          <h2 className='text-lg font-semibold text-gray-900'>New show</h2>
+        <section className='rounded-media border border-stage-line bg-stage-surface p-6'>
+          <h2 className='text-lg font-semibold text-stage-text'>New show</h2>
           <form onSubmit={create} className='mt-4 grid gap-4 sm:grid-cols-2'>
             {(
               [
@@ -282,7 +287,7 @@ export default function ArtistEventsPage() {
                 ['capacity', 'Capacity (optional)', 'number', false],
               ] as const
             ).map(([key, label, type, required]) => (
-              <label key={key} className='text-sm text-gray-700'>
+              <label key={key} className='text-sm text-stage-muted'>
                 {label}
                 <input
                   type={type}
@@ -295,7 +300,7 @@ export default function ArtistEventsPage() {
                 />
               </label>
             ))}
-            <label className='text-sm text-gray-700'>
+            <label className='text-sm text-stage-muted'>
               Venue time zone
               <select
                 value={form.timezone || defaultZone}
@@ -309,7 +314,7 @@ export default function ArtistEventsPage() {
                 ))}
               </select>
             </label>
-            <label className='text-sm text-gray-700 sm:col-span-2'>
+            <label className='text-sm text-stage-muted sm:col-span-2'>
               About the show (optional)
               <textarea
                 value={form.description}
@@ -322,7 +327,7 @@ export default function ArtistEventsPage() {
               <button
                 type='submit'
                 disabled={saving}
-                className='rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50'
+                className={primaryButton}
               >
                 {saving ? 'Saving...' : 'Save as draft'}
               </button>
@@ -331,18 +336,18 @@ export default function ArtistEventsPage() {
         </section>
 
         <section className='space-y-4'>
-          <h2 className='text-lg font-semibold text-gray-900'>Your shows</h2>
-          {events === null && !error && <p className='text-sm text-gray-600'>Loading...</p>}
-          {events?.length === 0 && <p className='text-sm text-gray-600'>No shows yet.</p>}
+          <h2 className='text-lg font-semibold text-stage-text'>Your shows</h2>
+          {events === null && !error && <p className='text-sm text-stage-muted'>Loading...</p>}
+          {events?.length === 0 && <p className='text-sm text-stage-muted'>No shows yet.</p>}
           {events?.map(ev => (
-            <article key={ev.id} className='rounded-xl border border-gray-200 bg-white p-6'>
+            <article key={ev.id} className='rounded-media border border-stage-line bg-stage-surface p-6'>
               <div className='flex flex-wrap items-start justify-between gap-4'>
                 <div>
-                  <h3 className='font-semibold text-gray-900'>{ev.title}</h3>
-                  <p className='text-sm text-gray-600'>
+                  <h3 className='font-semibold text-stage-text'>{ev.title}</h3>
+                  <p className='text-sm text-stage-muted'>
                     {showTime(ev.startsAt, ev.timezone)} · {ev.venueName}, {ev.city}
                   </p>
-                  <p className='mt-1 text-sm text-gray-600'>
+                  <p className='mt-1 text-sm text-stage-muted'>
                     ${ev.ticketPrice.toFixed(2)} · {ev.soldCount} sold
                     {ev.capacity !== null ? ` of ${ev.capacity}` : ''} · {ev.status.toLowerCase()}
                   </p>
@@ -352,7 +357,7 @@ export default function ArtistEventsPage() {
                     <button
                       type='button'
                       onClick={() => void setStatus(ev.id, 'PUBLISHED')}
-                      className='rounded-md bg-indigo-600 px-3 py-1.5 text-sm font-semibold text-white'
+                      className='inline-flex items-center justify-center rounded-control bg-stage-pulse px-3 py-1.5 text-sm font-semibold text-stage-ink transition-colors duration-200 ease-stage hover:bg-stage-pulse-strong disabled:cursor-not-allowed disabled:opacity-50'
                     >
                       Publish
                     </button>
@@ -361,14 +366,14 @@ export default function ArtistEventsPage() {
                     <>
                       <Link
                         href={`/events/${ev.id}`}
-                        className='rounded-md border border-gray-300 px-3 py-1.5 text-sm'
+                        className='inline-flex items-center justify-center rounded-control border border-stage-line-strong bg-white/[0.03] px-3 py-1.5 text-sm text-stage-text transition-colors duration-200 ease-stage hover:border-white/30'
                       >
                         View page
                       </Link>
                       <button
                         type='button'
                         onClick={() => setOpenDoor(openDoor === ev.id ? null : ev.id)}
-                        className='rounded-md border border-gray-300 px-3 py-1.5 text-sm'
+                        className='inline-flex items-center justify-center rounded-control border border-stage-line-strong bg-white/[0.03] px-3 py-1.5 text-sm text-stage-text transition-colors duration-200 ease-stage hover:border-white/30'
                       >
                         {openDoor === ev.id ? 'Close door list' : 'Door list'}
                       </button>
@@ -383,7 +388,7 @@ export default function ArtistEventsPage() {
                           void setStatus(ev.id, 'CANCELED');
                         }
                       }}
-                      className='rounded-md border border-red-300 px-3 py-1.5 text-sm text-red-700'
+                      className='inline-flex items-center justify-center rounded-control border border-stage-ember/40 px-3 py-1.5 text-sm text-stage-ember transition-colors duration-200 ease-stage hover:bg-stage-ember/10'
                     >
                       Cancel show
                     </button>
@@ -391,7 +396,7 @@ export default function ArtistEventsPage() {
                 </div>
               </div>
               {ev.status === 'CANCELED' && ev.soldCount > 0 && (
-                <p className='mt-3 text-sm text-red-700'>
+                <p className='mt-3 text-sm text-stage-ember'>
                   Canceled with {ev.soldCount} tickets sold. Refund them from your Stripe dashboard;
                   each refund frees its ticket here automatically.
                 </p>

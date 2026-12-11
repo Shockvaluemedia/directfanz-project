@@ -23,6 +23,16 @@ describe('venueLocalToInstant', () => {
     );
   });
 
+  it('refuses a time skipped when the clocks spring forward', () => {
+    // Chicago skips 2:00-2:59 AM on 14 March 2027.
+    expect(venueLocalToInstant('2027-03-14T02:30', 'America/Chicago')).toBeNull();
+    expect(venueLocalToInstant('2027-03-14T03:30', 'America/Chicago')?.toISOString()).toBe(
+      '2027-03-14T08:30:00.000Z'
+    );
+    // A repeated hour in the fall resolves to one real instant.
+    expect(venueLocalToInstant('2027-11-07T01:30', 'America/Chicago')).not.toBeNull();
+  });
+
   it('refuses input that is not a date and time', () => {
     expect(venueLocalToInstant('', 'UTC')).toBeNull();
     expect(venueLocalToInstant('tomorrow at 8', 'UTC')).toBeNull();

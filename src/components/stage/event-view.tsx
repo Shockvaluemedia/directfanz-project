@@ -167,8 +167,9 @@ export function EventView({ event, artistName, artistAvatar, viewer, ticketCodes
                 {event.venueName}
                 {event.address ? `, ${event.address}` : ''}, {event.city}
               </p>
-              {event.status !== 'CANCELED' && (
-                <Countdown to={event.startsAt} label='Doors in' size='lg' doneText='Tonight' className='mt-10' />
+              {/* Only for a show still ahead: a past show keeps its date above, not a countdown. */}
+              {event.status !== 'CANCELED' && event.availability !== 'ended' && (
+                <Countdown to={event.startsAt} label='Doors in' size='lg' doneText='Doors are open' className='mt-10' />
               )}
             </div>
 

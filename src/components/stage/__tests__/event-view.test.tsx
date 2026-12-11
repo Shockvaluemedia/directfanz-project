@@ -56,6 +56,13 @@ describe('EventView', () => {
     expect(screen.getByText(/will not be scanned at the door/)).toBeInTheDocument();
   });
 
+  it('shows no countdown for a show that has already started', () => {
+    show({ availability: 'ended', startsAt: '2026-01-01T02:00:00.000Z' });
+    expect(screen.queryByText('Doors in')).toBeNull();
+    expect(screen.queryByText('Doors are open')).toBeNull();
+    expect(screen.getByText('Ticket sales have closed.')).toBeInTheDocument();
+  });
+
   it('shows every code when the fan holds more than one ticket', () => {
     show({}, { ticketCodes: ['pur_abc', 'pur_def'] });
     expect(screen.getByText('You have 2 tickets')).toBeInTheDocument();
