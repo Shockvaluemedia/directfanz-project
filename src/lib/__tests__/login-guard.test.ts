@@ -14,6 +14,10 @@ import {
   loginBlockedMessage,
 } from '@/lib/login-guard';
 import { logger } from '@/lib/logger';
+import { createHash } from 'crypto';
+
+const ipKey = (ip: string) =>
+  `login:fail:ip:${createHash('sha256').update(ip).digest('hex').slice(0, 32)}`;
 
 /** In-memory stand-in for the ioredis calls the Redis store makes. */
 function fakeRedis(now: () => number) {
@@ -218,7 +222,52 @@ describe('login guard', () => {
     ).resolves.toBe(false);
   });
 
+  it('never frees a slot before the failure that held it is counted', async () => {
+    const store = new MemoryLoginGuardStore(now);
+    const racyGuard = new LoginGuard(null, store);
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
+      await racyGuard.begin('fan@example.com', null);
+      await racyGuard.recordFailure('fan@example.com', null, { reserved: true });
+    }
+    await expect(racyGuard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+
+    // While the fifth failure is being written, another sign-in arrives.
+    let raced: unknown;
+    const incr = store.incr.bind(store);
+    store.incr = async (key: string, ttl: number) => {
+      if (key.startsWith('login:fail:acct:') && raced === undefined) {
+        raced = await racyGuard.begin('fan@example.com', null);
+      }
+      return incr(key, ttl);
+    };
+    await racyGuard.recordFailure('fan@example.com', null, { reserved: true });
+    store.incr = incr;
+
+    expect(raced).toMatchObject({ allowed: false, reason: 'account_locked' });
+    await expect(racyGuard.check('fan@example.com')).resolves.toMatchObject({ allowed: false });
+  });
+
   describe('with Redis', () => {
+    it('leaves no Redis reservation behind when the in-process store refuses', async () => {
+      const redis = fakeRedis(now);
+      const local = new MemoryLoginGuardStore(now);
+      const recoveredGuard = new LoginGuard(new RedisLoginGuardStore(redis as any), local);
+      // An IP limit counted in-process during an earlier Redis outage.
+      for (let i = 0; i < LOGIN_LIMITS.IP_MAX_FAILURES; i++) {
+        await local.incr(ipKey('203.0.113.7'), LOGIN_LIMITS.IP_WINDOW_SECONDS);
+      }
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES + 2; i++) {
+        await expect(recoveredGuard.begin('fan@example.com', '203.0.113.7')).resolves.toMatchObject({
+          allowed: false,
+          reason: 'ip_limited',
+        });
+      }
+      expect([...redis.data.keys()].some(key => key.startsWith('login:pend:'))).toBe(false);
+      await expect(recoveredGuard.begin('fan@example.com', '198.51.100.9')).resolves.toEqual({
+        allowed: true,
+      });
+    });
+
     it('reserves and releases in-flight attempts with one atomic Redis call', async () => {
       const redis = fakeRedis(now);
       const redisGuard = new LoginGuard(

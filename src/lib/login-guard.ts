@@ -235,23 +235,32 @@ export class LoginGuard {
    * that never settles is released when PENDING_TTL_SECONDS runs out.
    */
   async begin(email: string, ip?: string | null): Promise<LoginCheck> {
-    const result = await this.run(async store => {
+    // When Redis is in use, consult the in-process store first (see check()).
+    // Checking it before reserving means a refusal here never leaves a Redis
+    // reservation behind that nobody will settle.
+    if (this.primary) {
+      const local = await this.evaluate(this.fallback, email, ip);
+      if (!local.allowed) return local;
+    }
+    return this.run(async store => {
       const pre = await this.evaluate(store, email, ip);
       if (!pre.allowed) return pre;
       const pending = await store.incr(accountPendingKey(email), PENDING_TTL_SECONDS);
       const failures = (await store.get(accountFailuresKey(email))) ?? 0;
-      if (failures + pending > LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
+      // recordFailure() sets the lock before it clears the failure count, so a
+      // count that was just cleared by a lock is caught by this second lock read.
+      const lockSeconds = await store.ttl(accountLockKey(email));
+      if (lockSeconds > 0 || failures + pending > LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
         await store.decr(accountPendingKey(email));
         return {
           allowed: false as const,
           reason: 'account_locked' as const,
-          retryAfterSeconds: (await store.ttl(accountPendingKey(email))) || PENDING_TTL_SECONDS,
+          retryAfterSeconds:
+            lockSeconds > 0 ? lockSeconds : (await store.ttl(accountPendingKey(email))) || PENDING_TTL_SECONDS,
         };
       }
       return { allowed: true as const };
     });
-    if (!result.allowed || !this.primary) return result;
-    return this.evaluate(this.fallback, email, ip);
   }
 
   private async evaluate(store: LoginGuardStore, email: string, ip?: string | null): Promise<LoginCheck> {
@@ -280,8 +289,12 @@ export class LoginGuard {
   ): Promise<boolean> {
     return this.run(async store => {
       if (ip) await store.incr(ipFailuresKey(ip), LOGIN_LIMITS.IP_WINDOW_SECONDS);
-      if (options.reserved) await store.decr(accountPendingKey(email));
+      // Count the failure (and set any lock) before releasing the reservation,
+      // so failures + in-flight never dips below the true total and a
+      // concurrent begin() can't take the slot before this failure counts.
+      // The lock is set before the count is cleared, which begin() relies on.
       const failures = await store.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
+      let locked = false;
       if (failures >= LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
         await store.set(accountLockKey(email), 1, LOGIN_LIMITS.LOCK_SECONDS);
         await store.del(accountFailuresKey(email));
@@ -289,9 +302,10 @@ export class LoginGuard {
           account: hash(normalizeLoginEmail(email)),
           lockSeconds: LOGIN_LIMITS.LOCK_SECONDS,
         });
-        return true;
+        locked = true;
       }
-      return false;
+      if (options.reserved) await store.decr(accountPendingKey(email));
+      return locked;
     });
   }
 
