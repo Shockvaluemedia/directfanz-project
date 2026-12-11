@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { VENUE_TIME_ZONES, venueLocalToInstant } from '@/lib/venue-time';
 
 // The artist's in-person shows: create, publish or cancel, see the door list,
 // and check tickets in. Parked with the "events" feature until it launches.
@@ -36,6 +37,7 @@ const emptyForm = {
   address: '',
   city: '',
   startsAt: '',
+  timezone: '',
   ticketPrice: '',
   capacity: '',
   description: '',
@@ -168,6 +170,13 @@ export default function ArtistEventsPage() {
   const router = useRouter();
   const [events, setEvents] = useState<ArtistEvent[] | null>(null);
   const [form, setForm] = useState(emptyForm);
+  // Default the venue zone to the artist's own, and offer it if it isn't listed.
+  const [browserZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const listed = VENUE_TIME_ZONES.some(zone => zone.value === browserZone);
+  const defaultZone = browserZone || 'America/Chicago';
+  const zoneOptions = listed
+    ? VENUE_TIME_ZONES
+    : [{ value: browserZone, label: `${browserZone} (your time zone)` }, ...VENUE_TIME_ZONES];
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [openDoor, setOpenDoor] = useState<string | null>(null);
@@ -192,8 +201,14 @@ export default function ArtistEventsPage() {
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setError(null);
+    const venueZone = form.timezone || defaultZone;
+    const startsAt = venueLocalToInstant(form.startsAt, venueZone);
+    if (!startsAt) {
+      setError('Enter the date and time of the show');
+      return;
+    }
+    setSaving(true);
     try {
       await api('/api/artist/events', {
         method: 'POST',
@@ -202,9 +217,9 @@ export default function ArtistEventsPage() {
           venueName: form.venueName,
           address: form.address || null,
           city: form.city,
-          // datetime-local is the artist's own clock; send it as an instant.
-          startsAt: new Date(form.startsAt).toISOString(),
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          // The date and time are the venue's clock, in the venue's zone.
+          startsAt: startsAt.toISOString(),
+          timezone: venueZone,
           ticketPrice: Number(form.ticketPrice),
           capacity: form.capacity ? Number(form.capacity) : null,
           description: form.description || null,
@@ -262,7 +277,7 @@ export default function ArtistEventsPage() {
                 ['venueName', 'Venue', 'text', true],
                 ['address', 'Address (optional)', 'text', false],
                 ['city', 'City', 'text', true],
-                ['startsAt', 'Date and time', 'datetime-local', true],
+                ['startsAt', "Date and time (venue's local time)", 'datetime-local', true],
                 ['ticketPrice', 'Ticket price (USD)', 'number', true],
                 ['capacity', 'Capacity (optional)', 'number', false],
               ] as const
@@ -280,6 +295,20 @@ export default function ArtistEventsPage() {
                 />
               </label>
             ))}
+            <label className='text-sm text-gray-700'>
+              Venue time zone
+              <select
+                value={form.timezone || defaultZone}
+                onChange={e => setForm({ ...form, timezone: e.target.value })}
+                className={inputClass}
+              >
+                {zoneOptions.map(zone => (
+                  <option key={zone.value} value={zone.value}>
+                    {zone.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className='text-sm text-gray-700 sm:col-span-2'>
               About the show (optional)
               <textarea

@@ -49,6 +49,13 @@ describe('EventView', () => {
     expect(screen.queryByRole('button', { name: /Get a ticket/ })).toBeNull();
   });
 
+  it('tells a ticket holder a canceled show was canceled instead of showing door codes', () => {
+    show({ status: 'CANCELED', availability: 'unavailable' }, { ticketCodes: ['pur_abc'] });
+    expect(screen.getByText('This show was canceled.')).toBeInTheDocument();
+    expect(screen.queryByText('pur_abc')).toBeNull();
+    expect(screen.getByText(/will not be scanned at the door/)).toBeInTheDocument();
+  });
+
   it('shows every code when the fan holds more than one ticket', () => {
     show({}, { ticketCodes: ['pur_abc', 'pur_def'] });
     expect(screen.getByText('You have 2 tickets')).toBeInTheDocument();

@@ -45,6 +45,20 @@ export function venueTime(iso: string, timeZone: string): string {
 }
 
 function TicketArea({ event, artistName, viewer, ticketCodes }: Omit<EventViewProps, 'artistAvatar'>) {
+  // A canceled show comes first, also for ticket holders: their codes no
+  // longer get anyone in.
+  if (event.status === 'CANCELED') {
+    return (
+      <div className='space-y-2'>
+        <p className='font-semibold text-stage-text'>This show was canceled.</p>
+        {ticketCodes.length > 0 && (
+          <p className='text-sm text-stage-muted'>
+            Your ticket will not be scanned at the door. Contact {artistName} about a refund.
+          </p>
+        )}
+      </div>
+    );
+  }
   if (ticketCodes.length > 0) {
     const several = ticketCodes.length > 1;
     return (
@@ -73,12 +87,8 @@ function TicketArea({ event, artistName, viewer, ticketCodes }: Omit<EventViewPr
     ended: 'Ticket sales have closed.',
     sold_out: 'Sold out.',
   };
-  if (closed[event.availability] || event.status === 'CANCELED') {
-    return (
-      <p className='font-semibold text-stage-text'>
-        {event.status === 'CANCELED' ? 'This show was canceled.' : closed[event.availability]}
-      </p>
-    );
+  if (closed[event.availability]) {
+    return <p className='font-semibold text-stage-text'>{closed[event.availability]}</p>;
   }
 
   if (event.availability === 'not_started' || (event.availability === 'presale' && !viewer.isMember)) {
