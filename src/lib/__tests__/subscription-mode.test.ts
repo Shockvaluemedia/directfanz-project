@@ -55,10 +55,10 @@ describe('simulatedSubscriptionsEnabled', () => {
       expect(errorSpy).not.toHaveBeenCalled();
     });
 
-    it('honours the explicit "true" override but logs a loud security error once', () => {
+    it('ignores an explicit "true" and logs a loud security error once', () => {
       const enabled = load({ NODE_ENV: 'production', ALLOW_SIMULATED_SUBSCRIPTIONS: 'true' });
-      expect(enabled()).toBe(true);
-      expect(enabled()).toBe(true);
+      expect(enabled()).toBe(false);
+      expect(enabled()).toBe(false);
       expect(errorSpy).toHaveBeenCalledTimes(1);
       expect(errorSpy.mock.calls[0][0]).toContain('[SECURITY] ALLOW_SIMULATED_SUBSCRIPTIONS=true');
     });

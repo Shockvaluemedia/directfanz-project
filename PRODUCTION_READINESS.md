@@ -23,7 +23,7 @@ owner actions (secret rotation, hosting, production config).
 | Hosting target chosen and provisioned | **Open.** Undecided; nothing provisioned | [#56](https://github.com/Shockvaluemedia/directfanz-project/pull/56) (draft) | Owner |
 | Production database migrated (Prisma migrations through `20261124000001_release_costs`) | **Open.** No production database is confirmed | `prisma/migrations/`; [#58](https://github.com/Shockvaluemedia/directfanz-project/pull/58) (draft) | Owner + Engineering |
 | Production services configured (Stripe live keys and webhook, SendGrid sender, Redis, private S3 bucket, IVS key pair) | **Unverified** | `.env.example`, `docs/stripe-webhooks.md`, `docs/aws-s3-setup.md` | Owner |
-| `ALLOW_SIMULATED_SUBSCRIPTIONS` unset or `false` in production | **Unverified** (no production environment exists to check). If unset, code fails closed in production | `src/lib/subscription-mode.ts` | Owner |
+| Simulated subscriptions off in production | **Done in code.** Always off when `NODE_ENV=production`, whatever `ALLOW_SIMULATED_SUBSCRIPTIONS` says; a `true` value only logs a `[SECURITY]` error | `src/lib/subscription-mode.ts` | Engineering |
 
 ## Done and verified in code
 
@@ -40,9 +40,8 @@ exercised in a production environment.
   progress return 409. See `src/lib/stripe-webhook-idempotency.ts` and
   `src/app/api/payments/webhooks/route.ts`. Stripe Connect events are bound to
   their account.
-- **Simulated subscriptions fail closed** in production unless
-  `ALLOW_SIMULATED_SUBSCRIPTIONS=true` is set explicitly
-  (`src/lib/subscription-mode.ts`).
+- **Simulated subscriptions are always off in production**, even if
+  `ALLOW_SIMULATED_SUBSCRIPTIONS=true` is set (`src/lib/subscription-mode.ts`).
 - **Storage uses a private S3 bucket with short-lived signed links** (#59,
   `src/lib/storage/`). Gated media goes through a proxy (#52). A dry-run-first
   Blob→S3 copy script is in `scripts/migrate-blob-to-s3.ts`. `@vercel/blob` is
@@ -107,8 +106,9 @@ exercised in a production environment.
    accounts in the old `*.db` files. Until confirmed, treat them as
    compromised. Purging them from git history is a separate, optional
    approved task.
-2. **Confirm `ALLOW_SIMULATED_SUBSCRIPTIONS` is unset or `false`** in the
-   production environment once it exists.
+2. **Leave `ALLOW_SIMULATED_SUBSCRIPTIONS` out** of the production
+   environment. The code ignores it there, but a `[SECURITY]` log line means
+   someone set it.
 3. **Choose hosting.** The recommendation is AWS ECS Fargate in a dedicated
    AWS account, since storage and IVS already need AWS. This is **undecided,
    and nothing is provisioned.** Until it is decided, the Vercel and AWS files
