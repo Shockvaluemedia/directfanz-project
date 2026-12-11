@@ -523,6 +523,7 @@ describe('Payment Flow Integration Tests', () => {
         where: { id: 'sub_internal_123' },
         data: {
           status: 'PAST_DUE',
+          updatedAt: expect.any(Date),
         },
       });
     });
