@@ -229,8 +229,8 @@ export async function GET(request: NextRequest) {
     // Get engagement data for each content item
     const contentWithEngagement = await Promise.all(
       content.map(async (item) => {
-        // Get view count (simplified - in real app might track actual views)
-        const viewCount = Math.floor(Math.random() * 1000); // Mock data
+        // Stored view counter (incremented when a viewer plays the item).
+        const viewCount = item.totalViews ?? 0;
         
         // Get like count and user's like status
         const likeData = await prisma.content_likes.findMany({

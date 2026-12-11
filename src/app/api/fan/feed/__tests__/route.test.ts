@@ -68,4 +68,17 @@ describe('GET /api/fan/feed', () => {
     expect(free.fileUrl).toBe(PUBLIC_URL);
     expect(free.streamUrl).toBe('/api/content/c-free/stream');
   });
+
+  it('reports the stored view count, not a made-up one', async () => {
+    (prisma.content.findMany as jest.Mock).mockResolvedValue([
+      item({ totalViews: 42 }),
+      item({ id: 'c-new', title: 'New', visibility: 'PUBLIC', fileUrl: PUBLIC_URL }),
+    ]);
+    const response = await GET(new NextRequest('http://localhost:3000/api/fan/feed'));
+    const body = await response.json();
+    const items: any[] = body.data?.content ?? body.content ?? body.data;
+
+    expect(items.find(i => i.id === 'c-gated').views).toBe(42);
+    expect(items.find(i => i.id === 'c-new').views).toBe(0);
+  });
 });
