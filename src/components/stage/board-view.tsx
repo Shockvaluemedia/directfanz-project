@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import clsx from 'clsx';
@@ -297,10 +297,17 @@ export function BoardView({
     setPagedFrom(firstPageKey);
     setMore([]);
     setCursor(firstCursor);
+    setLoading(false);
   }
+  // The first page a pending "show older" request started from. An answer that
+  // comes back after the first page changed belongs to the old list: drop it.
+  const currentFirstPage = useRef(firstPageKey);
+  currentFirstPage.current = firstPageKey;
 
   async function loadMore() {
     if (!cursor) return;
+    const startedFrom = firstPageKey;
+    const stale = () => currentFirstPage.current !== startedFrom;
     setLoading(true);
     setError(null);
     try {
@@ -312,6 +319,7 @@ export function BoardView({
         data?: { threads: StageBoardThread[]; nextCursor: string | null };
       };
       const data = json.data;
+      if (stale()) return;
       if (!data || !Array.isArray(data.threads)) throw new Error('unexpected answer');
       // A page that overlaps after a refresh should not repeat threads.
       setMore(current => {

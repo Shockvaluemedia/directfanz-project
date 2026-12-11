@@ -137,6 +137,35 @@ describe('BoardView', () => {
     );
     expect(screen.getByRole('button', { name: 'Show older threads' })).toBeInTheDocument();
   });
+
+  it('drops an older-threads answer that arrives after the first page changed', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    (global.fetch as jest.Mock).mockReturnValueOnce(new Promise(resolve => (answer = resolve)));
+    const { rerender } = render(
+      <BoardView artist={artist} canPost={false} threads={[thread]} nextCursor='th_1' />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Show older threads' }));
+    // A post refreshes the first page while the request is still out.
+    rerender(
+      <BoardView
+        artist={artist}
+        canPost={false}
+        threads={[{ ...thread, id: 'th_new', title: 'Brand new' }]}
+        nextCursor='th_new'
+      />
+    );
+    answer({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: { threads: [{ ...thread, id: 'th_old', title: 'Stale page' }], nextCursor: null },
+      }),
+    });
+    await waitFor(() => expect(global.fetch).toHaveBeenCalledTimes(1));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(screen.queryByText('Stale page')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Show older threads' })).toBeEnabled();
+  });
 });
 
 describe('ThreadView', () => {
