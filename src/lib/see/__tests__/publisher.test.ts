@@ -11,6 +11,8 @@ const API = 'https://see-api.example.test';
 const ENV_KEYS = ['SEE_INTEGRATION_ENABLED', 'SEE_EVENT_SIGNING_SECRETS', 'SEE_API_ORIGIN'] as const;
 const saved: Record<string, string | undefined> = {};
 
+const TENANT = `ten_${newSeeId('event').slice(4)}`;
+
 const totals = () => ({
   see_asset_id: newSeeId('release'),
   period_start: '2026-01-01',
@@ -63,7 +65,7 @@ describe('publishSeeEvent', () => {
 
   it('POSTs a signed, valid envelope to the SEE API events ingest path', async () => {
     const fetchImpl = jest.fn(async () => ({ ok: true, status: 202 }) as Response);
-    const result = await publishSeeEvent('sale.period_totals@1', totals(), { fetchImpl });
+    const result = await publishSeeEvent('sale.period_totals@1', totals(), { fetchImpl, tenantRef: TENANT });
     expect(result.sent).toBe(true);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
 
@@ -80,7 +82,19 @@ describe('publishSeeEvent', () => {
     expect(validateSeeEvent(envelope).ok).toBe(true);
     expect(envelope.source_app).toBe('directfanz');
     expect(envelope.type).toBe('sale.period_totals');
+    expect(envelope.tenant_ref).toBe(TENANT);
     expect(result).toEqual({ sent: true, event_id: envelope.event_id });
+  });
+
+  it('refuses to send events for Sonic Rights without a tenant reference', async () => {
+    const fetchImpl = jest.fn(async () => ({ ok: true, status: 202 }) as Response);
+    expect(await publishSeeEvent('sale.period_totals@1', totals(), { fetchImpl })).toEqual({
+      sent: false,
+      reason: 'tenant_ref_required',
+    });
+    const bad = await publishSeeEvent('sale.period_totals@1', totals(), { fetchImpl, tenantRef: 'ten_bad' });
+    expect(bad.sent).toBe(false);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('signs with the first secret', async () => {
@@ -96,7 +110,7 @@ describe('publishSeeEvent', () => {
 
   it('reports refusals, network errors and invalid payloads without throwing', async () => {
     const refused = jest.fn(async () => ({ ok: false, status: 401 }) as Response);
-    expect(await publishSeeEvent('sale.period_totals@1', totals(), { fetchImpl: refused })).toEqual({
+    expect(await publishSeeEvent('sale.period_totals@1', totals(), { fetchImpl: refused, tenantRef: TENANT })).toEqual({
       sent: false,
       reason: 'http_401',
     });
@@ -104,14 +118,14 @@ describe('publishSeeEvent', () => {
     const broken = jest.fn(async () => {
       throw new Error('synthetic network failure');
     });
-    expect(await publishSeeEvent('sale.period_totals@1', totals(), { fetchImpl: broken })).toEqual({
+    expect(await publishSeeEvent('sale.period_totals@1', totals(), { fetchImpl: broken, tenantRef: TENANT })).toEqual({
       sent: false,
       reason: 'network_error',
     });
 
     const fetchImpl = jest.fn();
     const bad = { ...totals(), net_minor: 1 };
-    const result = await publishSeeEvent('sale.period_totals@1', bad, { fetchImpl });
+    const result = await publishSeeEvent('sale.period_totals@1', bad, { fetchImpl, tenantRef: TENANT });
     expect(result.sent).toBe(false);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -126,6 +140,7 @@ describe('publishSeeEvent', () => {
     const result = await publishSeeEvent('sale.period_totals@1', totals(), {
       fetchImpl: hang as unknown as typeof fetch,
       timeoutMs: 20,
+      tenantRef: TENANT,
     });
     expect(result).toEqual({ sent: false, reason: 'timeout' });
   });

@@ -10,6 +10,7 @@ import { logger } from '@/lib/logger';
 import { getSeeConfig } from './config';
 import {
   SEE_API_PATHS,
+  findEventContract,
   SEE_SIGNATURE_HEADER,
   createSeeEvent,
   signSeeBody,
@@ -27,6 +28,11 @@ export interface PublishSeeEventOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   now?: Date;
+  /**
+   * The Sonic Rights tenant (`ten_<ULID>`) the event is for. Required for events Sonic Rights
+   * consumes (sale.period_totals); it is how Sonic Rights knows whose catalog the totals belong to.
+   */
+  tenantRef?: string;
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -41,7 +47,19 @@ export async function publishSeeEvent<K extends DirectFanzProducedEvent>(
   const apiOrigin = config.origins.api;
   if (!config.enabled || !secret || !apiOrigin) return { sent: false, reason: 'disabled' };
 
-  const built = createSeeEvent(key, 'directfanz', payload, options.now);
+  const [type, version] = key.split('@') as [string, string];
+  const consumers = findEventContract(type, Number(version))?.consumers ?? [];
+  if (consumers.includes('sonic-rights') && !options.tenantRef) {
+    return { sent: false, reason: 'tenant_ref_required' };
+  }
+
+  const built = createSeeEvent(
+    key,
+    'directfanz',
+    payload,
+    options.now,
+    options.tenantRef === undefined ? {} : { tenantRef: options.tenantRef }
+  );
   if (!built.ok) return { sent: false, reason: `invalid: ${built.reasons.join(' ')}` };
   const event = built.value;
 
