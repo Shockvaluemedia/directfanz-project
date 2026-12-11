@@ -541,6 +541,9 @@ export function ThreadView({
   const [posted, setPosted] = useState<StageBoardReply[]>([]);
   const onPage = new Set(replies.map(reply => reply.id));
   const justPosted = posted.filter(reply => !onPage.has(reply.id));
+  // Removing a reply from either list also forgets it here, so a removed
+  // reply never comes back under "Posted".
+  const forget = (id: string) => setPosted(current => current.filter(item => item.id !== id));
 
   return (
     <div className='stage min-h-screen'>
@@ -572,7 +575,7 @@ export function ThreadView({
           {replies.length > 0 && (
             <ul className='mt-6 space-y-3'>
               {replies.map(reply => (
-                <ReplyItem key={reply.id} reply={reply} />
+                <ReplyItem key={reply.id} reply={reply} onRemoved={forget} />
               ))}
             </ul>
           )}
@@ -583,11 +586,7 @@ export function ThreadView({
               </p>
               <ul className='mt-3 space-y-3'>
                 {justPosted.map(reply => (
-                  <ReplyItem
-                    key={reply.id}
-                    reply={reply}
-                    onRemoved={id => setPosted(current => current.filter(item => item.id !== id))}
-                  />
+                  <ReplyItem key={reply.id} reply={reply} onRemoved={forget} />
                 ))}
               </ul>
             </div>

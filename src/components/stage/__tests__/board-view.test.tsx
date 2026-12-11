@@ -190,6 +190,29 @@ describe('ThreadView', () => {
     expect(refresh).toHaveBeenCalled();
   });
 
+  it('does not bring back a posted reply after it is removed from the page', async () => {
+    const mine = { ...reply, id: 'r_new', body: 'My take', canRemove: true };
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: mine }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: {} }) });
+    jest.spyOn(window, 'confirm').mockReturnValue(true);
+    const props = { artist, canPost: true, thread, nextPageHref: null, firstPageHref: null };
+    const { rerender } = render(<ThreadView {...props} replies={[reply]} />);
+    fireEvent.change(screen.getByLabelText('Reply'), { target: { value: 'My take' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Post reply' }));
+    await screen.findByRole('status');
+    // The refresh puts the reply on this page, then the author removes it there.
+    rerender(<ThreadView {...props} replies={[reply, mine]} />);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await waitFor(() =>
+      expect(global.fetch).toHaveBeenLastCalledWith('/api/board/replies/r_new', expect.anything())
+    );
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+    rerender(<ThreadView {...props} replies={[reply]} />);
+    expect(screen.queryByText('My take', { selector: 'p' })).not.toBeInTheDocument();
+  });
+
   it('closes replies on a locked thread', () => {
     view({ locked: true });
     expect(screen.getByText('Replies are closed on this thread.')).toBeInTheDocument();
