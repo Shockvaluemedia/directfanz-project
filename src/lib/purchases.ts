@@ -293,7 +293,18 @@ export async function createPurchaseCheckout(
   }
   // An event ticket checkout holds a place the same way.
   const holdsEventTicket = itemType === EVENT_TICKET;
-  if (holdsEventTicket && !(await reserveEventTicket(itemId, item.presale === true))) {
+  if (
+    holdsEventTicket &&
+    !(await reserveEventTicket(itemId, item.presale === true, item.amountCents))
+  ) {
+    // Sold out, or the artist changed the price since it was read.
+    const current = await prisma.events.findUnique({
+      where: { id: itemId },
+      select: { ticketPrice: true },
+    });
+    if (current && decimalToCents(current.ticketPrice) !== item.amountCents) {
+      throw new PurchaseError('The ticket price just changed. Please try again', 409);
+    }
     throw new PurchaseError('This event is sold out', 409);
   }
 

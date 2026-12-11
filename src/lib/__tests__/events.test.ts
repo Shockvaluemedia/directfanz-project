@@ -238,6 +238,23 @@ describe('event tickets through the purchase flow', () => {
     ).rejects.toMatchObject({ status: 409, message: 'This event is sold out' });
   });
 
+  it('holds a ticket only at the price the checkout charges', async () => {
+    await createPurchaseCheckout({ fan, itemType: 'EVENT_TICKET', itemId: 'ev_1', baseUrl: '' });
+    const [strings, ...values] = db.$executeRaw.mock.calls[0];
+    expect((strings as string[]).join('?')).toContain('ROUND("ticketPrice" * 100) =');
+    expect(values).toContain(2500);
+
+    // The artist changed the price between the read and the hold.
+    db.$executeRaw.mockResolvedValue(0);
+    db.events.findUnique
+      .mockResolvedValueOnce(event())
+      .mockResolvedValueOnce({ ticketPrice: 30 });
+    await expect(
+      createPurchaseCheckout({ fan, itemType: 'EVENT_TICKET', itemId: 'ev_1', baseUrl: '' })
+    ).rejects.toMatchObject({ status: 409, message: 'The ticket price just changed. Please try again' });
+    expect(db.purchases.create).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the presale for members', async () => {
     db.events.findUnique.mockResolvedValue(
       event({

@@ -4,8 +4,8 @@ import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { EVENT_STATUS, EVENT_TICKET, toPublicEvent } from '@/lib/events';
 
-// GET /api/events/:id - what a fan sees before buying, plus their own ticket
-// code when they have one. Drafts are hidden. Parked with the "events" feature.
+// GET /api/events/:id - what a fan sees before buying, plus the codes of the
+// tickets they hold. Drafts are hidden. Parked with the "events" feature.
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
@@ -15,15 +15,23 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
     }
 
     const session = await getServerSession(authOptions);
-    const ticket = session?.user?.id
-      ? await prisma.purchases.findFirst({
+    // Every paid ticket the fan holds: two checkouts opened before either was
+    // paid can both complete, and each paid ticket checks in once.
+    const tickets = session?.user?.id
+      ? await prisma.purchases.findMany({
           where: { fanId: session.user.id, itemType: EVENT_TICKET, itemId: id, status: 'PAID' },
           select: { id: true },
+          orderBy: { paidAt: 'asc' },
         })
-      : null;
+      : [];
+    const myTicketCodes = tickets.map(ticket => ticket.id);
 
     return NextResponse.json({
-      data: { ...toPublicEvent(event), myTicketCode: ticket?.id ?? null },
+      data: {
+        ...toPublicEvent(event),
+        myTicketCodes,
+        myTicketCode: myTicketCodes[0] ?? null,
+      },
     });
   } catch (error) {
     console.error('Error fetching event:', error);

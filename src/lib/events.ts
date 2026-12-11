@@ -231,7 +231,15 @@ export function getEventAvailability(
  * Hold one ticket for a checkout. Done in one conditional UPDATE so two fans
  * can't both take the last ticket. Returns false when none can be held.
  */
-export async function reserveEventTicket(eventId: string, presale = false): Promise<boolean> {
+export async function reserveEventTicket(
+  eventId: string,
+  presale = false,
+  expectedPriceCents?: number
+): Promise<boolean> {
+  // When the checkout already resolved a price, hold a ticket only at that
+  // price: an edit could change it between the read and this hold (edits may
+  // change the price only while no ticket is out, and this hold takes one).
+  const price = expectedPriceCents ?? null;
   const updated = await prisma.$executeRaw`
     UPDATE "events"
     SET "reservedCount" = "reservedCount" + 1, "updatedAt" = NOW()
@@ -241,6 +249,7 @@ export async function reserveEventTicket(eventId: string, presale = false): Prom
       AND ("salesStartAt" IS NULL OR "salesStartAt" <= NOW()
         OR (${presale} AND "presaleStartsAt" IS NOT NULL AND "presaleStartsAt" <= NOW()))
       AND ("capacity" IS NULL OR "soldCount" + "reservedCount" < "capacity")
+      AND (${price}::integer IS NULL OR ROUND("ticketPrice" * 100) = ${price}::integer)
   `;
   return updated === 1;
 }
