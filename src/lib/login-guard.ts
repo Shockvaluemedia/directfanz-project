@@ -248,6 +248,8 @@ export const normalizeLoginEmail = (email: string) => email.trim().toLowerCase()
 
 const accountFailuresKey = (email: string) => `login:fail:acct:${hash(normalizeLoginEmail(email))}`;
 const accountPendingKey = (email: string) => `login:pend:acct:${hash(normalizeLoginEmail(email))}`;
+/** In-process note that a successful sign-in could not clear the Redis count. */
+const accountResetKey = (email: string) => `login:reset:acct:${hash(normalizeLoginEmail(email))}`;
 const accountLockKey = (email: string) => `login:lock:acct:${hash(normalizeLoginEmail(email))}`;
 const ipFailuresKey = (ip: string) => `login:fail:ip:${hash(ip)}`;
 
@@ -364,7 +366,19 @@ export class LoginGuard {
    * during a Redis outage, so recovering from an outage doesn't reset the
    * account's budget of wrong passwords.
    */
+  /**
+   * Finish a reset that recordSuccess() couldn't apply in Redis, before Redis's
+   * failure count is read or added to. Safe to repeat.
+   */
+  private async reconcile(store: LoginGuardStore, email: string) {
+    if (!this.primary || store === this.fallback) return;
+    if (!(await this.fallback.get(accountResetKey(email)))) return;
+    await store.del(accountFailuresKey(email));
+    await this.fallback.del(accountResetKey(email));
+  }
+
   private async accountFailures(store: LoginGuardStore, email: string, counted?: number) {
+    if (counted === undefined) await this.reconcile(store, email);
     const inStore = counted ?? (await store.get(accountFailuresKey(email))) ?? 0;
     if (!this.primary || store === this.fallback) return inStore;
     try {
@@ -438,9 +452,10 @@ export class LoginGuard {
     // so failures + in-flight never dips below the true total and a
     // concurrent begin() can't take the slot before this failure counts.
     // The lock is set before the count is cleared, which begin() relies on.
-    const { value: counted, store } = await this.runOn(s =>
-      s.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS)
-    );
+    const { value: counted, store } = await this.runOn(async s => {
+      await this.reconcile(s, email);
+      return s.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
+    });
     const failures = await this.accountFailures(store, email, counted);
     let locked = false;
     if (failures >= LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
@@ -480,7 +495,12 @@ export class LoginGuard {
    * `reservation` begin() returned for this attempt.
    */
   async recordSuccess(email: string, options: { reservation?: LoginReservation } = {}): Promise<void> {
-    await this.run(store => store.del(accountFailuresKey(email)));
+    const { store } = await this.runOn(s => s.del(accountFailuresKey(email)));
+    if (this.primary && store === this.fallback) {
+      // Redis couldn't clear the count. Remember to, so its stale failures
+      // aren't counted again once Redis is reachable (see reconcile()).
+      await this.fallback.set(accountResetKey(email), 1, LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
+    }
     await this.release(email, options.reservation);
     // Also clear failures counted in-process during an earlier Redis outage,
     // so a later outage can't resurrect them.

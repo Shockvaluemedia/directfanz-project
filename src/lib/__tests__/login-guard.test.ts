@@ -454,6 +454,28 @@ describe('login guard', () => {
       await admit(partialGuard, 'other@example.com', '203.0.113.7');
     });
 
+    it('does not resurrect Redis failures a successful sign-in could not clear', async () => {
+      const redis = fakeRedis(now);
+      const flakyGuard = new LoginGuard(
+        new RedisLoginGuardStore(redis as any),
+        new MemoryLoginGuardStore(now)
+      );
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
+        const reservation = await admit(flakyGuard);
+        await flakyGuard.recordFailure('fan@example.com', null, { reservation });
+      }
+      const del = redis.del.getMockImplementation()!;
+      redis.del.mockRejectedValue(new Error('connection reset'));
+      await flakyGuard.recordSuccess('fan@example.com', { reservation: await admit(flakyGuard) });
+      redis.del.mockImplementation(del);
+
+      const reservation = await admit(flakyGuard);
+      await expect(
+        flakyGuard.recordFailure('fan@example.com', null, { reservation })
+      ).resolves.toBe(false);
+      await admit(flakyGuard);
+    });
+
     it('reserves and releases in-flight attempts with one atomic Redis call', async () => {
       const redis = fakeRedis(now);
       const redisGuard = new LoginGuard(
