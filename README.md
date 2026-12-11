@@ -32,10 +32,10 @@ subscription-based exclusive content access.
 | Build gate     | CI — `.github/workflows/ci-cd.yml`                      |
 | Hosting        | Not settled in this repo — see the deployment note below |
 
-> The repo carries deployment config for **both** an AWS/ECS/Docker/Terraform
-> stack and a Vercel setup, left over from earlier iterations. Neither is
-> confirmed as the current deploy target here, so treat both as history until a
-> target is chosen; do not read either as "the supported path". The one enforced
+> The target is AWS, but nothing is provisioned yet. The AWS/ECS/Docker/Terraform
+> files in the repo are from earlier iterations, so treat them as history until
+> the AWS setup is confirmed. Vercel was only an initial setup and its config
+> has been removed. The one enforced
 > build gate is CI (`.github/workflows/ci-cd.yml`). Application code currently
 > wires `@vercel/blob` for object storage and `next.config.js` whitelists
 > `*.public.blob.vercel-storage.com`; swap these for your chosen object store
@@ -100,10 +100,12 @@ See [`.env.example`](./.env.example) for the full, provider-neutral list.
 
 ## Deployment
 
-The deployment target is **not settled in this repo** — it carries config for
-both a Vercel setup (`vercel.json`, `.github/workflows/vercel-deploy.yml`) and an
-AWS/ECS/Docker/Terraform setup from earlier iterations. Pick and confirm one
-before launch; don't treat either as the supported path yet. What *is*
+The deployment target is **AWS**, but nothing is provisioned yet. The repo
+carries AWS/ECS/Docker/Terraform config from earlier iterations; confirm it
+before launch rather than treating it as the supported path. Vercel was only an
+initial setup: `vercel.json` and its deploy workflow have been removed, and the
+only remaining Vercel code is read access to legacy Blob files until
+`scripts/migrate-blob-to-s3.ts` has copied them to S3. What *is*
 authoritative here is the build gate: CI (`.github/workflows/ci-cd.yml`) runs
 typecheck, lint, tests, the critical `npm audit` gate, and the production build
 on every push/PR to `integration-testing` and `main`.
@@ -129,9 +131,9 @@ directing traffic.
 - [`NEXT_STEPS.md`](./NEXT_STEPS.md) — action plan and roadmap
 - [`.env.example`](./.env.example) — the full environment-variable list
 
-Older `DEPLOYMENT_*.md` / `AWS_*.md` / Docker guides, and the Vercel-specific
-[`VERCEL_ENV_CHECKLIST.md`](./VERCEL_ENV_CHECKLIST.md), are historical and may
-contradict the above; they are pending archival.
+Older `DEPLOYMENT_*.md` / `AWS_*.md` / Docker guides, and any doc that names
+Vercel as the platform, are historical and may contradict the above; they are
+pending archival.
 
 ## Contributing
 
