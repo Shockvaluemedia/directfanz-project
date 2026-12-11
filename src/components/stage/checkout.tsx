@@ -16,7 +16,7 @@ import type { StageViewer } from './types';
  */
 
 type CheckoutRequest =
-  | { kind: 'purchase'; itemType: 'DROP' | 'LIVE_STREAM_TICKET'; itemId: string }
+  | { kind: 'purchase'; itemType: 'DROP' | 'LIVE_STREAM_TICKET' | 'EVENT_TICKET'; itemId: string }
   | { kind: 'membership'; tierId: string };
 
 async function startCheckout(
@@ -240,21 +240,24 @@ export function DropBuyPanel({
   );
 }
 
-/** Buy a ticket to a listening party. */
+/** Buy a ticket to a listening party, or (itemType EVENT_TICKET) an in-person show. */
 export function TicketBuyPanel({
   streamId,
   artistName,
   price,
   viewer,
+  itemType = 'LIVE_STREAM_TICKET',
 }: {
+  /** The listening party's stream id, or the event id for EVENT_TICKET. */
   streamId: string;
   artistName: string;
   price: number;
   viewer: StageViewer;
+  itemType?: 'LIVE_STREAM_TICKET' | 'EVENT_TICKET';
 }) {
   const { pending, error, go } = useCheckout({
     kind: 'purchase',
-    itemType: 'LIVE_STREAM_TICKET',
+    itemType,
     itemId: streamId,
   });
   const [joinFanList, setJoinFanList] = useState(false);
