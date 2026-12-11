@@ -96,6 +96,8 @@ describe('creating and editing events', () => {
     jest.clearAllMocks();
     db.events.create.mockImplementation(({ data }: any) => Promise.resolve(data));
     db.events.update.mockImplementation(({ data }: any) => Promise.resolve(data));
+    // Edits run in a transaction; hand the callback the same mocked client.
+    db.$transaction.mockImplementation((callback: (tx: unknown) => unknown) => callback(db));
   });
 
   const valid = {
@@ -150,6 +152,19 @@ describe('creating and editing events', () => {
     });
     await expect(updateEvent('artist_1', 'ev_1', { capacity: 6 })).resolves.toBeTruthy();
     await expect(updateEvent('artist_1', 'ev_1', { ticketPrice: 25 })).resolves.toBeTruthy();
+  });
+
+  it('locks the event row before checking tickets out, then writes in the same transaction', async () => {
+    db.events.findUnique.mockResolvedValue(event({ soldCount: 5, reservedCount: 1 }));
+    await updateEvent('artist_1', 'ev_1', { capacity: 6 });
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    const lockSql = (db.$queryRaw.mock.calls[0][0] as string[]).join('?');
+    expect(lockSql).toContain('FOR UPDATE');
+    const lockOrder = db.$queryRaw.mock.invocationCallOrder[0];
+    expect(lockOrder).toBeLessThan(db.events.findUnique.mock.invocationCallOrder[0]);
+    expect(db.events.findUnique.mock.invocationCallOrder[0]).toBeLessThan(
+      db.events.update.mock.invocationCallOrder[0]
+    );
   });
 
   it('does not let a canceled event change', async () => {
