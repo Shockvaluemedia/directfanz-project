@@ -57,14 +57,20 @@ describe('BoardLocked', () => {
       '/auth/signin?callbackUrl=%2Fboard%2Fartist_1'
     );
     rerender(<BoardLocked artist={artist} signedIn />);
-    expect(screen.getByRole('link', { name: 'Become a member' })).toHaveAttribute('href', '/membership/artist_1');
+    expect(screen.getByRole('link', { name: 'Become a member' })).toHaveAttribute(
+      'href',
+      '/membership/artist_1'
+    );
   });
 });
 
 describe('BoardView', () => {
   it('lists threads with pinned state and reply counts', () => {
     render(<BoardView artist={artist} canPost={false} threads={[thread]} nextCursor={null} />);
-    expect(screen.getByRole('link', { name: /Setlist ideas/ })).toHaveAttribute('href', '/board/artist_1/th_1');
+    expect(screen.getByRole('link', { name: /Setlist ideas/ })).toHaveAttribute(
+      'href',
+      '/board/artist_1/th_1'
+    );
     expect(screen.getByText('Pinned')).toBeInTheDocument();
     expect(screen.getByText('1 reply')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Start a thread' })).not.toBeInTheDocument();
@@ -72,8 +78,11 @@ describe('BoardView', () => {
 
   it('posts a new thread and refreshes, or shows the error', async () => {
     (global.fetch as jest.Mock)
-      .mockResolvedValueOnce({ ok: false, json: async () => ({ error: 'You are posting too fast' }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ success: false, error: 'You are posting too fast' }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, data: thread }) });
     render(<BoardView artist={artist} canPost threads={[]} nextCursor={null} />);
     expect(screen.getByText(/No threads yet/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Start a thread' }));
@@ -87,7 +96,10 @@ describe('BoardView', () => {
     await waitFor(() => expect(refresh).toHaveBeenCalled());
     expect(global.fetch).toHaveBeenLastCalledWith(
       '/api/board/artists/artist_1/threads',
-      expect.objectContaining({ method: 'POST', body: JSON.stringify({ title: 'Hi', body: 'Hello' }) })
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ title: 'Hi', body: 'Hello' }),
+      })
     );
   });
 
@@ -95,8 +107,11 @@ describe('BoardView', () => {
     (global.fetch as jest.Mock).mockResolvedValueOnce({
       ok: true,
       json: async () => ({
-        threads: [thread, { ...thread, id: 'th_2', title: 'Older one', pinned: false }],
-        nextCursor: null,
+        success: true,
+        data: {
+          threads: [thread, { ...thread, id: 'th_2', title: 'Older one', pinned: false }],
+          nextCursor: null,
+        },
       }),
     });
     render(<BoardView artist={artist} canPost={false} threads={[thread]} nextCursor='th_1' />);
@@ -104,6 +119,23 @@ describe('BoardView', () => {
     expect(await screen.findByText('Older one')).toBeInTheDocument();
     expect(screen.getAllByText('Setlist ideas')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Show older threads' })).not.toBeInTheDocument();
+  });
+
+  it('starts paging again from a refreshed first page', () => {
+    const { rerender } = render(
+      <BoardView artist={artist} canPost={false} threads={[thread]} nextCursor={null} />
+    );
+    expect(screen.queryByRole('button', { name: 'Show older threads' })).not.toBeInTheDocument();
+    // A new thread pushed the old one off the first page: older threads are reachable again.
+    rerender(
+      <BoardView
+        artist={artist}
+        canPost={false}
+        threads={[{ ...thread, id: 'th_new', title: 'Brand new' }]}
+        nextCursor='th_new'
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Show older threads' })).toBeInTheDocument();
   });
 });
 
@@ -129,6 +161,35 @@ describe('ThreadView', () => {
     expect(screen.queryByRole('button', { name: 'Pin' })).not.toBeInTheDocument();
   });
 
+  it('shows a reply posted from a full page, which lands on a later page', async () => {
+    const mine = {
+      ...reply,
+      id: 'r_new',
+      body: 'My take',
+      author: { ...reply.author, id: 'fan_1', isArtist: false },
+      canRemove: true,
+    };
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: mine }),
+    });
+    render(
+      <ThreadView
+        artist={artist}
+        canPost
+        thread={thread}
+        replies={[reply]}
+        nextPageHref='/board/artist_1/th_1?after=r_1'
+        firstPageHref={null}
+      />
+    );
+    fireEvent.change(screen.getByLabelText('Reply'), { target: { value: 'My take' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Post reply' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('at the end of the thread');
+    expect(screen.getByText('My take', { selector: 'p' })).toBeInTheDocument();
+    expect(refresh).toHaveBeenCalled();
+  });
+
   it('closes replies on a locked thread', () => {
     view({ locked: true });
     expect(screen.getByText('Replies are closed on this thread.')).toBeInTheDocument();
@@ -136,7 +197,10 @@ describe('ThreadView', () => {
   });
 
   it('gives the artist pin and lock controls', async () => {
-    (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({}) });
+    (global.fetch as jest.Mock).mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, data: {} }),
+    });
     view({ canModerate: true, canRemove: true });
     fireEvent.click(screen.getByRole('button', { name: 'Unpin' }));
     await waitFor(() => expect(refresh).toHaveBeenCalled());

@@ -44,19 +44,28 @@ export interface BoardArtist {
   avatar: string | null;
 }
 
-/** Calls a board API and returns its error message, or null when it worked. */
-async function send(url: string, method: string, body?: unknown): Promise<string | null> {
+type Sent = { error: string; data?: undefined } | { error: null; data: unknown };
+
+/**
+ * Calls a board API. The routes answer { success, data } or { success, error };
+ * this returns the error message, or the unwrapped data when it worked.
+ */
+async function send(url: string, method: string, body?: unknown): Promise<Sent> {
   try {
     const response = await fetch(url, {
       method,
       headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (response.ok) return null;
-    const data = await response.json().catch(() => null);
-    return (data && typeof data.error === 'string' && data.error) || 'Something went wrong. Try again.';
+    const json = await response.json().catch(() => null);
+    if (response.ok) return { error: null, data: json?.data };
+    return {
+      error:
+        (json && typeof json.error === 'string' && json.error) ||
+        'Something went wrong. Try again.',
+    };
   } catch {
-    return 'Could not reach DirectFanz. Check your connection and try again.';
+    return { error: 'Could not reach DirectFanz. Check your connection and try again.' };
   }
 }
 
@@ -85,7 +94,13 @@ function AuthorLine({ author, iso }: { author: StageBoardAuthor; iso: string }) 
   );
 }
 
-function BoardHeader({ artist, back }: { artist: BoardArtist; back: { href: string; label: string } }) {
+function BoardHeader({
+  artist,
+  back,
+}: {
+  artist: BoardArtist;
+  back: { href: string; label: string };
+}) {
   return (
     <>
       <Link
@@ -114,7 +129,10 @@ export function BoardLocked({ artist, signedIn }: { artist: BoardArtist; signedI
   return (
     <div className='stage min-h-screen'>
       <div className='mx-auto max-w-3xl px-4 pb-20 pt-8 sm:px-6 lg:px-8'>
-        <BoardHeader artist={artist} back={{ href: `/membership/${artist.id}`, label: 'Membership' }} />
+        <BoardHeader
+          artist={artist}
+          back={{ href: `/membership/${artist.id}`, label: 'Membership' }}
+        />
         <div className='mt-12 rounded-media border border-stage-line bg-stage-surface p-8'>
           <p className='flex items-center gap-2 text-xl font-semibold text-stage-text'>
             <Lock aria-hidden className='h-5 w-5 text-stage-pulse' /> This board is for members
@@ -162,7 +180,10 @@ function NewThreadForm({ artistId }: { artistId: string }) {
     event.preventDefault();
     setBusy(true);
     setError(null);
-    const failed = await send(`/api/board/artists/${artistId}/threads`, 'POST', { title, body });
+    const { error: failed } = await send(`/api/board/artists/${artistId}/threads`, 'POST', {
+      title,
+      body,
+    });
     setBusy(false);
     if (failed) {
       setError(failed);
@@ -175,7 +196,10 @@ function NewThreadForm({ artistId }: { artistId: string }) {
   }
 
   return (
-    <form onSubmit={submit} className='space-y-4 rounded-media border border-stage-line bg-stage-surface p-6'>
+    <form
+      onSubmit={submit}
+      className='space-y-4 rounded-media border border-stage-line bg-stage-surface p-6'
+    >
       <label className='block'>
         <span className='text-sm font-medium text-stage-text'>Title</span>
         <input
@@ -201,7 +225,12 @@ function NewThreadForm({ artistId }: { artistId: string }) {
         <button type='submit' className={primaryButton} disabled={busy}>
           {busy ? 'Posting…' : 'Post thread'}
         </button>
-        <button type='button' className={secondaryButton} onClick={() => setOpen(false)} disabled={busy}>
+        <button
+          type='button'
+          className={secondaryButton}
+          onClick={() => setOpen(false)}
+          disabled={busy}
+        >
           Cancel
         </button>
       </div>
@@ -249,11 +278,26 @@ export interface BoardViewProps {
 }
 
 /** An artist's fan board: pinned threads first, then the most recently active. */
-export function BoardView({ artist, canPost, threads: firstPage, nextCursor: firstCursor }: BoardViewProps) {
+export function BoardView({
+  artist,
+  canPost,
+  threads: firstPage,
+  nextCursor: firstCursor,
+}: BoardViewProps) {
   const [more, setMore] = useState<StageBoardThread[]>([]);
   const [cursor, setCursor] = useState(firstCursor);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  // A refresh (after posting) brings a new first page: start paging again from
+  // it, so a thread pushed off the first page is reachable and none repeat.
+  const firstPageKey = `${firstPage.map(thread => thread.id).join(',')}|${firstCursor ?? ''}`;
+  const [pagedFrom, setPagedFrom] = useState(firstPageKey);
+  if (pagedFrom !== firstPageKey) {
+    setPagedFrom(firstPageKey);
+    setMore([]);
+    setCursor(firstCursor);
+  }
 
   async function loadMore() {
     if (!cursor) return;
@@ -264,7 +308,11 @@ export function BoardView({ artist, canPost, threads: firstPage, nextCursor: fir
         `/api/board/artists/${artist.id}/threads?cursor=${encodeURIComponent(cursor)}`
       );
       if (!response.ok) throw new Error('load failed');
-      const data = (await response.json()) as { threads: StageBoardThread[]; nextCursor: string | null };
+      const json = (await response.json()) as {
+        data?: { threads: StageBoardThread[]; nextCursor: string | null };
+      };
+      const data = json.data;
+      if (!data || !Array.isArray(data.threads)) throw new Error('unexpected answer');
       // A page that overlaps after a refresh should not repeat threads.
       setMore(current => {
         const seen = new Set([...firstPage, ...current].map(thread => thread.id));
@@ -282,7 +330,10 @@ export function BoardView({ artist, canPost, threads: firstPage, nextCursor: fir
   return (
     <div className='stage min-h-screen'>
       <div className='mx-auto max-w-3xl px-4 pb-20 pt-8 sm:px-6 lg:px-8'>
-        <BoardHeader artist={artist} back={{ href: `/membership/${artist.id}`, label: 'Membership' }} />
+        <BoardHeader
+          artist={artist}
+          back={{ href: `/membership/${artist.id}`, label: 'Membership' }}
+        />
         {canPost && (
           <div className='mt-10'>
             <NewThreadForm artistId={artist.id} />
@@ -319,7 +370,7 @@ function ModerationBar({ thread }: { thread: StageBoardThread }) {
     if (change.remove && !window.confirm('Remove this thread for everyone?')) return;
     setBusy(true);
     setError(null);
-    const failed = await send(`/api/board/threads/${thread.id}`, 'PATCH', change);
+    const { error: failed } = await send(`/api/board/threads/${thread.id}`, 'PATCH', change);
     setBusy(false);
     if (failed) {
       setError(failed);
@@ -331,16 +382,27 @@ function ModerationBar({ thread }: { thread: StageBoardThread }) {
     router.refresh();
   }
 
-  const small = 'min-h-11 rounded-control border border-stage-line-strong px-3 text-sm text-stage-muted hover:text-stage-text disabled:opacity-50';
+  const small =
+    'min-h-11 rounded-control border border-stage-line-strong px-3 text-sm text-stage-muted hover:text-stage-text disabled:opacity-50';
   return (
     <div className='mt-6 space-y-2'>
       <div className='flex flex-wrap gap-2'>
         {thread.canModerate && (
           <>
-            <button type='button' className={small} disabled={busy} onClick={() => act({ pinned: !thread.pinned })}>
+            <button
+              type='button'
+              className={small}
+              disabled={busy}
+              onClick={() => act({ pinned: !thread.pinned })}
+            >
               {thread.pinned ? 'Unpin' : 'Pin'}
             </button>
-            <button type='button' className={small} disabled={busy} onClick={() => act({ locked: !thread.locked })}>
+            <button
+              type='button'
+              className={small}
+              disabled={busy}
+              onClick={() => act({ locked: !thread.locked })}
+            >
               {thread.locked ? 'Unlock' : 'Lock replies'}
             </button>
           </>
@@ -361,7 +423,13 @@ function ModerationBar({ thread }: { thread: StageBoardThread }) {
   );
 }
 
-function ReplyItem({ reply }: { reply: StageBoardReply }) {
+function ReplyItem({
+  reply,
+  onRemoved,
+}: {
+  reply: StageBoardReply;
+  onRemoved?: (id: string) => void;
+}) {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -370,19 +438,22 @@ function ReplyItem({ reply }: { reply: StageBoardReply }) {
     if (!window.confirm('Remove this reply?')) return;
     setBusy(true);
     setError(null);
-    const failed = await send(`/api/board/replies/${reply.id}`, 'DELETE');
+    const { error: failed } = await send(`/api/board/replies/${reply.id}`, 'DELETE');
     setBusy(false);
     if (failed) {
       setError(failed);
       return;
     }
+    onRemoved?.(reply.id);
     router.refresh();
   }
 
   return (
     <li className='rounded-media border border-stage-line bg-stage-surface p-5'>
       <AuthorLine author={reply.author} iso={reply.createdAt} />
-      <p className='mt-3 whitespace-pre-line break-words leading-relaxed text-stage-text'>{reply.body}</p>
+      <p className='mt-3 whitespace-pre-line break-words leading-relaxed text-stage-text'>
+        {reply.body}
+      </p>
       {reply.canRemove && (
         <button
           type='button'
@@ -398,7 +469,13 @@ function ReplyItem({ reply }: { reply: StageBoardReply }) {
   );
 }
 
-function ReplyForm({ threadId }: { threadId: string }) {
+function ReplyForm({
+  threadId,
+  onPosted,
+}: {
+  threadId: string;
+  onPosted: (reply: StageBoardReply) => void;
+}) {
   const router = useRouter();
   const [body, setBody] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -408,12 +485,13 @@ function ReplyForm({ threadId }: { threadId: string }) {
     event.preventDefault();
     setBusy(true);
     setError(null);
-    const failed = await send(`/api/board/threads/${threadId}/replies`, 'POST', { body });
+    const sent = await send(`/api/board/threads/${threadId}/replies`, 'POST', { body });
     setBusy(false);
-    if (failed) {
-      setError(failed);
+    if (sent.error !== null) {
+      setError(sent.error);
       return;
     }
+    if (sent.data) onPosted(sent.data as StageBoardReply);
     setBody('');
     router.refresh();
   }
@@ -450,7 +528,20 @@ export interface ThreadViewProps {
 }
 
 /** One thread with its replies, and a reply box while it is open. */
-export function ThreadView({ artist, canPost, thread, replies, nextPageHref, firstPageHref }: ThreadViewProps) {
+export function ThreadView({
+  artist,
+  canPost,
+  thread,
+  replies,
+  nextPageHref,
+  firstPageHref,
+}: ThreadViewProps) {
+  // Replies posted here. A reply lands at the end of the thread, which may be
+  // a later page than this one, so it is shown below until this page has it.
+  const [posted, setPosted] = useState<StageBoardReply[]>([]);
+  const onPage = new Set(replies.map(reply => reply.id));
+  const justPosted = posted.filter(reply => !onPage.has(reply.id));
+
   return (
     <div className='stage min-h-screen'>
       <div className='mx-auto max-w-3xl px-4 pb-20 pt-8 sm:px-6 lg:px-8'>
@@ -485,6 +576,22 @@ export function ThreadView({ artist, canPost, thread, replies, nextPageHref, fir
               ))}
             </ul>
           )}
+          {justPosted.length > 0 && (
+            <div className='mt-6'>
+              <p role='status' className='text-sm font-semibold text-stage-pulse'>
+                {nextPageHref ? 'Posted. Your reply is at the end of the thread:' : 'Posted.'}
+              </p>
+              <ul className='mt-3 space-y-3'>
+                {justPosted.map(reply => (
+                  <ReplyItem
+                    key={reply.id}
+                    reply={reply}
+                    onRemoved={id => setPosted(current => current.filter(item => item.id !== id))}
+                  />
+                ))}
+              </ul>
+            </div>
+          )}
           {nextPageHref && (
             <Link href={nextPageHref} className={clsx(secondaryButton, 'mt-6')}>
               More replies
@@ -498,7 +605,10 @@ export function ThreadView({ artist, canPost, thread, replies, nextPageHref, fir
               <Lock aria-hidden className='h-4 w-4' /> Replies are closed on this thread.
             </p>
           ) : canPost ? (
-            <ReplyForm threadId={thread.id} />
+            <ReplyForm
+              threadId={thread.id}
+              onPosted={reply => setPosted(current => [...current, reply])}
+            />
           ) : null}
         </section>
       </div>
