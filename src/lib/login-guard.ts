@@ -26,6 +26,9 @@ export const LOGIN_LIMITS = {
   IP_WINDOW_SECONDS: 15 * 60,
 } as const;
 
+/** How long an unsettled in-flight attempt holds its reservation. */
+const PENDING_TTL_SECONDS = 60;
+
 export type LoginCheck =
   | { allowed: true }
   | { allowed: false; reason: 'account_locked' | 'ip_limited'; retryAfterSeconds: number };
@@ -34,6 +37,8 @@ export type LoginCheck =
 export interface LoginGuardStore {
   /** Increment a counter, starting its expiry on the first increment. */
   incr(key: string, ttlSeconds: number): Promise<number>;
+  /** Decrement a counter, never below zero. */
+  decr(key: string): Promise<number>;
   get(key: string): Promise<number | null>;
   set(key: string, value: number, ttlSeconds: number): Promise<void>;
   /** Seconds left before the key expires, or 0 when it is missing. */
@@ -86,6 +91,13 @@ export class MemoryLoginGuardStore implements LoginGuardStore {
     return 1;
   }
 
+  async decr(key: string) {
+    const entry = this.live(key);
+    if (!entry) return 0;
+    entry.value = Math.max(0, entry.value - 1);
+    return entry.value;
+  }
+
   async get(key: string) {
     return this.live(key)?.value ?? null;
   }
@@ -120,6 +132,16 @@ export class RedisLoginGuardStore implements LoginGuardStore {
     return value;
   }
 
+  async decr(key: string) {
+    const value = await this.redis.decr(key);
+    // DECR on a missing (expired) key creates it at -1 with no expiry; drop it.
+    if (value <= 0) {
+      await this.redis.del(key);
+      return 0;
+    }
+    return value;
+  }
+
   async get(key: string) {
     const value = await this.redis.get(key);
     return value === null ? null : Number(value);
@@ -145,6 +167,7 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 export const normalizeLoginEmail = (email: string) => email.trim().toLowerCase();
 
 const accountFailuresKey = (email: string) => `login:fail:acct:${hash(normalizeLoginEmail(email))}`;
+const accountPendingKey = (email: string) => `login:pend:acct:${hash(normalizeLoginEmail(email))}`;
 const accountLockKey = (email: string) => `login:lock:acct:${hash(normalizeLoginEmail(email))}`;
 const ipFailuresKey = (ip: string) => `login:fail:ip:${hash(ip)}`;
 
@@ -196,20 +219,27 @@ export class LoginGuard {
   }
 
   /**
-   * check() plus an atomic reservation of one account attempt, made before the
-   * password is verified. Concurrent requests each take a distinct count, so a
-   * burst can't get more than ACCOUNT_MAX_FAILURES passwords checked before
-   * the first failure is recorded. Pair with recordFailure(..., { reserved: true }).
+   * check() plus an atomic reservation of one in-flight attempt, made before the
+   * password is verified. In-flight attempts are counted apart from confirmed
+   * failures, and a request is refused once failures + in-flight attempts would
+   * pass ACCOUNT_MAX_FAILURES, so a concurrent burst can't get more passwords
+   * checked than the limit allows. Settle every allowed begin() with
+   * recordFailure() or recordSuccess() passing `{ reserved: true }`; a request
+   * that never settles is released when PENDING_TTL_SECONDS runs out.
    */
   async begin(email: string, ip?: string | null): Promise<LoginCheck> {
     const result = await this.run(async store => {
       const pre = await this.evaluate(store, email, ip);
       if (!pre.allowed) return pre;
-      const attempts = await store.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
-      if (attempts > LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
-        const retryAfterSeconds =
-          (await store.ttl(accountFailuresKey(email))) || LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS;
-        return { allowed: false as const, reason: 'account_locked' as const, retryAfterSeconds };
+      const pending = await store.incr(accountPendingKey(email), PENDING_TTL_SECONDS);
+      const failures = (await store.get(accountFailuresKey(email))) ?? 0;
+      if (failures + pending > LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
+        await store.decr(accountPendingKey(email));
+        return {
+          allowed: false as const,
+          reason: 'account_locked' as const,
+          retryAfterSeconds: (await store.ttl(accountPendingKey(email))) || PENDING_TTL_SECONDS,
+        };
       }
       return { allowed: true as const };
     });
@@ -243,9 +273,8 @@ export class LoginGuard {
   ): Promise<boolean> {
     return this.run(async store => {
       if (ip) await store.incr(ipFailuresKey(ip), LOGIN_LIMITS.IP_WINDOW_SECONDS);
-      const failures = options.reserved
-        ? ((await store.get(accountFailuresKey(email))) ?? 0)
-        : await store.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
+      if (options.reserved) await store.decr(accountPendingKey(email));
+      const failures = await store.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
       if (failures >= LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
         await store.set(accountLockKey(email), 1, LOGIN_LIMITS.LOCK_SECONDS);
         await store.del(accountFailuresKey(email));
@@ -259,9 +288,15 @@ export class LoginGuard {
     });
   }
 
-  /** A correct password clears the account's failure count. */
-  async recordSuccess(email: string): Promise<void> {
-    await this.run(store => store.del(accountFailuresKey(email)));
+  /**
+   * A correct password clears the account's failure count. Pass
+   * `reserved: true` when begin() reserved this attempt.
+   */
+  async recordSuccess(email: string, options: { reserved?: boolean } = {}): Promise<void> {
+    await this.run(async store => {
+      if (options.reserved) await store.decr(accountPendingKey(email));
+      await store.del(accountFailuresKey(email));
+    });
     // Also clear failures counted in-process during an earlier Redis outage,
     // so a later outage can't resurrect them.
     if (this.primary) await this.fallback.del(accountFailuresKey(email));

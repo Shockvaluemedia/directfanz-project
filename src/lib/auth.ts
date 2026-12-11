@@ -2,6 +2,7 @@ import { NextAuthOptions } from 'next-auth';
 import type { JWT } from 'next-auth/jwt';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
+import { findUserByLoginEmail } from './find-user-by-login-email';
 import { prisma } from './prisma';
 import { LOGIN_BLOCKED_ERROR, clientIpFromHeaders, getLoginGuard } from './login-guard';
 
@@ -55,11 +56,7 @@ export const authOptions: NextAuthOptions = {
         }
 
         try {
-          const user = await prisma.users.findUnique({
-            where: {
-              email: credentials.email,
-            },
-          });
+          const user = await findUserByLoginEmail(credentials.email);
 
           if (!user || !user.password) {
             await guard.recordFailure(credentials.email, ip, { reserved: true });
@@ -73,7 +70,7 @@ export const authOptions: NextAuthOptions = {
             return null;
           }
 
-          await guard.recordSuccess(credentials.email);
+          await guard.recordSuccess(credentials.email, { reserved: true });
 
           // Checked after the password so a banned account can't be told apart
           // from a wrong password by an unauthenticated caller.

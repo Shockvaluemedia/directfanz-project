@@ -1,5 +1,4 @@
 import { NextRequest } from 'next/server';
-import { prisma } from '@/lib/prisma';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { businessMetrics } from '@/lib/business-metrics';
@@ -12,6 +11,7 @@ import {
 import { AppError, ErrorCode } from '@/lib/errors';
 import { z } from 'zod';
 import { clientIpFromHeaders, getLoginGuard, loginBlockedMessage } from '@/lib/login-guard';
+import { findUserByLoginEmail } from '@/lib/find-user-by-login-email';
 
 const loginSchema = z.object({
   email: z.string().email('Invalid email format').min(1, 'Email is required'),
@@ -41,9 +41,7 @@ export const POST = withApiHandler(
 
     // Find user by email with timeout protection
     const user = await Promise.race([
-      prisma.users.findUnique({
-        where: { email: email.toLowerCase() },
-      }),
+      findUserByLoginEmail(email),
       new Promise((_, reject) => 
         setTimeout(() => reject(new AppError(
           ErrorCode.REQUEST_TIMEOUT,
@@ -114,7 +112,7 @@ export const POST = withApiHandler(
       );
     }
 
-    await guard.recordSuccess(email);
+    await guard.recordSuccess(email, { reserved: true });
 
     // Checked after the password so a banned account can't be told apart from
     // a wrong password by an unauthenticated caller.

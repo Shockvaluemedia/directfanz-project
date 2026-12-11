@@ -45,6 +45,12 @@ function fakeRedis(now: () => number) {
       if (entry.expiresAt === null) return -1;
       return Math.ceil((entry.expiresAt - now()) / 1000);
     }),
+    decr: jest.fn(async (key: string) => {
+      const entry = live(key);
+      const value = entry ? Number(entry.value) - 1 : -1;
+      data.set(key, { value: String(value), expiresAt: entry?.expiresAt ?? null });
+      return value;
+    }),
     get: jest.fn(async (key: string) => live(key)?.value ?? null),
     set: jest.fn(async (key: string, value: string, _ex: 'EX', seconds: number) => {
       data.set(key, { value, expiresAt: now() + seconds * 1000 });
@@ -171,13 +177,36 @@ describe('login guard', () => {
     });
   });
 
+  it('does not lock on one wrong password while other attempts are in flight', async () => {
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) {
+      await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+    }
+    await expect(
+      guard.recordFailure('fan@example.com', null, { reserved: true })
+    ).resolves.toBe(false);
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
+      await guard.recordSuccess('fan@example.com', { reserved: true });
+    }
+    await expect(guard.check('fan@example.com')).resolves.toEqual({ allowed: true });
+    await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+  });
+
+  it('releases an unsettled reservation after a minute', async () => {
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) {
+      await guard.begin('fan@example.com', null);
+    }
+    await expect(guard.begin('fan@example.com', null)).resolves.toMatchObject({ allowed: false });
+    clock += 61_000;
+    await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+  });
+
   it('counts a reserved attempt once and clears it on success', async () => {
     for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
       await guard.begin('fan@example.com', null);
       await guard.recordFailure('fan@example.com', null, { reserved: true });
     }
     await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
-    await guard.recordSuccess('fan@example.com');
+    await guard.recordSuccess('fan@example.com', { reserved: true });
     await expect(guard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
     await expect(
       guard.recordFailure('fan@example.com', null, { reserved: true })
