@@ -4,7 +4,9 @@ import { fileUrlField } from '@/lib/storage/validation';
 
 // Authentication validation schemas
 export const registerSchema = z.object({
-  email: z.string().email('Please enter a valid email address'),
+  // Stored lower-cased so case variants of one address can't become separate
+  // accounts (sign-in limits are keyed by the normalised address).
+  email: z.string().trim().toLowerCase().email('Please enter a valid email address'),
   password: z.string().min(8, 'Password must be at least 8 characters'),
   displayName: z
     .string()
