@@ -18,6 +18,7 @@ import {
   QuestionMarkCircleIcon,
   VideoCameraIcon,
   TrophyIcon,
+  TicketIcon,
 } from '@heroicons/react/24/outline';
 import { useApi } from '@/hooks/use-api';
 import { LoadingState, SkeletonCard } from '@/components/ui/loading';
@@ -165,6 +166,19 @@ export default function ArtistDashboard() {
               icon: TrophyIcon,
               color: 'bg-orange-500',
               stats: 'Drive fan engagement',
+            },
+          ]),
+      // In-person shows are parked until launch (see src/lib/parked-features.ts).
+      ...(isFeatureParked('events')
+        ? []
+        : [
+            {
+              title: 'Live Shows',
+              description: 'Sell tickets and check fans in at the door',
+              href: '/dashboard/artist/events',
+              icon: TicketIcon,
+              color: 'bg-rose-500',
+              stats: 'In-person events',
             },
           ]),
       {
