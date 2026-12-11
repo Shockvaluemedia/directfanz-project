@@ -1,6 +1,6 @@
 /* eslint-disable */
 // GENERATED FILE: do not edit. Canonical source: Shockvaluemedia/sonic-rights packages/contracts/src/index.ts
-// @see/contracts 0.1.0 sha256:3ef31b53a866b9a573b1960b3395b463551fb8cf4b2f6277cfdc7babba5668d7
+// @see/contracts 0.1.0 sha256:7751b5d86b7d6a58a3cc9179837c40865eadd67b4bcdd04f31615683367d6cc8
 // Regenerate in sonic-rights with: npm run contracts:export -- <path to this file>
 /**
  * @see/contracts: the shared contracts between the S.E.E. apps
@@ -427,12 +427,18 @@ export interface SeeEventEnvelope<P = Record<string, unknown>> {
   source_app: SeeApp;
   /** ISO 8601 UTC timestamp. */
   occurred_at: string;
+  /**
+   * The Sonic Rights tenant (client organisation) the event is for, `ten_<ULID>`. Required by
+   * Sonic Rights on every inbound event; omitted on events between the other apps.
+   */
+  tenant_ref?: string;
   payload: P;
 }
 
 export type SeeResult<T> = { ok: true; value: T } | { ok: false; reasons: string[] };
 
-const ENVELOPE_KEYS = ['event_id', 'type', 'version', 'source_app', 'occurred_at', 'payload'] as const;
+const ENVELOPE_KEYS = ['event_id', 'type', 'version', 'source_app', 'occurred_at', 'tenant_ref', 'payload'] as const;
+const TENANT_REF = /^ten_[0-9A-HJKMNP-TV-Z]{26}$/;
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 
 /** Builds a validated envelope. Producers call this; it refuses anything the contract does not allow. */
@@ -441,18 +447,22 @@ export function createSeeEvent<K extends SeeEventKey>(
   sourceApp: SeeApp,
   payload: SeeEventPayloads[K],
   now: Date = new Date(),
+  options: { tenantRef?: string } = {},
 ): SeeResult<SeeEventEnvelope<SeeEventPayloads[K]>> {
   const [type, v] = key.split('@') as [string, string];
-  const envelope = {
+  const envelope: SeeEventEnvelope<SeeEventPayloads[K]> = {
     event_id: newSeeId('event', now.getTime()),
     type,
     version: Number(v),
     source_app: sourceApp,
     occurred_at: now.toISOString(),
+    ...(options.tenantRef === undefined ? {} : { tenant_ref: options.tenantRef }),
     payload,
   };
   const checked = validateSeeEvent(envelope);
-  return checked.ok ? { ok: true, value: envelope } : checked;
+  // Written without narrowing on `checked.ok` so it also compiles in repos without strictNullChecks.
+  if ('reasons' in checked) return { ok: false, reasons: checked.reasons };
+  return { ok: true, value: envelope };
 }
 
 /**
@@ -466,7 +476,7 @@ export function validateSeeEvent(input: unknown): SeeResult<SeeEventEnvelope> {
   for (const key of Object.keys(input)) {
     if (!(ENVELOPE_KEYS as readonly string[]).includes(key)) reasons.push(`Unexpected envelope field "${key}".`);
   }
-  const { event_id, type, version, source_app, occurred_at, payload } = input;
+  const { event_id, type, version, source_app, occurred_at, tenant_ref, payload } = input;
   if (!isSeeId(event_id, 'event')) reasons.push('event_id must be a SEE event ID.');
   if (typeof type !== 'string') reasons.push('type must be a string.');
   if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) reasons.push('version must be a positive integer.');
@@ -475,6 +485,9 @@ export function validateSeeEvent(input: unknown): SeeResult<SeeEventEnvelope> {
   }
   if (typeof occurred_at !== 'string' || !ISO_TIMESTAMP.test(occurred_at) || Number.isNaN(Date.parse(occurred_at))) {
     reasons.push('occurred_at must be an ISO 8601 UTC timestamp.');
+  }
+  if (tenant_ref !== undefined && (typeof tenant_ref !== 'string' || !TENANT_REF.test(tenant_ref))) {
+    reasons.push('tenant_ref must be a Sonic Rights tenant reference (ten_<ULID>).');
   }
   if (reasons.length) return { ok: false, reasons };
 
@@ -488,6 +501,43 @@ export function validateSeeEvent(input: unknown): SeeResult<SeeEventEnvelope> {
   const semantic = checkSemantics(contract, payload as Record<string, unknown>);
   if (semantic.length) return { ok: false, reasons: semantic };
   return { ok: true, value: input as unknown as SeeEventEnvelope };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Transport: Amazon EventBridge
+// ---------------------------------------------------------------------------------------------
+//
+// Events travel between AWS accounts on EventBridge buses (Sonic Rights: `sonic-rights-<stage>-inbound`
+// and `-outbound`; see sonic-rights docs/integration.md). Each bus only accepts its partners'
+// sources. Where an event must reach an HTTPS endpoint (for example the DirectFanz inbox), a small
+// forwarder signs it with signSeeBody below. Delivery is at least once: consumers drop repeats by
+// event_id. No AWS SDK is needed here: these helpers only shape the entry.
+
+/** EventBridge `Source` for an app, e.g. `see.directfanz`. */
+export function seeEventSource(app: SeeApp): string {
+  return `see.${app}`;
+}
+
+/** EventBridge `DetailType` for an event, e.g. `clearance.changed.v1`. */
+export function seeDetailType(type: string, version: number): string {
+  return `${type}.v${version}`;
+}
+
+export interface SeeEventBridgeEntry {
+  EventBusName: string;
+  Source: string;
+  DetailType: string;
+  Detail: string;
+}
+
+/** The PutEvents entry for a validated envelope. */
+export function toEventBridgeEntry(envelope: SeeEventEnvelope, eventBusName: string): SeeEventBridgeEntry {
+  return {
+    EventBusName: eventBusName,
+    Source: seeEventSource(envelope.source_app),
+    DetailType: seeDetailType(envelope.type, envelope.version),
+    Detail: JSON.stringify(envelope),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
