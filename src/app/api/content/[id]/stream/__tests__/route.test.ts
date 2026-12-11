@@ -18,8 +18,8 @@ const { getServerSession } = require('next-auth');
 const { checkContentAccess } = require('@/lib/content-access');
 const { GET, HEAD } = require('@/app/api/content/[id]/stream/route');
 
-const OWN_TOKEN = 'vercel_blob_rw_StoreAbc123_0123456789abcdef';
-const BLOB_URL = 'https://storeabc123.public.blob.vercel-storage.com/content/u1/video/a.mp4';
+const OWN_HOST = 'media.example.com';
+const BLOB_URL = 'https://media.example.com/content/u1/video/a.mp4';
 const row = (overrides: Record<string, unknown> = {}) => ({
   fileUrl: BLOB_URL,
   format: 'video/mp4',
@@ -38,7 +38,7 @@ describe('GET /api/content/[id]/stream', () => {
   let fetchMock: jest.Mock;
 
   beforeEach(() => {
-    process.env.BLOB_READ_WRITE_TOKEN = OWN_TOKEN;
+    process.env.MEDIA_PROXY_ALLOWED_HOSTS = OWN_HOST;
     fetchMock = jest.fn();
     global.fetch = fetchMock as any;
     (getServerSession as jest.Mock).mockReset();
@@ -49,7 +49,7 @@ describe('GET /api/content/[id]/stream', () => {
   });
   afterAll(() => {
     global.fetch = originalFetch;
-    delete process.env.BLOB_READ_WRITE_TOKEN;
+    delete process.env.MEDIA_PROXY_ALLOWED_HOSTS;
   });
 
   it('requires a session', async () => {
@@ -100,7 +100,7 @@ describe('GET /api/content/[id]/stream', () => {
 
   it("never fetches a fileUrl outside this deployment's store, even another tenant's Blob host", async () => {
     (prisma.content.findUnique as jest.Mock).mockResolvedValue(
-      row({ fileUrl: 'https://someone-else.public.blob.vercel-storage.com/steal.mp4' })
+      row({ fileUrl: 'https://other.example.com/steal.mp4' })
     );
     const response = await call(GET);
     expect(response.status).toBe(502);

@@ -216,7 +216,7 @@ describe('direct uploads', () => {
     await storage.putObject('content/a2/y.mp3', Buffer.alloc(1), { contentType: 'audio/mpeg' });
     await deleteStoredFile(`s3://${BUCKET}/content/a2/y.mp3`, 'a1');
     await deleteStoredFile(`s3://${BUCKET}/content/a1/x.mp3`, 'a1');
-    await deleteStoredFile('https://store.public.blob.vercel-storage.com/content/a1/x.mp3', 'a1');
+    await deleteStoredFile('https://cdn.example.com/content/a1/x.mp3', 'a1');
     expect(await storage.headObject('content/a1/x.mp3')).toBeNull();
     expect(await storage.headObject('content/a2/y.mp3')).not.toBeNull();
   });

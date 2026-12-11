@@ -30,8 +30,6 @@ if (ffprobeStatic) {
   (ffmpeg as any).setFfprobePath(ffprobeStatic.path);
 }
 
-// Vercel Blob is configured via BLOB_READ_WRITE_TOKEN env var
-
 // Processing Configuration
 export const PROCESSING_CONFIG = {
   // Video quality presets

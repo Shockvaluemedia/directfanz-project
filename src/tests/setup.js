@@ -1,24 +1,3 @@
-// Mock Vercel Blob storage
-jest.mock('@vercel/blob', () => ({
-  put: jest.fn().mockResolvedValue({
-    url: 'https://mock-blob.vercel-storage.com/test-file',
-    pathname: 'test-file',
-    contentType: 'image/jpeg',
-  }),
-  del: jest.fn().mockResolvedValue(undefined),
-  head: jest.fn().mockResolvedValue({
-    url: 'https://mock-blob.vercel-storage.com/test-file',
-    size: 12345,
-    uploadedAt: new Date(),
-    contentType: 'image/jpeg',
-  }),
-  list: jest.fn().mockResolvedValue({
-    blobs: [],
-    cursor: undefined,
-    hasMore: false,
-  }),
-}), { virtual: true });
-
 // Mock FFmpeg
 jest.mock('fluent-ffmpeg', () => {
   const mockFfmpeg = jest.fn().mockImplementation(() => ({

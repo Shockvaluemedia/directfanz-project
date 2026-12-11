@@ -8,8 +8,8 @@ the platform (`NEXT_STEPS.md`, `PRODUCTION_STATUS_REPORT.md`) are out of date.
 ## Verdict
 
 **Not launch-ready.** Nothing is deployed from this repo: no hosting target
-has been chosen or provisioned, and the Vercel workflow skips because its
-secrets are not set. Code-side, most of the July blockers are fixed. What is
+has been provisioned. Vercel config and its deploy workflow were removed
+(Vercel was only an initial setup). Code-side, most of the July blockers are fixed. What is
 left: sign-in brute-force protection (#55), high `npm audit` advisories, and
 owner actions (secret rotation, hosting, production config).
 
@@ -43,10 +43,8 @@ exercised in a production environment.
 - **Simulated subscriptions are always off in production**, even if
   `ALLOW_SIMULATED_SUBSCRIPTIONS=true` is set (`src/lib/subscription-mode.ts`).
 - **Storage uses a private S3 bucket with short-lived signed links** (#59,
-  `src/lib/storage/`). Gated media goes through a proxy (#52). A dry-run-first
-  Blob→S3 copy script is in `scripts/migrate-blob-to-s3.ts`. `@vercel/blob` is
-  no longer a runtime dependency. `next.config.js` still whitelists the Blob
-  image host.
+  `src/lib/storage/`). Gated media goes through a proxy (#52). Vercel Blob support
+  has been removed; no real data was ever stored there.
 - **Payments portal:** the connected account comes from the member's own
   membership on the server (`src/app/api/payments/portal/route.ts`).
 - **Content access checks `currentPeriodEnd`** (`src/lib/content-access.ts`).
@@ -97,7 +95,6 @@ exercised in a production environment.
 | Security: SAST (Semgrep) | Pass |
 | Security: Dependency Audit (`npm audit --audit-level=high`) | **Fail.** 11 high: `minimatch`, `postcss`, `rollup`, `sharp` (libvips), `zod`, and others. Fix PR in preparation |
 | Security: Dependency Review | Skipped on push. **Fails on PRs** because the repo's dependency graph setting is off |
-| Deploy to Vercel (`.github/workflows/vercel-deploy.yml`) | "Success", but every deploy step is skipped because the Vercel secrets are not configured |
 
 ## Owner actions
 
@@ -110,9 +107,9 @@ exercised in a production environment.
    environment. The code ignores it there, but a `[SECURITY]` log line means
    someone set it.
 3. **Choose hosting.** The recommendation is AWS ECS Fargate in a dedicated
-   AWS account, since storage and IVS already need AWS. This is **undecided,
-   and nothing is provisioned.** Until it is decided, the Vercel and AWS files
-   in the repo are history.
+   AWS account, since storage and IVS already need AWS. AWS is the
+   target; **nothing is provisioned yet.** Until it is, the AWS files in the
+   repo are history.
 4. **Turn on the dependency graph** (repo Settings → Security / Code security)
    so Dependency Review can run on PRs.
 5. After hosting is chosen: set Stripe live keys and the webhook

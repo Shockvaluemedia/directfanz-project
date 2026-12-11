@@ -18,7 +18,7 @@
 
 ## External config needed
 
-<!-- Include Vercel/GitHub secrets, dashboards, migrations, or manual steps. -->
+<!-- Include hosting/GitHub secrets, dashboards, migrations, or manual steps. -->
 
 - None.
 

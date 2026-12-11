@@ -21,8 +21,8 @@ const recording = require('@/app/api/livestream/[streamId]/recording/route');
 const streamingList = require('@/app/api/streaming/route');
 const streamingDetail = require('@/app/api/streaming/[streamId]/route');
 
-const OWN_TOKEN = 'vercel_blob_rw_StoreAbc123_0123456789abcdef';
-const BLOB = 'https://storeabc123.public.blob.vercel-storage.com';
+const OWN_HOST = 'media.example.com';
+const MEDIA = 'https://media.example.com';
 const db = prisma as any;
 
 const signedInAs = (id: string | null) =>
@@ -36,7 +36,7 @@ describe('paywall on paid content', () => {
   let fetchMock: jest.Mock;
 
   beforeEach(() => {
-    process.env.BLOB_READ_WRITE_TOKEN = OWN_TOKEN;
+    process.env.MEDIA_PROXY_ALLOWED_HOSTS = OWN_HOST;
     fetchMock = jest.fn().mockImplementation(async () => okBytes());
     global.fetch = fetchMock as any;
     (getServerSession as jest.Mock).mockReset();
@@ -49,11 +49,11 @@ describe('paywall on paid content', () => {
 
   afterAll(() => {
     global.fetch = originalFetch;
-    delete process.env.BLOB_READ_WRITE_TOKEN;
+    delete process.env.MEDIA_PROXY_ALLOWED_HOSTS;
   });
 
   describe('drop files', () => {
-    const fileUrl = `${BLOB}/content/artist-1/audio/single.mp3`;
+    const fileUrl = `${MEDIA}/content/artist-1/audio/single.mp3`;
     // checkContentAccess loads the row with its drops and tiers; the stream
     // route then loads the file fields. One row serves both lookups.
     const dropTrack = {
@@ -114,7 +114,7 @@ describe('paywall on paid content', () => {
       id: 'post-1',
       artistId: 'artist-1',
       visibility: 'TIER_LOCKED',
-      fileUrl: `${BLOB}/content/artist-1/video/bts.mp4`,
+      fileUrl: `${MEDIA}/content/artist-1/video/bts.mp4`,
       format: 'video/mp4',
       type: 'VIDEO',
       title: 'Behind the scenes',
@@ -153,7 +153,7 @@ describe('paywall on paid content', () => {
       requiresPayment: true,
       paymentAmount: 5,
       streamKey: 'secret-stream-key',
-      recordingUrl: `${BLOB}/recordings/party-1.mp4`,
+      recordingUrl: `${MEDIA}/recordings/party-1.mp4`,
       status: 'ENDED',
     };
 

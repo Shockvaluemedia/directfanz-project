@@ -53,4 +53,4 @@ log_success "Test completed! Restoring original environment..."
 
 echo ""
 log_warning "Next step: Set up your production database"
-echo "Run: ./scripts/setup-production-db.sh"
+echo "See PRODUCTION_READINESS.md (production database goes on AWS RDS)"
