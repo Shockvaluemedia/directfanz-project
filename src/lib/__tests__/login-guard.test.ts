@@ -45,9 +45,14 @@ function fakeRedis(now: () => number) {
       if (entry.expiresAt === null) return -1;
       return Math.ceil((entry.expiresAt - now()) / 1000);
     }),
-    decr: jest.fn(async (key: string) => {
+    // Only the decrement-or-delete script the Redis store runs.
+    eval: jest.fn(async (_script: string, _numKeys: number, key: string) => {
       const entry = live(key);
       const value = entry ? Number(entry.value) - 1 : -1;
+      if (value <= 0) {
+        data.delete(key);
+        return 0;
+      }
       data.set(key, { value: String(value), expiresAt: entry?.expiresAt ?? null });
       return value;
     }),
@@ -214,6 +219,24 @@ describe('login guard', () => {
   });
 
   describe('with Redis', () => {
+    it('reserves and releases in-flight attempts with one atomic Redis call', async () => {
+      const redis = fakeRedis(now);
+      const redisGuard = new LoginGuard(
+        new RedisLoginGuardStore(redis as any),
+        new MemoryLoginGuardStore(now)
+      );
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) {
+        await expect(redisGuard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+      }
+      await expect(redisGuard.begin('fan@example.com', null)).resolves.toMatchObject({ allowed: false });
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) {
+        await redisGuard.recordSuccess('fan@example.com', { reserved: true });
+      }
+      expect(redis.eval).toHaveBeenCalled();
+      expect([...redis.data.keys()].some(key => key.startsWith('login:pend:'))).toBe(false);
+      await expect(redisGuard.begin('fan@example.com', null)).resolves.toEqual({ allowed: true });
+    });
+
     it('keeps counts in Redis with expiries on every key', async () => {
       const redis = fakeRedis(now);
       const redisGuard = new LoginGuard(

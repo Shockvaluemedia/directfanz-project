@@ -119,6 +119,15 @@ export class MemoryLoginGuardStore implements LoginGuardStore {
 
 type RedisLike = NonNullable<ReturnType<typeof getRedisClient>>;
 
+const DECR_OR_DELETE_SCRIPT = `
+local value = redis.call('DECR', KEYS[1])
+if value <= 0 then
+  redis.call('DEL', KEYS[1])
+  return 0
+end
+return value
+`;
+
 export class RedisLoginGuardStore implements LoginGuardStore {
   constructor(private redis: RedisLike) {}
 
@@ -133,13 +142,11 @@ export class RedisLoginGuardStore implements LoginGuardStore {
   }
 
   async decr(key: string) {
-    const value = await this.redis.decr(key);
-    // DECR on a missing (expired) key creates it at -1 with no expiry; drop it.
-    if (value <= 0) {
-      await this.redis.del(key);
-      return 0;
-    }
-    return value;
+    // One atomic step, so a concurrent INCR from another instance can't land
+    // between the decrement and the cleanup and lose its reservation. DECR on a
+    // missing (expired) key would create it at -1 with no expiry, so drop it.
+    const value = await this.redis.eval(DECR_OR_DELETE_SCRIPT, 1, key);
+    return Number(value);
   }
 
   async get(key: string) {
