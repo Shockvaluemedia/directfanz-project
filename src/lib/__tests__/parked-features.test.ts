@@ -25,6 +25,16 @@ describe('parked features', () => {
     expect(isFeatureParked('events', 'events')).toBe(false);
   });
 
+  it('parks fan discussion boards until switched on', () => {
+    expect(parkedFeatureForPath('/board/artist-1', '')).toBe('discussions');
+    expect(parkedFeatureForPath('/board/artist-1/thread-1', '')).toBe('discussions');
+    expect(parkedFeatureForPath('/api/board/artists/artist-1/threads', '')).toBe('discussions');
+    expect(parkedFeatureForPath('/api/board/replies/r-1', '')).toBe('discussions');
+    expect(parkedFeatureForPath('/api/board/threads/t-1', 'discussions')).toBeNull();
+    expect(parkedFeatureForPath('/boardroom', '')).toBeNull();
+    expect(isFeatureParked('discussions', '')).toBe(true);
+  });
+
   it('leaves the launch paths alone', () => {
     for (const path of [
       '/',

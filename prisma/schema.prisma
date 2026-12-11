@@ -863,6 +863,50 @@ model event_checkins {
   @@index([eventId])
 }
 
+/// A discussion thread on an artist's fan board (parked feature "discussions").
+/// Only the artist and their active members can read or post.
+model board_threads {
+  id             String          @id
+  /// The artist whose board this is (users.id of an ARTIST).
+  artistId       String
+  authorId       String
+  title          String
+  body           String
+  /// Pinned threads list first; only the artist pins.
+  pinned         Boolean         @default(false)
+  /// A locked thread takes no new replies; only the artist locks.
+  locked         Boolean         @default(false)
+  /// VISIBLE, or REMOVED (by its author, the artist or an admin).
+  status         String          @default("VISIBLE")
+  replyCount     Int             @default(0)
+  lastActivityAt DateTime        @default(now())
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  artist         users           @relation("board_threads_artist", fields: [artistId], references: [id], onDelete: Cascade)
+  author         users           @relation("board_threads_author", fields: [authorId], references: [id], onDelete: Cascade)
+  board_replies  board_replies[]
+
+  @@index([artistId, status, pinned, lastActivityAt])
+  @@index([authorId, createdAt])
+}
+
+/// A reply in a board thread.
+model board_replies {
+  id        String        @id
+  threadId  String
+  authorId  String
+  body      String
+  /// VISIBLE, or REMOVED (by its author, the artist or an admin).
+  status    String        @default("VISIBLE")
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  thread    board_threads @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  author    users         @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([threadId, createdAt])
+  @@index([authorId, createdAt])
+}
+
 model drop_content {
   dropId    String
   contentId String
@@ -957,6 +1001,9 @@ model users {
   purchases                            purchases[]
   drops                                drops[]
   events                               events[]
+  board_threads_hosted                 board_threads[]            @relation("board_threads_artist")
+  board_threads_authored               board_threads[]            @relation("board_threads_author")
+  board_replies                        board_replies[]
   fanListMemberships                   fan_list_members[]         @relation("FanListFan")
   fanListMembers                       fan_list_members[]         @relation("FanListArtist")
   fanListAnnouncements                 fan_list_announcements[]
