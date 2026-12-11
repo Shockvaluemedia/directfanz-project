@@ -418,6 +418,42 @@ describe('login guard', () => {
       await admit(partialGuard);
     });
 
+    it('releases a Redis reservation when admission falls back part-way', async () => {
+      const redis = fakeRedis(now);
+      const flakyGuard = new LoginGuard(
+        new RedisLoginGuardStore(redis as any),
+        new MemoryLoginGuardStore(now)
+      );
+      const get = redis.get.getMockImplementation()!;
+      redis.get.mockRejectedValue(new Error('connection reset'));
+      const reservations = [];
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) reservations.push(await admit(flakyGuard));
+      redis.get.mockImplementation(get);
+      for (const reservation of reservations) {
+        await flakyGuard.recordSuccess('fan@example.com', { reservation });
+      }
+      expect(redis.zsets.size).toBe(0);
+      await admit(flakyGuard);
+    });
+
+    it('counts an IP failure once when only the account increment fails', async () => {
+      const redis = fakeRedis(now);
+      const partialGuard = new LoginGuard(
+        new RedisLoginGuardStore(redis as any),
+        new MemoryLoginGuardStore(now)
+      );
+      const incr = redis.incr.getMockImplementation()!;
+      redis.incr.mockImplementation(async (key: string, ttl: number) => {
+        if (key.startsWith('login:fail:acct:')) throw new Error('NOPERM');
+        return incr(key, ttl);
+      });
+      const half = LOGIN_LIMITS.IP_MAX_FAILURES / 2;
+      for (let i = 0; i < half; i++) {
+        await partialGuard.recordFailure(`fan${i}@example.com`, '203.0.113.7');
+      }
+      await admit(partialGuard, 'other@example.com', '203.0.113.7');
+    });
+
     it('reserves and releases in-flight attempts with one atomic Redis call', async () => {
       const redis = fakeRedis(now);
       const redisGuard = new LoginGuard(

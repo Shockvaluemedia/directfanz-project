@@ -277,16 +277,28 @@ export class LoginGuard {
 
   /** Run against Redis, dropping to the in-process store if Redis errors. */
   private async run<T>(op: (store: LoginGuardStore) => Promise<T>): Promise<T> {
+    return (await this.runOn(op)).value;
+  }
+
+  /**
+   * run(), also reporting which store the operation completed in. A failed
+   * operation is replayed whole against the fallback, so each one passed here
+   * must either change nothing when it fails or be safe to repeat: keep them to
+   * a single atomic write, or clean up before rethrowing.
+   */
+  private async runOn<T>(
+    op: (store: LoginGuardStore) => Promise<T>
+  ): Promise<{ value: T; store: LoginGuardStore }> {
     if (this.primary) {
       try {
-        return await op(this.primary);
+        return { value: await op(this.primary), store: this.primary };
       } catch (error) {
         logger.error('Login guard: Redis unavailable, using in-process limits', {
           error: error instanceof Error ? error.message : String(error),
         });
       }
     }
-    return op(this.fallback);
+    return { value: await op(this.fallback), store: this.fallback };
   }
 
   async check(email: string, ip?: string | null): Promise<LoginCheck> {
@@ -319,13 +331,21 @@ export class LoginGuard {
       const pre = await this.evaluate(store, email, ip);
       if (!pre.allowed) return pre;
       const id = randomUUID();
-      const pending =
-        (await store.reserve(accountPendingKey(email), id, PENDING_TTL_SECONDS)) +
-        (await this.localReservations(store, email));
-      const failures = await this.accountFailures(store, email);
-      // recordFailure() sets the lock before it clears the failure count, so a
-      // count that was just cleared by a lock is caught by this second lock read.
-      const lockSeconds = await store.ttl(accountLockKey(email));
+      const reserved = await store.reserve(accountPendingKey(email), id, PENDING_TTL_SECONDS);
+      let pending: number;
+      let failures: number;
+      let lockSeconds: number;
+      try {
+        pending = reserved + (await this.localReservations(store, email));
+        failures = await this.accountFailures(store, email);
+        // recordFailure() sets the lock before it clears the failure count, so
+        // a count just cleared by a lock is caught by this second lock read.
+        lockSeconds = await store.ttl(accountLockKey(email));
+      } catch (error) {
+        // Don't strand this reservation when run() retries in the fallback.
+        await store.release(accountPendingKey(email), id).catch(() => undefined);
+        throw error;
+      }
       if (lockSeconds > 0 || failures + pending > LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
         await store.release(accountPendingKey(email), id);
         return {
@@ -411,27 +431,30 @@ export class LoginGuard {
     ip?: string | null,
     options: { reservation?: LoginReservation } = {}
   ): Promise<boolean> {
-    const locked = await this.run(async store => {
-      if (ip) await store.incr(ipFailuresKey(ip), LOGIN_LIMITS.IP_WINDOW_SECONDS);
-      // Count the failure (and set any lock) before releasing the reservation,
-      // so failures + in-flight never dips below the true total and a
-      // concurrent begin() can't take the slot before this failure counts.
-      // The lock is set before the count is cleared, which begin() relies on.
-      const counted = await store.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS);
-      const failures = await this.accountFailures(store, email, counted);
-      let locked = false;
-      if (failures >= LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
-        await store.set(accountLockKey(email), 1, LOGIN_LIMITS.LOCK_SECONDS);
-        await store.del(accountFailuresKey(email));
-        if (store !== this.fallback) await this.fallback.del(accountFailuresKey(email));
-        logger.securityEvent('Account locked after repeated failed sign-ins', 'medium', {
-          account: hash(normalizeLoginEmail(email)),
-          lockSeconds: LOGIN_LIMITS.LOCK_SECONDS,
-        });
-        locked = true;
-      }
-      return locked;
-    });
+    // Each count is its own step, so a failure part-way never makes the
+    // fallback replay a count that already landed in Redis.
+    if (ip) await this.run(store => store.incr(ipFailuresKey(ip), LOGIN_LIMITS.IP_WINDOW_SECONDS));
+    // Count the failure (and set any lock) before releasing the reservation,
+    // so failures + in-flight never dips below the true total and a
+    // concurrent begin() can't take the slot before this failure counts.
+    // The lock is set before the count is cleared, which begin() relies on.
+    const { value: counted, store } = await this.runOn(s =>
+      s.incr(accountFailuresKey(email), LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS)
+    );
+    const failures = await this.accountFailures(store, email, counted);
+    let locked = false;
+    if (failures >= LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
+      // set() and del() are safe to repeat, so falling back part-way is fine;
+      // check() and begin() consult both stores for a lock.
+      await this.run(s => s.set(accountLockKey(email), 1, LOGIN_LIMITS.LOCK_SECONDS));
+      await this.run(s => s.del(accountFailuresKey(email)));
+      if (this.primary) await this.fallback.del(accountFailuresKey(email));
+      logger.securityEvent('Account locked after repeated failed sign-ins', 'medium', {
+        account: hash(normalizeLoginEmail(email)),
+        lockSeconds: LOGIN_LIMITS.LOCK_SECONDS,
+      });
+      locked = true;
+    }
     await this.release(email, options.reservation);
     return locked;
   }
