@@ -1,6 +1,6 @@
 /* eslint-disable */
 // GENERATED FILE: do not edit. Canonical source: Shockvaluemedia/sonic-rights packages/contracts/src/index.ts
-// @see/contracts 0.1.0 sha256:7751b5d86b7d6a58a3cc9179837c40865eadd67b4bcdd04f31615683367d6cc8
+// @see/contracts 0.1.0 sha256:292e345cd4cda55d2e067015dfa9e581717479ffac4d6870d7ed4724469df4fb
 // Regenerate in sonic-rights with: npm run contracts:export -- <path to this file>
 /**
  * @see/contracts: the shared contracts between the S.E.E. apps
@@ -103,7 +103,8 @@ export function seeIdKind(value: unknown): SeeIdKind | undefined {
   // Length is checked first and the pattern is anchored and fixed-length, so matching is linear.
   if (typeof value !== 'string' || value.length !== 30) return undefined;
   if (!ID_PATTERN.test(value)) return undefined;
-  return KIND_BY_PREFIX[value.slice(0, 3)];
+  const prefix = value.slice(0, 3);
+  return Object.prototype.hasOwnProperty.call(KIND_BY_PREFIX, prefix) ? KIND_BY_PREFIX[prefix] : undefined;
 }
 
 export function isSeeId<K extends SeeIdKind>(value: unknown, ...kinds: K[]): value is SeeId<K> {
@@ -152,6 +153,8 @@ export interface SeeEventContract {
   readonly consumers: readonly SeeApp[];
   readonly fields: Readonly<Record<string, SeeFieldSpec>>;
 }
+
+const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
@@ -202,7 +205,7 @@ const objectOf =
   (shape: Readonly<Record<string, Check>>): Check =>
   v => {
     if (!isPlainObject(v)) return 'must be an object';
-    for (const key of Object.keys(v)) if (!(key in shape)) return `has unexpected field "${key}"`;
+    for (const key of Object.keys(v)) if (!hasOwn(shape, key)) return `has unexpected field "${key}"`;
     for (const [key, check] of Object.entries(shape)) {
       const err = check(v[key]);
       if (err) return `field "${key}" ${err}`;
@@ -372,7 +375,8 @@ export function checkPayload(contract: SeeEventContract, payload: unknown): stri
   if (!isPlainObject(payload)) return ['Payload must be a plain object.'];
   const reasons: string[] = [];
   for (const key of Object.keys(payload)) {
-    const spec = contract.fields[key];
+    // Own properties only: a field named like an Object.prototype member must be refused, not looked up.
+    const spec = hasOwn(contract.fields, key) ? contract.fields[key] : undefined;
     if (!spec) {
       reasons.push(`Field "${key}" is not in contract ${contract.type} v${contract.version}.`);
       continue;
