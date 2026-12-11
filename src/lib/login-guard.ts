@@ -43,8 +43,27 @@ export interface LoginGuardStore {
 
 export class MemoryLoginGuardStore implements LoginGuardStore {
   private entries = new Map<string, { value: number; expiresAt: number }>();
+  private lastSweep = 0;
 
   constructor(private now: () => number = Date.now) {}
+
+  /** Entries this store currently holds, expired or not (for tests). */
+  get size() {
+    return this.entries.size;
+  }
+
+  /**
+   * Drop expired entries at most once a minute, on writes, so addresses that
+   * fail once and never come back don't accumulate on a long-running server.
+   */
+  private sweep() {
+    const now = this.now();
+    if (now - this.lastSweep < 60_000) return;
+    this.lastSweep = now;
+    for (const [key, entry] of this.entries) {
+      if (entry.expiresAt <= now) this.entries.delete(key);
+    }
+  }
 
   private live(key: string) {
     const entry = this.entries.get(key);
@@ -57,6 +76,7 @@ export class MemoryLoginGuardStore implements LoginGuardStore {
   }
 
   async incr(key: string, ttlSeconds: number) {
+    this.sweep();
     const entry = this.live(key);
     if (entry) {
       entry.value += 1;
@@ -71,6 +91,7 @@ export class MemoryLoginGuardStore implements LoginGuardStore {
   }
 
   async set(key: string, value: number, ttlSeconds: number) {
+    this.sweep();
     this.entries.set(key, { value, expiresAt: this.now() + ttlSeconds * 1000 });
   }
 

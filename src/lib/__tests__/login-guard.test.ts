@@ -143,6 +143,19 @@ describe('login guard', () => {
     });
   });
 
+  it('evicts expired entries for addresses that never come back', async () => {
+    const store = new MemoryLoginGuardStore(now);
+    const sweepingGuard = new LoginGuard(null, store);
+    for (let i = 0; i < 50; i++) {
+      await sweepingGuard.recordFailure(`one-off-${i}@example.com`, null);
+    }
+    expect(store.size).toBe(50);
+
+    clock += (LOGIN_LIMITS.ACCOUNT_WINDOW_SECONDS + 1) * 1000;
+    await sweepingGuard.recordFailure('new@example.com', null);
+    expect(store.size).toBe(1);
+  });
+
   describe('with Redis', () => {
     it('keeps counts in Redis with expiries on every key', async () => {
       const redis = fakeRedis(now);
