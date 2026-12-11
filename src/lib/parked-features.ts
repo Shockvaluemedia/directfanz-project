@@ -35,6 +35,11 @@ export const PARKED_FEATURES = {
     pages: ['/events', '/dashboard/artist/events'],
     api: ['/api/events', '/api/artist/events'],
   },
+  // Fan discussion boards, members only (src/lib/fan-board.ts).
+  discussions: {
+    pages: ['/board'],
+    api: ['/api/board'],
+  },
 } as const;
 
 export type ParkedFeature = keyof typeof PARKED_FEATURES;
