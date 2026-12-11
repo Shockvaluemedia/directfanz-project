@@ -67,9 +67,10 @@ describe('audience analytics', () => {
   it('builds windows of the right length', () => {
     const w = getWindow('7d', NOW);
     expect(w.end).toEqual(NOW);
-    expect(w.start.toISOString()).toBe('2026-12-04T12:00:00.000Z');
-    expect(w.previousStart.toISOString()).toBe('2026-11-27T12:00:00.000Z');
-    expect(dayKeys(w.start, w.end)).toHaveLength(8);
+    // Seven whole UTC days, today included, starting at midnight.
+    expect(w.start.toISOString()).toBe('2026-12-05T00:00:00.000Z');
+    expect(w.previousStart.toISOString()).toBe('2026-11-28T00:00:00.000Z');
+    expect(dayKeys(w.start, w.end)).toHaveLength(7);
   });
 
   it('computes percent change without dividing by zero', () => {

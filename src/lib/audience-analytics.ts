@@ -11,7 +11,7 @@ import { prisma } from '@/lib/prisma';
  * Scope: pass an artist's user id for one artist, or `null` for the whole
  * platform (admins only; the route enforces that).
  *
- * Definitions (all in UTC):
+ * Definitions (all in UTC, over whole UTC days; see getWindow):
  * - revenue: subscription invoices with status PAID and paidAt in the window,
  *   plus one-time purchases (drops, tickets) with status PAID and paidAt in the
  *   window. Gross, before the platform fee and Stripe fees. Refunded purchases
@@ -95,10 +95,18 @@ export interface AudienceAnalytics {
   notCollected: string[];
 }
 
+/**
+ * The reporting window: the last `days` whole UTC days, today included, up to
+ * now. Windows start at UTC midnight because content views are stored as one
+ * row per viewer, item and day (src/app/api/analytics/content/route.ts) whose
+ * viewCount grows during that day; a boundary in the middle of a day would put
+ * a whole day's views on the wrong side.
+ */
 export function getWindow(timeRange: AnalyticsTimeRange, now: Date = new Date()) {
   const days = RANGE_DAYS[timeRange] ?? RANGE_DAYS['30d'];
   const end = now;
-  const start = new Date(end.getTime() - days * DAY_MS);
+  const todayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const start = new Date(todayStart - (days - 1) * DAY_MS);
   const previousStart = new Date(start.getTime() - days * DAY_MS);
   return { days, start, end, previousStart };
 }
