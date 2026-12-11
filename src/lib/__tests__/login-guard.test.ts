@@ -22,6 +22,7 @@ const ipKey = (ip: string) =>
 /** In-memory stand-in for the ioredis calls the Redis store makes. */
 function fakeRedis(now: () => number) {
   const data = new Map<string, { value: string; expiresAt: number | null }>();
+  const zsets = new Map<string, Map<string, number>>();
   const live = (key: string) => {
     const entry = data.get(key);
     if (entry && entry.expiresAt !== null && entry.expiresAt <= now()) {
@@ -49,16 +50,20 @@ function fakeRedis(now: () => number) {
       if (entry.expiresAt === null) return -1;
       return Math.ceil((entry.expiresAt - now()) / 1000);
     }),
-    // Only the decrement-or-delete script the Redis store runs.
-    eval: jest.fn(async (_script: string, _numKeys: number, key: string) => {
-      const entry = live(key);
-      const value = entry ? Number(entry.value) - 1 : -1;
-      if (value <= 0) {
-        data.delete(key);
-        return 0;
-      }
-      data.set(key, { value: String(value), expiresAt: entry?.expiresAt ?? null });
-      return value;
+    // Only the reserve script the Redis store runs: prune, add, count.
+    zsets,
+    eval: jest.fn(async (_script: string, _numKeys: number, key: string, id: string, ttl: string) => {
+      const members = zsets.get(key) ?? new Map<string, number>();
+      for (const [member, expiresAt] of members) if (expiresAt <= now()) members.delete(member);
+      members.set(id, now() + Number(ttl) * 1000);
+      zsets.set(key, members);
+      return members.size;
+    }),
+    zrem: jest.fn(async (key: string, id: string) => {
+      const members = zsets.get(key);
+      const removed = members?.delete(id) ? 1 : 0;
+      if (members && members.size === 0) zsets.delete(key);
+      return removed;
     }),
     get: jest.fn(async (key: string) => live(key)?.value ?? null),
     set: jest.fn(async (key: string, value: string, _ex: 'EX', seconds: number) => {
@@ -272,7 +277,31 @@ describe('login guard', () => {
     await expect(fresh.begin('fan@example.com', null)).resolves.toMatchObject({ allowed: false });
   });
 
+  it('a release after its reservation expired cannot free a newer attempt', async () => {
+    const stale = await admit(guard);
+    clock += 61_000; // the stale request outlives its reservation
+    for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) await admit(guard);
+    await guard.recordSuccess('fan@example.com', { reservation: stale });
+    await expect(guard.begin('fan@example.com', null)).resolves.toMatchObject({ allowed: false });
+  });
+
   describe('with Redis', () => {
+    it('adds IP failures from an outage to the Redis count', async () => {
+      const redis = fakeRedis(now);
+      const local = new MemoryLoginGuardStore(now);
+      const recoveredGuard = new LoginGuard(new RedisLoginGuardStore(redis as any), local);
+      const half = LOGIN_LIMITS.IP_MAX_FAILURES / 2;
+      for (let i = 0; i < half; i++) await local.incr(ipKey('203.0.113.7'), LOGIN_LIMITS.IP_WINDOW_SECONDS);
+      for (let i = 0; i < half; i++) {
+        await redis.incr(ipKey('203.0.113.7'));
+      }
+      await redis.expire(ipKey('203.0.113.7'), LOGIN_LIMITS.IP_WINDOW_SECONDS);
+      await expect(recoveredGuard.begin('someone@example.com', '203.0.113.7')).resolves.toMatchObject({
+        allowed: false,
+        reason: 'ip_limited',
+      });
+    });
+
     it('keeps failures counted during an outage in the budget after Redis recovers', async () => {
       const redis = fakeRedis(now);
       const outage = new Error('connection refused');
@@ -313,7 +342,7 @@ describe('login guard', () => {
           reason: 'ip_limited',
         });
       }
-      expect([...redis.data.keys()].some(key => key.startsWith('login:pend:'))).toBe(false);
+      expect(redis.zsets.size).toBe(0);
       await admit(recoveredGuard, 'fan@example.com', '198.51.100.9');
     });
 
@@ -349,7 +378,7 @@ describe('login guard', () => {
         await redisGuard.recordSuccess('fan@example.com', { reservation });
       }
       expect(redis.eval).toHaveBeenCalled();
-      expect([...redis.data.keys()].some(key => key.startsWith('login:pend:'))).toBe(false);
+      expect(redis.zsets.size).toBe(0);
       await admit(redisGuard);
     });
 

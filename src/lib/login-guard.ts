@@ -14,7 +14,7 @@
  *   is refused for the rest of the window, which slows password spraying across
  *   many addresses.
  */
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { getRedisClient } from './redis';
 import { logger } from './logger';
 
@@ -36,8 +36,8 @@ const PENDING_TTL_SECONDS = 60;
  */
 export interface LoginReservation {
   readonly store: LoginGuardStore;
-  /** Set once released, so settling twice never frees someone else's slot. */
-  released?: boolean;
+  /** Unique per attempt, so releasing it can only ever free its own slot. */
+  readonly id: string;
 }
 
 export type LoginCheck =
@@ -48,8 +48,13 @@ export type LoginCheck =
 export interface LoginGuardStore {
   /** Increment a counter, starting its expiry on the first increment. */
   incr(key: string, ttlSeconds: number): Promise<number>;
-  /** Decrement a counter, never below zero. */
-  decr(key: string): Promise<number>;
+  /**
+   * Add `id` to the set of in-flight attempts at `key`, dropping members whose
+   * TTL has passed, and return how many are live (including this one).
+   */
+  reserve(key: string, id: string, ttlSeconds: number): Promise<number>;
+  /** Remove `id` from the set at `key`; a no-op if it already expired. */
+  release(key: string, id: string): Promise<void>;
   get(key: string): Promise<number | null>;
   set(key: string, value: number, ttlSeconds: number): Promise<void>;
   /** Seconds left before the key expires, or 0 when it is missing. */
@@ -59,13 +64,14 @@ export interface LoginGuardStore {
 
 export class MemoryLoginGuardStore implements LoginGuardStore {
   private entries = new Map<string, { value: number; expiresAt: number }>();
+  private reservations = new Map<string, Map<string, number>>();
   private lastSweep = 0;
 
   constructor(private now: () => number = Date.now) {}
 
-  /** Entries this store currently holds, expired or not (for tests). */
+  /** Keys this store currently holds, expired or not (for tests). */
   get size() {
-    return this.entries.size;
+    return this.entries.size + this.reservations.size;
   }
 
   /**
@@ -79,6 +85,22 @@ export class MemoryLoginGuardStore implements LoginGuardStore {
     for (const [key, entry] of this.entries) {
       if (entry.expiresAt <= now) this.entries.delete(key);
     }
+    for (const key of this.reservations.keys()) this.liveReservations(key);
+  }
+
+  /** Live members at `key`, with expired ones (and an empty set) dropped. */
+  private liveReservations(key: string) {
+    const members = this.reservations.get(key);
+    if (!members) return undefined;
+    const now = this.now();
+    for (const [id, expiresAt] of members) {
+      if (expiresAt <= now) members.delete(id);
+    }
+    if (members.size === 0) {
+      this.reservations.delete(key);
+      return undefined;
+    }
+    return members;
   }
 
   private live(key: string) {
@@ -102,11 +124,19 @@ export class MemoryLoginGuardStore implements LoginGuardStore {
     return 1;
   }
 
-  async decr(key: string) {
-    const entry = this.live(key);
-    if (!entry) return 0;
-    entry.value = Math.max(0, entry.value - 1);
-    return entry.value;
+  async reserve(key: string, id: string, ttlSeconds: number) {
+    this.sweep();
+    const members = this.liveReservations(key) ?? new Map<string, number>();
+    members.set(id, this.now() + ttlSeconds * 1000);
+    this.reservations.set(key, members);
+    return members.size;
+  }
+
+  async release(key: string, id: string) {
+    const members = this.liveReservations(key);
+    if (!members) return;
+    members.delete(id);
+    if (members.size === 0) this.reservations.delete(key);
   }
 
   async get(key: string) {
@@ -130,13 +160,19 @@ export class MemoryLoginGuardStore implements LoginGuardStore {
 
 type RedisLike = NonNullable<ReturnType<typeof getRedisClient>>;
 
-const DECR_OR_DELETE_SCRIPT = `
-local value = redis.call('DECR', KEYS[1])
-if value <= 0 then
-  redis.call('DEL', KEYS[1])
-  return 0
-end
-return value
+/**
+ * Reservations are a sorted set of attempt ids scored by expiry (Redis server
+ * time, so instance clocks don't matter). One script prunes expired ids, adds
+ * this one, refreshes the key's expiry and counts, atomically.
+ */
+const RESERVE_SCRIPT = `
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local ttl = tonumber(ARGV[2]) * 1000
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+redis.call('ZADD', KEYS[1], now + ttl, ARGV[1])
+redis.call('PEXPIRE', KEYS[1], ttl)
+return redis.call('ZCARD', KEYS[1])
 `;
 
 export class RedisLoginGuardStore implements LoginGuardStore {
@@ -152,12 +188,15 @@ export class RedisLoginGuardStore implements LoginGuardStore {
     return value;
   }
 
-  async decr(key: string) {
-    // One atomic step, so a concurrent INCR from another instance can't land
-    // between the decrement and the cleanup and lose its reservation. DECR on a
-    // missing (expired) key would create it at -1 with no expiry, so drop it.
-    const value = await this.redis.eval(DECR_OR_DELETE_SCRIPT, 1, key);
-    return Number(value);
+  async reserve(key: string, id: string, ttlSeconds: number) {
+    const count = await this.redis.eval(RESERVE_SCRIPT, 1, key, id, String(ttlSeconds));
+    return Number(count);
+  }
+
+  async release(key: string, id: string) {
+    // Removes only this attempt's id, so a late release can never free a slot
+    // that belongs to a newer attempt.
+    await this.redis.zrem(key, id);
   }
 
   async get(key: string) {
@@ -256,13 +295,14 @@ export class LoginGuard {
     return this.run(async (store): Promise<LoginCheck> => {
       const pre = await this.evaluate(store, email, ip);
       if (!pre.allowed) return pre;
-      const pending = await store.incr(accountPendingKey(email), PENDING_TTL_SECONDS);
+      const id = randomUUID();
+      const pending = await store.reserve(accountPendingKey(email), id, PENDING_TTL_SECONDS);
       const failures = await this.accountFailures(store, email);
       // recordFailure() sets the lock before it clears the failure count, so a
       // count that was just cleared by a lock is caught by this second lock read.
       const lockSeconds = await store.ttl(accountLockKey(email));
       if (lockSeconds > 0 || failures + pending > LOGIN_LIMITS.ACCOUNT_MAX_FAILURES) {
-        await store.decr(accountPendingKey(email));
+        await store.release(accountPendingKey(email), id);
         return {
           allowed: false as const,
           reason: 'account_locked' as const,
@@ -270,7 +310,7 @@ export class LoginGuard {
             lockSeconds > 0 ? lockSeconds : (await store.ttl(accountPendingKey(email))) || PENDING_TTL_SECONDS,
         };
       }
-      return { allowed: true, reservation: { store } };
+      return { allowed: true, reservation: { store, id } };
     });
   }
 
@@ -284,6 +324,17 @@ export class LoginGuard {
     if (!this.primary || store === this.fallback) return inStore;
     try {
       return inStore + ((await this.fallback.get(accountFailuresKey(email))) ?? 0);
+    } catch {
+      return inStore;
+    }
+  }
+
+  /** Like accountFailures(), for the per-IP count. */
+  private async ipFailures(store: LoginGuardStore, ip: string) {
+    const inStore = (await store.get(ipFailuresKey(ip))) ?? 0;
+    if (!this.primary || store === this.fallback) return inStore;
+    try {
+      return inStore + ((await this.fallback.get(ipFailuresKey(ip))) ?? 0);
     } catch {
       return inStore;
     }
@@ -304,7 +355,7 @@ export class LoginGuard {
       return { allowed: false, reason: 'account_locked', retryAfterSeconds: lockSeconds };
     }
     if (ip) {
-      const ipFailures = (await store.get(ipFailuresKey(ip))) ?? 0;
+      const ipFailures = await this.ipFailures(store, ip);
       if (ipFailures >= LOGIN_LIMITS.IP_MAX_FAILURES) {
         const retryAfterSeconds = (await store.ttl(ipFailuresKey(ip))) || LOGIN_LIMITS.IP_WINDOW_SECONDS;
         return { allowed: false, reason: 'ip_limited', retryAfterSeconds };
@@ -353,10 +404,9 @@ export class LoginGuard {
    * on its own after PENDING_TTL_SECONDS.
    */
   private async release(email: string, reservation?: LoginReservation) {
-    if (!reservation || reservation.released) return;
-    reservation.released = true;
+    if (!reservation) return;
     try {
-      await reservation.store.decr(accountPendingKey(email));
+      await reservation.store.release(accountPendingKey(email), reservation.id);
     } catch (error) {
       logger.error('Login guard: could not release a sign-in reservation', {
         error: error instanceof Error ? error.message : String(error),
