@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { ArrowLeft, Check } from 'lucide-react';
 import { PartyCard, ReleaseGrid } from './cards';
 import { MembershipJoinButton } from './checkout';
-import { Artwork, Eyebrow, formatMoney, StagePill } from './primitives';
+import { Artwork, Eyebrow, formatMoney, secondaryButton, StagePill } from './primitives';
 import type { StageArtist, StageDrop, StageParty, StageTier, StageViewer } from './types';
 
 export interface MembershipViewProps {
@@ -11,6 +11,8 @@ export interface MembershipViewProps {
   viewer: StageViewer & { isMember: boolean };
   drops: StageDrop[];
   parties: StageParty[];
+  /** The artist's fan board, when boards are switched on. */
+  boardHref?: string | null;
 }
 
 /**
@@ -21,10 +23,12 @@ function Pass({
   artist,
   tier,
   viewer,
+  boardHref,
 }: {
   artist: StageArtist;
   tier: StageTier;
   viewer: MembershipViewProps['viewer'];
+  boardHref: string | null;
 }) {
   const perks = [
     'Early access to every release, music and video',
@@ -67,9 +71,16 @@ function Pass({
         </ul>
         <div className='mt-8'>
           {viewer.isMember ? (
-            <p className='flex items-center gap-2 font-semibold text-stage-pulse'>
-              <Check aria-hidden className='h-5 w-5' /> You&apos;re a member
-            </p>
+            <div className='space-y-4'>
+              <p className='flex items-center gap-2 font-semibold text-stage-pulse'>
+                <Check aria-hidden className='h-5 w-5' /> You&apos;re a member
+              </p>
+              {boardHref && (
+                <Link href={boardHref} className={secondaryButton}>
+                  Go to the fan board
+                </Link>
+              )}
+            </div>
           ) : (
             <MembershipJoinButton tierId={tier.id} price={tier.price} viewer={viewer} />
           )}
@@ -79,7 +90,14 @@ function Pass({
   );
 }
 
-export function MembershipView({ artist, tier, viewer, drops, parties }: MembershipViewProps) {
+export function MembershipView({
+  artist,
+  tier,
+  viewer,
+  drops,
+  parties,
+  boardHref = null,
+}: MembershipViewProps) {
   return (
     <div className='stage relative min-h-screen'>
       <div className='stage-spotlight pointer-events-none absolute inset-x-0 top-0 h-[70vh]' />
@@ -107,7 +125,7 @@ export function MembershipView({ artist, tier, viewer, drops, parties }: Members
 
           <div>
             {tier ? (
-              <Pass artist={artist} tier={tier} viewer={viewer} />
+              <Pass artist={artist} tier={tier} viewer={viewer} boardHref={boardHref} />
             ) : (
               <div className='rounded-media border border-stage-line bg-stage-surface p-8'>
                 <Eyebrow>Membership</Eyebrow>
