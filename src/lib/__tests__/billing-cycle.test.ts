@@ -342,7 +342,7 @@ describe('Billing Cycle Functions', () => {
       expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('stripe_sub1');
       expect(mockPrisma.subscriptions.update).toHaveBeenCalledWith({
         where: { id: 'sub1' },
-        data: { status: 'CANCELED' },
+        data: { status: 'CANCELED', updatedAt: expect.any(Date) },
       });
 
       expect(mockSendEmail).toHaveBeenCalledWith({

@@ -273,7 +273,7 @@ export async function processFailedPaymentRetries(): Promise<BillingCycleEvent[]
 
           await prisma.subscriptions.update({
             where: { id: failure.subscriptionId },
-            data: { status: 'CANCELED' },
+            data: { status: 'CANCELED', updatedAt: new Date() },
           });
 
           // Send cancellation notification

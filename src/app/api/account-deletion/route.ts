@@ -31,7 +31,7 @@ export async function POST(_request: NextRequest) {
       // Cancel active subscriptions
       await tx.subscriptions.updateMany({
         where: { fanId: session.user.id, status: 'ACTIVE' },
-        data: { status: 'CANCELED' },
+        data: { status: 'CANCELED', updatedAt: new Date() },
       });
     });
 

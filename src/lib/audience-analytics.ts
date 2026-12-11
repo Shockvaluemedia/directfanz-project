@@ -22,6 +22,12 @@ import { prisma } from '@/lib/prisma';
  *   started. Status history is not stored, so this is the closest honest proxy.
  * - views: content_views rows (summing viewCount) first recorded in the window.
  * - likes: content_likes created in the window.
+ * - cancellations: subscriptions with status CANCELED, dated by updatedAt.
+ *   Every cancel path sets updatedAt when it cancels (since this change);
+ *   cancellations recorded before that may carry an older date.
+ * - Subscription revenue relies on invoice rows, which the Stripe webhook
+ *   writes on invoice.payment_succeeded (since this change). Payments taken
+ *   before that are not in the invoices table unless billing sync ran.
  */
 
 export type AnalyticsTimeRange = '7d' | '30d' | '90d' | '1y';
@@ -58,6 +64,8 @@ export interface AudienceAnalytics {
     avgEngagement: number;
     viewsChange: number;
     likesChange: number;
+    /** Change in the engagement rate itself (likes per view), not in likes. */
+    engagementChange: number;
   };
   demographics: {
     locations: Array<{ country: string; percentage: number; count: number }>;
@@ -210,7 +218,10 @@ export async function getAudienceAnalytics(
   const totalViews = views.reduce((s, v) => s + (v.viewCount || 0), 0);
   const previousViews = previousViewsSum._sum.viewCount || 0;
   const totalLikes = likes.length;
-  const avgEngagement = totalViews > 0 ? Math.round((totalLikes / totalViews) * 1000) / 10 : 0;
+  const engagementRate = (likesCount: number, viewCount: number) =>
+    viewCount > 0 ? Math.round((likesCount / viewCount) * 1000) / 10 : 0;
+  const avgEngagement = engagementRate(totalLikes, totalViews);
+  const previousEngagement = engagementRate(previousLikes, previousViews);
 
   // Daily series
   const keys = dayKeys(start, end);
@@ -299,6 +310,7 @@ export async function getAudienceAnalytics(
       avgEngagement,
       viewsChange: percentChange(totalViews, previousViews),
       likesChange: percentChange(totalLikes, previousLikes),
+      engagementChange: percentChange(avgEngagement, previousEngagement),
     },
     demographics: { locations: [], devices: [], ageGroups: [] },
     timeSeriesData,

@@ -289,7 +289,7 @@ describe('Payment Retry Functions', () => {
       expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('stripe_sub_123');
       expect(mockPrisma.subscriptions.update).toHaveBeenCalledWith({
         where: { id: 'sub_123' },
-        data: { status: 'CANCELED' },
+        data: { status: 'CANCELED', updatedAt: expect.any(Date) },
       });
       expect(mockSendEmail).toHaveBeenCalled();
     });

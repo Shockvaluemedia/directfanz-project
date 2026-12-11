@@ -1,7 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
-import { useAnalytics } from '@/hooks/useAnalytics';
+import React from 'react';
 import { motion } from 'framer-motion';
 import {
   ChartBarIcon,
@@ -55,6 +54,7 @@ interface AnalyticsData {
     avgEngagement: number;
     viewsChange?: number;
     likesChange?: number;
+    engagementChange?: number;
   };
   demographics: {
     locations: Array<{ country: string; percentage: number; count: number }>;
@@ -141,27 +141,30 @@ function ChartCard({ title, children, className }: ChartCardProps) {
   );
 }
 
+type TimeRange = '7d' | '30d' | '90d' | '1y';
+
+// Presentational: the page owns the query (useAnalytics), so its Refresh
+// button, auto-refetch and this component's range picker all drive the same
+// data the user sees.
 interface AnalyticsDashboardProps {
   userRole: 'ARTIST' | 'ADMIN';
-  userId?: string;
-  timeRange?: '7d' | '30d' | '90d' | '1y';
+  data: AnalyticsData | null;
+  loading: boolean;
+  error?: string | null;
+  timeRange: TimeRange;
+  onTimeRangeChange: (range: TimeRange) => void;
   className?: string;
 }
 
 export default function AnalyticsDashboard({
   userRole,
-  userId,
-  timeRange = '30d',
+  data,
+  loading: fetching,
+  error,
+  timeRange: selectedTimeRange,
+  onTimeRangeChange: setSelectedTimeRange,
   className,
 }: AnalyticsDashboardProps) {
-  const [selectedTimeRange, setSelectedTimeRange] = useState(timeRange);
-  // Admins see the whole platform unless a specific artist is asked for;
-  // artists always see their own numbers (the API enforces both).
-  const { data: fetched, loading: fetching, error } = useAnalytics({
-    timeRange: selectedTimeRange,
-    userId: userRole === 'ADMIN' ? undefined : userId,
-  });
-  const data = fetched as AnalyticsData | null;
   const loading = fetching && !data;
 
   if (loading) {
@@ -235,7 +238,7 @@ export default function AnalyticsDashboard({
           ].map(option => (
             <button
               key={option.value}
-              onClick={() => setSelectedTimeRange(option.value as any)}
+              onClick={() => setSelectedTimeRange(option.value as TimeRange)}
               className={`px-4 py-2 text-sm font-medium rounded-md transition-colors ${
                 selectedTimeRange === option.value
                   ? 'bg-white text-indigo-600 shadow-sm'
@@ -280,7 +283,7 @@ export default function AnalyticsDashboard({
         <MetricCard
           title='Engagement Rate'
           value={`${data.content.avgEngagement}%`}
-          change={data.content.likesChange ?? 0}
+          change={data.content.engagementChange ?? 0}
           icon={HeartIcon}
           color='from-pink-500 to-rose-600'
           subtitle={`${formatNumber(data.content.totalLikes)} likes this period`}

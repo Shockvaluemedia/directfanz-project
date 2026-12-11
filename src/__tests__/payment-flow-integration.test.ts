@@ -575,6 +575,7 @@ describe('Payment Flow Integration Tests', () => {
           status: 'ACTIVE',
           currentPeriodStart: expect.any(Date),
           currentPeriodEnd: expect.any(Date),
+          updatedAt: expect.any(Date),
         },
       });
     });
@@ -618,7 +619,7 @@ describe('Payment Flow Integration Tests', () => {
       // Verify subscription cancellation in database
       expect(prisma.subscriptions.update).toHaveBeenCalledWith({
         where: { id: 'sub_internal_123' },
-        data: { status: 'CANCELED' },
+        data: { status: 'CANCELED', updatedAt: expect.any(Date) },
       });
 
       // Verify tier subscriber count decrement

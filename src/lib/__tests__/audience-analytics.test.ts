@@ -98,6 +98,8 @@ describe('audience analytics', () => {
       avgEngagement: 10,
       viewsChange: 100,
       likesChange: 100,
+      // 0 likes on 10 views before (0%) -> 10% now.
+      engagementChange: 100,
     });
 
     expect(a.demographics).toEqual({ locations: [], devices: [], ageGroups: [] });
@@ -110,6 +112,19 @@ describe('audience analytics', () => {
 
     expect(a.topContent.map(c => c.id)).toEqual(['c1', 'c2']);
     expect(a.topContent[0]).toMatchObject({ title: 'First', views: 14, likes: 1, revenue: 0 });
+  });
+
+  it('compares engagement rates, not like counts', async () => {
+    // Before: 1 like on 100 views (1%). Now: 2 likes on 40 views (5%).
+    p.content_views.aggregate.mockResolvedValue({ _sum: { viewCount: 100 } });
+    p.content_likes.count.mockResolvedValue(1);
+    p.content_views.findMany.mockResolvedValue([
+      { contentId: 'c1', viewCount: 40, createdAt: d('2026-12-05') },
+    ]);
+    const a = await getAudienceAnalytics('artist1', '7d', NOW);
+    expect(a.content.avgEngagement).toBe(5);
+    expect(a.content.likesChange).toBe(100); // 1 -> 2 likes
+    expect(a.content.engagementChange).toBe(400); // 1% -> 5%
   });
 
   it('scopes every query to the artist', async () => {

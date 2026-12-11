@@ -177,8 +177,11 @@ export default function AnalyticsPage() {
           <div className='space-y-8'>
             <AnalyticsDashboard
               userRole={userRole as 'ARTIST' | 'ADMIN'}
-              userId={session?.user?.id}
+              data={analyticsData}
+              loading={loading}
+              error={error}
               timeRange={selectedTimeRange}
+              onTimeRangeChange={setSelectedTimeRange}
             />
             
             {/* SearchAnalytics shows sample data only; hidden until it is wired to real search logs. */}

@@ -21,6 +21,9 @@ jest.mock('@/lib/prisma', () => ({
     payment_failures: {
       create: jest.fn(),
     },
+    invoices: {
+      upsert: jest.fn(),
+    },
     purchases: {
       findUnique: jest.fn(),
       updateMany: jest.fn(),
@@ -131,10 +134,12 @@ describe('/api/payments/webhooks', () => {
         type: 'invoice.payment_succeeded',
         data: {
           object: {
+            id: 'in_test123',
             subscription: 'sub_test123',
             amount_paid: 1000, // $10.00 in cents
             period_start: 1640995200, // Jan 1, 2022
             period_end: 1643673600, // Feb 1, 2022
+            status_transitions: { paid_at: 1641000000 },
           },
         },
       };
@@ -167,6 +172,19 @@ describe('/api/payments/webhooks', () => {
           currentPeriodEnd: new Date(1643673600 * 1000),
         },
       });
+      // The paid invoice is recorded (idempotently) for revenue reports.
+      expect(mockPrisma.invoices.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { stripeInvoiceId: 'in_test123' },
+          create: expect.objectContaining({
+            subscriptionId: 'subscription123',
+            amount: 10,
+            status: 'PAID',
+            paidAt: new Date(1641000000 * 1000),
+          }),
+          update: expect.objectContaining({ status: 'PAID', amount: 10 }),
+        })
+      );
       expect(mockPrisma.artists.update).toHaveBeenCalledWith({
         where: { userId: 'artist123' },
         data: {
@@ -270,7 +288,7 @@ describe('/api/payments/webhooks', () => {
       expect(data.received).toBe(true);
       expect(mockPrisma.subscriptions.update).toHaveBeenCalledWith({
         where: { id: 'subscription123' },
-        data: { status: 'CANCELED' },
+        data: { status: 'CANCELED', updatedAt: expect.any(Date) },
       });
       expect(mockPrisma.tiers.update).toHaveBeenCalledWith({
         where: { id: 'tier123' },
