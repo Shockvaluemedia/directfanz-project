@@ -638,7 +638,14 @@ export default function AnalyticsDashboard() {
                     <CardTitle>Churn Reasons</CardTitle>
                   </CardHeader>
                   <CardContent>
-                    <ChurnReasonsChart data={churnData.churnReasons} />
+                    {churnData.churnReasons.length === 0 && (
+                      <p className='text-sm text-gray-500'>
+                        Not collected yet. Fans are not asked why they cancel.
+                      </p>
+                    )}
+                    {churnData.churnReasons.length > 0 && (
+                      <ChurnReasonsChart data={churnData.churnReasons} />
+                    )}
                     <div className='mt-4 space-y-3'>
                       {churnData.churnReasons.map((reason, index) => (
                         <div key={index} className='flex items-center justify-between'>

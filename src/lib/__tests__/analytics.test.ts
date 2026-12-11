@@ -628,8 +628,8 @@ describe('Analytics Library', () => {
         churnReasons: expect.any(Array),
       });
 
-      expect(result.churnReasons).toHaveLength(4);
-      expect(result.churnReasons[0].reason).toBe('Price too high');
+      // Reasons are not collected, so none are invented.
+      expect(result.churnReasons).toEqual([]);
     });
 
     it('should handle zero churn correctly', async () => {
