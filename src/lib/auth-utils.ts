@@ -4,6 +4,8 @@ import { prisma } from './prisma';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { randomUUID } from 'crypto';
+import { artistSignupIsOpen, redeemArtistInvite } from './artist-invites';
+import { fileUrlField } from '@/lib/storage/validation';
 
 // Validation schemas
 export const signUpSchema = z.object({
@@ -11,6 +13,8 @@ export const signUpSchema = z.object({
   password: z.string().min(8, 'Password must be at least 8 characters'),
   displayName: z.string().min(2, 'Display name must be at least 2 characters'),
   role: z.enum(['ARTIST', 'FAN']),
+  /** Required for artists: artist sign-up is by invite (src/lib/community.ts). */
+  inviteCode: z.string().trim().min(1).max(200).optional(),
 });
 
 export const signInSchema = z.object({
@@ -21,7 +25,7 @@ export const signInSchema = z.object({
 export const updateProfileSchema = z.object({
   displayName: z.string().min(2, 'Display name must be at least 2 characters').optional(),
   bio: z.string().max(500, 'Bio must be less than 500 characters').optional(),
-  avatar: z.string().url('Invalid avatar URL').optional(),
+  avatar: fileUrlField('Invalid avatar URL').optional(),
   socialLinks: z.record(z.string().url('Invalid URL')).optional(),
 });
 
@@ -178,12 +182,17 @@ export async function createUser(data: z.infer<typeof signUpSchema>) {
         },
       });
 
-      // Create artist profile if role is ARTIST
+      // Create artist profile if role is ARTIST. Artists join by invite.
       if (validatedData.role === 'ARTIST') {
+        const invite = artistSignupIsOpen()
+          ? null
+          : await redeemArtistInvite(tx, validatedData.inviteCode, newUser.email, newUser.id);
         await tx.artists.create({
           data: {
             id: randomUUID(),
             userId: newUser.id,
+            communityId: invite?.communityId ?? null,
+            featuredRank: invite?.featuredRank ?? null,
             updatedAt: new Date(),
           },
         });

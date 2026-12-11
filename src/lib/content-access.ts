@@ -1,3 +1,4 @@
+import { isStorageRef } from '@/lib/storage/refs';
 import { prisma } from './prisma';
 import { UserRole, SubscriptionStatus } from '@/types/database';
 // @ts-ignore - no type declarations available
@@ -6,7 +7,14 @@ import jwt from 'jsonwebtoken';
 // Content access verification types
 export interface ContentAccessResult {
   hasAccess: boolean;
-  reason?: 'public' | 'owner' | 'subscription' | 'no_subscription' | 'invalid_tier' | 'not_found';
+  reason?:
+    | 'public'
+    | 'owner'
+    | 'subscription'
+    | 'purchase'
+    | 'no_subscription'
+    | 'invalid_tier'
+    | 'not_found';
   subscription?: {
     id: string;
     tierId: string;
@@ -37,6 +45,9 @@ export async function checkContentAccess(
             id: true,
             displayName: true,
           },
+        },
+        drop_content: {
+          select: { dropId: true },
         },
         tiers: {
           select: {
@@ -74,6 +85,20 @@ export async function checkContentAccess(
     // Content owner (artist) always has access
     if (contentWithUserAccess.artistId === userId) {
       return { hasAccess: true, reason: 'owner' };
+    }
+
+    // A paid (unrefunded) purchase of any drop containing this content unlocks it for good.
+    const dropIds = ((contentWithUserAccess as any).drop_content ?? []).map(
+      (d: { dropId: string }) => d.dropId
+    );
+    if (dropIds.length > 0) {
+      const purchase = await prisma.purchases.findFirst({
+        where: { fanId: userId, itemType: 'DROP', itemId: { in: dropIds }, status: 'PAID' },
+        select: { id: true },
+      });
+      if (purchase) {
+        return { hasAccess: true, reason: 'purchase' };
+      }
     }
 
     // Check if user has subscription to any of the content's tiers
@@ -130,6 +155,33 @@ export function verifyAccessToken(token: string): AccessToken | null {
     console.error('Access token verification error:', error);
     return null;
   }
+}
+
+/**
+ * Shapes a content row for a client. The raw storage URL is permanent and
+ * public, so it is only exposed for public content or to the owner; everyone
+ * else gets the gated app URLs, which check access on every request.
+ *
+ * A private S3 reference (s3://...) is never a browser URL, so where the raw
+ * value would have been exposed the client gets the app route instead, and a
+ * stored S3 thumbnail becomes the thumbnail route.
+ */
+export function withClientMediaUrls<
+  T extends { id: string; fileUrl: string; visibility: string; artistId: string },
+>(row: T, viewerId: string | null) {
+  const { fileUrl, ...rest } = row;
+  const exposeRaw = row.visibility === 'PUBLIC' || row.artistId === viewerId;
+  const streamUrl = `/api/content/${row.id}/stream`;
+  const thumbnail = (row as { thumbnailUrl?: unknown }).thumbnailUrl;
+  return {
+    ...rest,
+    ...(typeof thumbnail === 'string' && isStorageRef(thumbnail)
+      ? { thumbnailUrl: `/api/content/${row.id}/thumbnail` }
+      : {}),
+    ...(exposeRaw ? { fileUrl: isStorageRef(fileUrl) ? streamUrl : fileUrl } : {}),
+    streamUrl,
+    downloadUrl: `/api/content/${row.id}/download`,
+  };
 }
 
 // Get user's accessible content for an artist
@@ -218,7 +270,7 @@ export async function getUserAccessibleContent(
 
   return {
     content: content.map((item: any) => ({
-      ...item,
+      ...withClientMediaUrls(item, userId),
       tiers: (item.tiers || []).map((tier: any) => ({
         ...tier,
         minimumPrice: Number(tier.minimumPrice),

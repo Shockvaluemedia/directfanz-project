@@ -845,6 +845,16 @@ function createPrismaMock() {
     playlist_items: createMockModel(),
     age_verifications: createMockModel(),
     price_optimizations: createMockModel(),
+    purchases: createMockModel(),
+    drops: createMockModel(),
+    drop_content: createMockModel(),
+    stripe_webhook_events: createMockModel(),
+    follows: createMockModel(),
+    fan_list_members: createMockModel(),
+    fan_list_announcements: createMockModel(),
+    marketing_events: createMockModel(),
+    communities: createMockModel(),
+    artist_invites: createMockModel(),
     verificationtokens: createMockModel(),
     refresh_tokens: createMockModel(),
     // Singular aliases (for tests that use singular names)
@@ -1106,29 +1116,6 @@ jest.mock('prom-client', () => ({
   },
 }));
 
-// Mock Vercel Blob storage
-jest.mock('@vercel/blob', () => {
-  return {
-    put: jest.fn().mockResolvedValue({
-      url: 'https://mock-blob.vercel-storage.com/test-file',
-      pathname: 'test-file',
-      contentType: 'image/jpeg',
-      contentDisposition: 'inline',
-    }),
-    del: jest.fn().mockResolvedValue(undefined),
-    head: jest.fn().mockResolvedValue({
-      url: 'https://mock-blob.vercel-storage.com/test-file',
-      size: 12345,
-      uploadedAt: new Date(),
-      contentType: 'image/jpeg',
-    }),
-    list: jest.fn().mockResolvedValue({
-      blobs: [],
-      cursor: undefined,
-      hasMore: false,
-    }),
-  };
-});
 
 // Mock FFmpeg
 jest.mock('fluent-ffmpeg', () => {

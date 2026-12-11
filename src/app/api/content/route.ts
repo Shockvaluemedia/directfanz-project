@@ -4,7 +4,9 @@ import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
 import { FileUploader } from '@/lib/upload';
-import { del } from '@vercel/blob';
+import { deleteStoredFile } from '@/lib/storage';
+import { withClientMediaUrls } from '@/lib/content-access';
+import { parseStoredTags } from '@/lib/content-tags';
 
 const listQuerySchema = z.object({
   page: z.string().optional().default('1'),
@@ -149,10 +151,11 @@ export async function GET(request: NextRequest) {
         prisma.content.count({ where }),
       ]);
 
-      // Parse tags and format response
+      // Parse tags and format response. Raw storage URLs only go to the owner
+      // or for public items; gated items get the access-checked app URLs.
       const formattedContent = content.map(item => ({
-        ...item,
-        tags: JSON.parse(item.tags),
+        ...withClientMediaUrls(item, req.user.id),
+        tags: parseStoredTags(item.tags),
         commentCount: item._count.comments,
         _count: undefined,
       }));
@@ -413,14 +416,14 @@ export async function DELETE(request: NextRequest) {
         where: { id: contentId },
       });
 
-      // Delete actual files from Vercel Blob storage
+      // Delete the stored files (only those in this artist's own prefix)
       if (existingContent.fileUrl) {
         const filesToDelete = [existingContent.fileUrl, existingContent.thumbnailUrl].filter(Boolean) as string[];
 
         await Promise.allSettled(
           filesToDelete.map(async (url) => {
-            await del(url);
-            logger.info('Blob file deleted', { contentId, url });
+            await deleteStoredFile(url, req.user.id);
+            logger.info('Stored file deleted', { contentId });
           })
         );
       }

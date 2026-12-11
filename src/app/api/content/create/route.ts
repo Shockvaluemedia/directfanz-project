@@ -8,13 +8,20 @@ import { z } from 'zod';
 import { logger } from '@/lib/logger';
 import { nanoid } from 'nanoid';
 import crypto from 'crypto';
+import { asMediaPath, isStorageRef, storageRefOwnershipError } from '@/lib/storage/refs';
+import { isKindForType } from '@/lib/media-kinds';
+import { parseStoredTags } from '@/lib/content-tags';
 
-// Accept either an absolute http(s) URL (e.g. Vercel Blob) or an app-relative
-// path (e.g. /api/files/content/... served by local storage).
+// Accept a storage reference (s3://<bucket>/<key>, from /api/upload/confirm),
+// an absolute http(s) URL (older Blob files), or an app-relative path
+// (/api/files/content/... served by local storage).
 const urlOrPath = z
   .string()
   .min(1)
-  .refine(v => v.startsWith('/') || /^https?:\/\//i.test(v), 'Invalid file URL or path');
+  .refine(
+    v => v.startsWith('/') || /^https?:\/\//i.test(v) || isStorageRef(v),
+    'Invalid file URL or path'
+  );
 
 const createContentSchema = z.object({
   title: z.string().min(1, 'Title is required').max(255, 'Title too long'),
@@ -29,6 +36,8 @@ const createContentSchema = z.object({
   format: z.string().min(1, 'Format is required'),
   tags: z.string().default(''),
   category: z.string().optional(),
+  /** Single, project track, short, documentary, film... (src/lib/media-kinds.ts). */
+  kind: z.string().max(40).optional(),
   isPremium: z.boolean().default(false),
   price: z.number().min(0).optional(),
   scheduledFor: z.string().datetime().optional(),
@@ -49,14 +58,23 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const validatedData = createContentSchema.parse(body);
 
+    // A storage reference must be one of this artist's own uploads.
+    const refError =
+      storageRefOwnershipError(validatedData.fileUrl, session.user.id) ??
+      storageRefOwnershipError(validatedData.thumbnailUrl, session.user.id);
+    if (refError) {
+      throw new AppError(ErrorCode.VALIDATION_ERROR, refError, 400);
+    }
+
     const contentType = determineContentType(validatedData.format, validatedData.type);
     const contentId = nanoid();
 
-    const tags = validatedData.tags
-      .split(',')
-      .map(tag => tag.trim())
-      .filter(tag => tag.length > 0)
-      .join(',');
+    if (validatedData.kind !== undefined && !isKindForType(validatedData.kind, contentType)) {
+      throw new AppError(ErrorCode.VALIDATION_ERROR, `Unknown kind for ${contentType.toLowerCase()} content`, 400);
+    }
+
+    // Stored as a JSON array, the form every reader parses.
+    const tags = JSON.stringify(parseStoredTags(validatedData.tags));
 
     // Subscriber-only content must be linked to at least one tier, otherwise the
     // access check (which grants access via a tier subscription) would lock it to
@@ -89,11 +107,13 @@ export async function POST(request: NextRequest) {
         description: validatedData.description || null,
         type: contentType,
         fileUrl: validatedData.fileUrl,
-        thumbnailUrl: validatedData.thumbnailUrl || null,
+        thumbnailUrl: asMediaPath(validatedData.thumbnailUrl) || null,
         visibility: validatedData.visibility,
         fileSize: validatedData.fileSize,
-        duration: validatedData.duration || null,
+        // The column is whole seconds; browsers report fractions.
+        duration: validatedData.duration ? Math.round(validatedData.duration) : null,
         format: validatedData.format,
+        metadata: validatedData.kind ? JSON.stringify({ kind: validatedData.kind }) : null,
         tags: tags,
         ...(tierConnect ? { tiers: tierConnect } : {}),
         createdAt: validatedData.scheduledFor ? new Date(validatedData.scheduledFor) : new Date(),
@@ -116,6 +136,8 @@ export async function POST(request: NextRequest) {
         type: content.type,
         fileUrl: content.fileUrl,
         thumbnailUrl: content.thumbnailUrl,
+        duration: content.duration,
+        kind: validatedData.kind ?? null,
         visibility: content.visibility,
         createdAt: content.createdAt,
       },
@@ -163,7 +185,7 @@ function determineContentType(format: string, providedType?: string): string {
   }
 
   const imageFormats = ['jpeg', 'jpg', 'png', 'gif', 'webp', 'svg'];
-  const videoFormats = ['mp4', 'webm', 'avi', 'mov', 'mkv', 'wmv'];
+  const videoFormats = ['mp4', 'm4v', 'webm', 'avi', 'mov', 'quicktime', 'mkv', 'wmv'];
   const audioFormats = ['mp3', 'wav', 'flac', 'aac', 'ogg', 'mpeg'];
 
   const formatLower = format.toLowerCase();
