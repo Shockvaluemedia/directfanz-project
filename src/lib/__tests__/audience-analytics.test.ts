@@ -31,11 +31,15 @@ function setup() {
     { amount: '20.00', paidAt: d('2026-12-05'), itemType: 'DROP', itemId: 'drop1' },
   ]);
   p.purchases.aggregate.mockResolvedValue({ _sum: { amount: null } });
-  // Subscriptions: 3 active now, 2 running when the window opened.
-  p.subscriptions.count.mockResolvedValueOnce(3).mockResolvedValueOnce(2);
+  // Subscriptions: 2 running when the window opened, 2 joined, 1 canceled and
+  // 1 lapsed on a failed payment, so 2 are active now.
+  p.subscriptions.count.mockResolvedValueOnce(2).mockResolvedValueOnce(2);
   p.subscriptions.findMany
     .mockResolvedValueOnce([{ createdAt: d('2026-12-05') }, { createdAt: d('2026-12-06') }])
-    .mockResolvedValueOnce([{ updatedAt: d('2026-12-07') }]);
+    .mockResolvedValueOnce([
+      { updatedAt: d('2026-12-07'), status: 'CANCELED' },
+      { updatedAt: d('2026-12-08'), status: 'PAST_DUE' },
+    ]);
   p.content_views.findMany.mockResolvedValue([
     { contentId: 'c1', viewCount: 4, createdAt: d('2026-12-05') },
     { contentId: 'c2', viewCount: 6, createdAt: d('2026-12-06') },
@@ -84,11 +88,12 @@ describe('audience analytics', () => {
     expect(a.revenue.previous).toBe(8);
 
     expect(a.subscribers).toMatchObject({
-      current: 3,
+      current: 2,
       previous: 2,
-      growth: 1,
+      growth: 0,
       newInPeriod: 2,
       canceledInPeriod: 1,
+      lapsedInPeriod: 1,
     });
 
     expect(a.content).toMatchObject({
@@ -107,8 +112,9 @@ describe('audience analytics', () => {
 
     const dec5 = a.timeSeriesData.find(r => r.date === '2026-12-05')!;
     expect(dec5).toEqual({ date: '2026-12-05', revenue: 30, subscribers: 3, views: 4, engagement: 0 });
+    // The chart ends on the same number as the Subscribers card.
     const last = a.timeSeriesData[a.timeSeriesData.length - 1];
-    expect(last.subscribers).toBe(3);
+    expect(last.subscribers).toBe(a.subscribers.current);
 
     expect(a.topContent.map(c => c.id)).toEqual(['c1', 'c2']);
     expect(a.topContent[0]).toMatchObject({ title: 'First', views: 14, likes: 1, revenue: 0 });

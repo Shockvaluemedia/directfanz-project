@@ -238,7 +238,7 @@ describe('/api/payments/webhooks', () => {
       expect(data.received).toBe(true);
       expect(mockPrisma.subscriptions.update).toHaveBeenCalledWith({
         where: { id: 'subscription123' },
-        data: { status: 'PAST_DUE' },
+        data: { status: 'PAST_DUE', updatedAt: expect.any(Date) },
       });
       expect(mockPrisma.payment_failures.create).toHaveBeenCalledWith({
         data: {

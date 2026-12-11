@@ -56,7 +56,7 @@ export async function createPaymentFailure(
       // Update subscription status
       await prisma.subscriptions.update({
         where: { id: subscriptionId },
-        data: { status: 'PAST_DUE' },
+        data: { status: 'PAST_DUE', updatedAt: new Date() },
       });
 
       return newFailure;

@@ -626,7 +626,7 @@ export async function recordPaymentFailure(
     // Update subscription status
     await prisma.subscriptions.update({
       where: { id: subscriptionId },
-      data: { status: 'PAST_DUE' },
+      data: { status: 'PAST_DUE', updatedAt: new Date() },
     });
   } catch (error) {
     console.error('Error recording payment failure:', error);

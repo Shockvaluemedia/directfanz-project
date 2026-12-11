@@ -22,7 +22,10 @@ import { prisma } from '@/lib/prisma';
  *   started. Status history is not stored, so this is the closest honest proxy.
  * - views: content_views rows (summing viewCount) first recorded in the window.
  * - likes: content_likes created in the window.
- * - cancellations: subscriptions with status CANCELED, dated by updatedAt.
+ * - leaving: subscriptions now in any status other than ACTIVE (CANCELED,
+ *   PAST_DUE, ...), dated by updatedAt. The daily series subtracts them, so
+ *   its last point matches the ACTIVE count. Every path that changes a status
+ *   away from ACTIVE sets updatedAt (since this change).
  *   Every cancel path sets updatedAt when it cancels (since this change);
  *   cancellations recorded before that may carry an older date.
  * - Subscription revenue relies on invoice rows, which the Stripe webhook
@@ -56,6 +59,8 @@ export interface AudienceAnalytics {
     growth: number;
     newInPeriod: number;
     canceledInPeriod: number;
+    /** Left ACTIVE in the window without canceling (payment failed, unpaid). */
+    lapsedInPeriod: number;
   };
   content: {
     totalViews: number;
@@ -150,7 +155,7 @@ export async function getAudienceAnalytics(
     activeNow,
     runningAtStart,
     newSubs,
-    canceledSubs,
+    leftSubs,
     views,
     previousViewsSum,
     likes,
@@ -186,8 +191,10 @@ export async function getAudienceAnalytics(
       select: { createdAt: true },
     }),
     prisma.subscriptions.findMany({
-      where: { ...byArtist, status: 'CANCELED', updatedAt: { gte: start, lte: end } },
-      select: { updatedAt: true },
+      // Every membership that left ACTIVE in the window (canceled, past due,
+      // unpaid...), dated by updatedAt, which the status-changing paths set.
+      where: { ...byArtist, status: { not: 'ACTIVE' }, updatedAt: { gte: start, lte: end } },
+      select: { updatedAt: true, status: true },
     }),
     prisma.content_views.findMany({
       where: { ...contentRelation, createdAt: { gte: start, lte: end } },
@@ -236,7 +243,7 @@ export async function getAudienceAnalytics(
   invoices.forEach(i => bump(i.paidAt, 'revenue', toNumber(i.amount)));
   purchases.forEach(p => bump(p.paidAt, 'revenue', toNumber(p.amount)));
   newSubs.forEach(s => bump(s.createdAt, 'newSubs', 1));
-  canceledSubs.forEach(s => bump(s.updatedAt, 'canceled', 1));
+  leftSubs.forEach(s => bump(s.updatedAt, 'canceled', 1));
   views.forEach(v => bump(v.createdAt, 'views', v.viewCount || 0));
   likes.forEach(l => bump(l.createdAt, 'likes', 1));
 
@@ -301,7 +308,8 @@ export async function getAudienceAnalytics(
       change: percentChange(activeNow, runningAtStart),
       growth: activeNow - runningAtStart,
       newInPeriod: newSubs.length,
-      canceledInPeriod: canceledSubs.length,
+      canceledInPeriod: leftSubs.filter(s => s.status === 'CANCELED').length,
+      lapsedInPeriod: leftSubs.filter(s => s.status !== 'CANCELED').length,
     },
     content: {
       totalViews,

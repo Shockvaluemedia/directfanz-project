@@ -420,7 +420,7 @@ async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
     if (subscription) {
       await prisma.subscriptions.update({
         where: { id: subscription.id },
-        data: { status: 'PAST_DUE' },
+        data: { status: 'PAST_DUE', updatedAt: new Date() },
       });
 
       // Create a payment failure record for tracking
