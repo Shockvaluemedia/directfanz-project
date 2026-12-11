@@ -55,6 +55,8 @@ export interface LoginGuardStore {
   reserve(key: string, id: string, ttlSeconds: number): Promise<number>;
   /** Remove `id` from the set at `key`; a no-op if it already expired. */
   release(key: string, id: string): Promise<void>;
+  /** How many live reservations the set at `key` holds. */
+  reservations(key: string): Promise<number>;
   get(key: string): Promise<number | null>;
   set(key: string, value: number, ttlSeconds: number): Promise<void>;
   /** Seconds left before the key expires, or 0 when it is missing. */
@@ -64,14 +66,14 @@ export interface LoginGuardStore {
 
 export class MemoryLoginGuardStore implements LoginGuardStore {
   private entries = new Map<string, { value: number; expiresAt: number }>();
-  private reservations = new Map<string, Map<string, number>>();
+  private reserved = new Map<string, Map<string, number>>();
   private lastSweep = 0;
 
   constructor(private now: () => number = Date.now) {}
 
   /** Keys this store currently holds, expired or not (for tests). */
   get size() {
-    return this.entries.size + this.reservations.size;
+    return this.entries.size + this.reserved.size;
   }
 
   /**
@@ -85,19 +87,19 @@ export class MemoryLoginGuardStore implements LoginGuardStore {
     for (const [key, entry] of this.entries) {
       if (entry.expiresAt <= now) this.entries.delete(key);
     }
-    for (const key of this.reservations.keys()) this.liveReservations(key);
+    for (const key of this.reserved.keys()) this.liveReservations(key);
   }
 
   /** Live members at `key`, with expired ones (and an empty set) dropped. */
   private liveReservations(key: string) {
-    const members = this.reservations.get(key);
+    const members = this.reserved.get(key);
     if (!members) return undefined;
     const now = this.now();
     for (const [id, expiresAt] of members) {
       if (expiresAt <= now) members.delete(id);
     }
     if (members.size === 0) {
-      this.reservations.delete(key);
+      this.reserved.delete(key);
       return undefined;
     }
     return members;
@@ -128,15 +130,19 @@ export class MemoryLoginGuardStore implements LoginGuardStore {
     this.sweep();
     const members = this.liveReservations(key) ?? new Map<string, number>();
     members.set(id, this.now() + ttlSeconds * 1000);
-    this.reservations.set(key, members);
+    this.reserved.set(key, members);
     return members.size;
+  }
+
+  async reservations(key: string) {
+    return this.liveReservations(key)?.size ?? 0;
   }
 
   async release(key: string, id: string) {
     const members = this.liveReservations(key);
     if (!members) return;
     members.delete(id);
-    if (members.size === 0) this.reservations.delete(key);
+    if (members.size === 0) this.reserved.delete(key);
   }
 
   async get(key: string) {
@@ -175,17 +181,34 @@ redis.call('PEXPIRE', KEYS[1], ttl)
 return redis.call('ZCARD', KEYS[1])
 `;
 
+/**
+ * Create the counter with its window (SET NX EX) and increment it in one
+ * atomic step, so an increment can never land without an expiry and a failed
+ * call never leaves a half-applied count behind for the fallback to repeat.
+ */
+const INCR_SCRIPT = `
+redis.call('SET', KEYS[1], 0, 'EX', tonumber(ARGV[1]), 'NX')
+return redis.call('INCR', KEYS[1])
+`;
+
+const COUNT_RESERVATIONS_SCRIPT = `
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+return redis.call('ZCARD', KEYS[1])
+`;
+
 export class RedisLoginGuardStore implements LoginGuardStore {
   constructor(private redis: RedisLike) {}
 
   async incr(key: string, ttlSeconds: number) {
-    const value = await this.redis.incr(key);
     // Only the first increment starts the window, so failures can't keep
-    // extending it, and a key never ends up without an expiry.
-    if (value === 1 || (await this.redis.ttl(key)) < 0) {
-      await this.redis.expire(key, ttlSeconds);
-    }
-    return value;
+    // extending it.
+    return Number(await this.redis.eval(INCR_SCRIPT, 1, key, String(ttlSeconds)));
+  }
+
+  async reservations(key: string) {
+    return Number(await this.redis.eval(COUNT_RESERVATIONS_SCRIPT, 1, key));
   }
 
   async reserve(key: string, id: string, ttlSeconds: number) {
@@ -296,7 +319,9 @@ export class LoginGuard {
       const pre = await this.evaluate(store, email, ip);
       if (!pre.allowed) return pre;
       const id = randomUUID();
-      const pending = await store.reserve(accountPendingKey(email), id, PENDING_TTL_SECONDS);
+      const pending =
+        (await store.reserve(accountPendingKey(email), id, PENDING_TTL_SECONDS)) +
+        (await this.localReservations(store, email));
       const failures = await this.accountFailures(store, email);
       // recordFailure() sets the lock before it clears the failure count, so a
       // count that was just cleared by a lock is caught by this second lock read.
@@ -326,6 +351,19 @@ export class LoginGuard {
       return inStore + ((await this.fallback.get(accountFailuresKey(email))) ?? 0);
     } catch {
       return inStore;
+    }
+  }
+
+  /**
+   * Attempts admitted in-process during a Redis outage that are still running,
+   * so recovering from an outage doesn't hand out a fresh in-flight budget.
+   */
+  private async localReservations(store: LoginGuardStore, email: string) {
+    if (!this.primary || store === this.fallback) return 0;
+    try {
+      return await this.fallback.reservations(accountPendingKey(email));
+    } catch {
+      return 0;
     }
   }
 

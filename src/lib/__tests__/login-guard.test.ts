@@ -19,10 +19,18 @@ import { createHash } from 'crypto';
 const ipKey = (ip: string) =>
   `login:fail:ip:${createHash('sha256').update(ip).digest('hex').slice(0, 32)}`;
 
-/** In-memory stand-in for the ioredis calls the Redis store makes. */
+/**
+ * In-memory stand-in for the ioredis calls the Redis store makes. `eval` routes
+ * each of the store's scripts to a jest.fn (incr, zadd, zcard), so tests can
+ * fail one kind of write; `down` makes every call fail, like an outage.
+ */
 function fakeRedis(now: () => number) {
   const data = new Map<string, { value: string; expiresAt: number | null }>();
   const zsets = new Map<string, Map<string, number>>();
+  const state = { down: null as Error | null };
+  const up = () => {
+    if (state.down) throw state.down;
+  };
   const live = (key: string) => {
     const entry = data.get(key);
     if (entry && entry.expiresAt !== null && entry.expiresAt <= now()) {
@@ -31,50 +39,67 @@ function fakeRedis(now: () => number) {
     }
     return entry;
   };
-  return {
+  const liveMembers = (key: string) => {
+    const members = zsets.get(key) ?? new Map<string, number>();
+    for (const [member, expiresAt] of members) if (expiresAt <= now()) members.delete(member);
+    return members;
+  };
+  const fake = {
     data,
-    incr: jest.fn(async (key: string) => {
+    zsets,
+    state,
+    /** The INCR_SCRIPT: create with a window if missing, then increment. */
+    incr: jest.fn(async (key: string, ttl: number) => {
       const entry = live(key);
       const value = entry ? Number(entry.value) + 1 : 1;
-      data.set(key, { value: String(value), expiresAt: entry?.expiresAt ?? null });
+      data.set(key, { value: String(value), expiresAt: entry?.expiresAt ?? now() + ttl * 1000 });
       return value;
     }),
-    expire: jest.fn(async (key: string, seconds: number) => {
-      const entry = live(key);
-      if (entry) entry.expiresAt = now() + seconds * 1000;
-      return entry ? 1 : 0;
-    }),
-    ttl: jest.fn(async (key: string) => {
-      const entry = live(key);
-      if (!entry) return -2;
-      if (entry.expiresAt === null) return -1;
-      return Math.ceil((entry.expiresAt - now()) / 1000);
-    }),
-    // Only the reserve script the Redis store runs: prune, add, count.
-    zsets,
-    eval: jest.fn(async (_script: string, _numKeys: number, key: string, id: string, ttl: string) => {
-      const members = zsets.get(key) ?? new Map<string, number>();
-      for (const [member, expiresAt] of members) if (expiresAt <= now()) members.delete(member);
-      members.set(id, now() + Number(ttl) * 1000);
+    /** The RESERVE_SCRIPT: prune, add, count. */
+    zadd: jest.fn(async (key: string, id: string, ttl: number) => {
+      const members = liveMembers(key);
+      members.set(id, now() + ttl * 1000);
       zsets.set(key, members);
       return members.size;
     }),
+    /** The COUNT_RESERVATIONS_SCRIPT. */
+    zcard: jest.fn(async (key: string) => liveMembers(key).size),
+    eval: jest.fn(async (script: string, _numKeys: number, key: string, ...args: string[]) => {
+      up();
+      if (script.includes('ZADD')) return fake.zadd(key, args[0], Number(args[1]));
+      if (script.includes('ZCARD')) return fake.zcard(key);
+      return fake.incr(key, Number(args[0]));
+    }),
     zrem: jest.fn(async (key: string, id: string) => {
+      up();
       const members = zsets.get(key);
       const removed = members?.delete(id) ? 1 : 0;
       if (members && members.size === 0) zsets.delete(key);
       return removed;
     }),
-    get: jest.fn(async (key: string) => live(key)?.value ?? null),
+    ttl: jest.fn(async (key: string) => {
+      up();
+      const entry = live(key);
+      if (!entry) return -2;
+      if (entry.expiresAt === null) return -1;
+      return Math.ceil((entry.expiresAt - now()) / 1000);
+    }),
+    get: jest.fn(async (key: string) => {
+      up();
+      return live(key)?.value ?? null;
+    }),
     set: jest.fn(async (key: string, value: string, _ex: 'EX', seconds: number) => {
+      up();
       data.set(key, { value, expiresAt: now() + seconds * 1000 });
       return 'OK';
     }),
     del: jest.fn(async (...keys: string[]) => {
+      up();
       keys.forEach(key => data.delete(key));
       return keys.length;
     }),
   };
+  return fake;
 }
 
 describe('login guard', () => {
@@ -293,9 +318,8 @@ describe('login guard', () => {
       const half = LOGIN_LIMITS.IP_MAX_FAILURES / 2;
       for (let i = 0; i < half; i++) await local.incr(ipKey('203.0.113.7'), LOGIN_LIMITS.IP_WINDOW_SECONDS);
       for (let i = 0; i < half; i++) {
-        await redis.incr(ipKey('203.0.113.7'));
+        await redis.incr(ipKey('203.0.113.7'), LOGIN_LIMITS.IP_WINDOW_SECONDS);
       }
-      await redis.expire(ipKey('203.0.113.7'), LOGIN_LIMITS.IP_WINDOW_SECONDS);
       await expect(recoveredGuard.begin('someone@example.com', '203.0.113.7')).resolves.toMatchObject({
         allowed: false,
         reason: 'ip_limited',
@@ -309,14 +333,12 @@ describe('login guard', () => {
         new RedisLoginGuardStore(redis as any),
         new MemoryLoginGuardStore(now)
       );
-      const incr = redis.incr.getMockImplementation()!;
-
-      redis.incr.mockRejectedValue(outage);
+      redis.state.down = outage;
       for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
         const reservation = await admit(flakyGuard);
         await flakyGuard.recordFailure('fan@example.com', null, { reservation });
       }
-      redis.incr.mockImplementation(incr);
+      redis.state.down = null;
 
       const reservation = await admit(flakyGuard);
       await expect(
@@ -354,15 +376,46 @@ describe('login guard', () => {
         new MemoryLoginGuardStore(now)
       );
 
-      redis.incr.mockRejectedValue(outage);
+      redis.state.down = outage;
       const reservations = [];
       for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) reservations.push(await admit(flakyGuard));
-      redis.incr.mockReset();
+      redis.state.down = null;
       for (const reservation of reservations) {
         await flakyGuard.recordSuccess('fan@example.com', { reservation });
       }
-      redis.incr.mockRejectedValue(outage);
+      redis.state.down = outage;
       await admit(flakyGuard);
+    });
+
+    it('counts attempts still running from an outage after Redis recovers', async () => {
+      const redis = fakeRedis(now);
+      const flakyGuard = new LoginGuard(
+        new RedisLoginGuardStore(redis as any),
+        new MemoryLoginGuardStore(now)
+      );
+      redis.state.down = new Error('connection refused');
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES; i++) await admit(flakyGuard);
+      redis.state.down = null;
+      await expect(flakyGuard.begin('fan@example.com', null)).resolves.toMatchObject({
+        allowed: false,
+      });
+    });
+
+    it('never counts one failure twice when a Redis write fails part-way', async () => {
+      const redis = fakeRedis(now);
+      const partialGuard = new LoginGuard(
+        new RedisLoginGuardStore(redis as any),
+        new MemoryLoginGuardStore(now)
+      );
+      // The increment script is atomic: either it applied (no fallback) or it
+      // threw before changing anything (fallback counts it once).
+      redis.incr.mockRejectedValue(new Error('NOPERM'));
+      for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 2; i++) {
+        const reservation = await admit(partialGuard);
+        await partialGuard.recordFailure('fan@example.com', null, { reservation });
+      }
+      expect([...redis.data.keys()].some(key => key.startsWith('login:fail:acct:'))).toBe(false);
+      await admit(partialGuard);
     });
 
     it('reserves and releases in-flight attempts with one atomic Redis call', async () => {
@@ -434,14 +487,14 @@ describe('login guard', () => {
         new MemoryLoginGuardStore(now)
       );
 
-      redis.incr.mockRejectedValue(outage);
+      redis.state.down = outage;
       for (let i = 0; i < LOGIN_LIMITS.ACCOUNT_MAX_FAILURES - 1; i++) {
         await flakyGuard.recordFailure('fan@example.com', null);
       }
-      redis.incr.mockReset();
+      redis.state.down = null;
       await flakyGuard.recordSuccess('fan@example.com');
 
-      redis.incr.mockRejectedValue(outage);
+      redis.state.down = outage;
       await expect(flakyGuard.recordFailure('fan@example.com', null)).resolves.toBe(false);
       await expect(flakyGuard.check('fan@example.com')).resolves.toEqual({ allowed: true });
     });

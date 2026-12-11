@@ -3,7 +3,7 @@
  *
  * Registration stores addresses trimmed and lower-cased, but older accounts may
  * have been stored with the case the user typed. Try the address as typed, then
- * its lower-cased form, then a case-insensitive match, so both kinds of account
+ * its lower-cased form, then an exact case-insensitive match, so both kinds of account
  * can sign in whatever case is entered.
  */
 import { prisma } from './prisma';
@@ -19,7 +19,13 @@ export async function findUserByLoginEmail(email: string) {
     if (normalised) return normalised;
   }
 
-  return prisma.users.findFirst({
-    where: { email: { equals: typed, mode: 'insensitive' } },
-  });
+  // Literal case-insensitive comparison. Prisma's `mode: 'insensitive'` uses
+  // ILIKE on PostgreSQL without escaping `%` and `_`, so an address containing
+  // them could match someone else's account.
+  const matches = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT id FROM users WHERE lower(email) = lower(${typed}) LIMIT 2
+  `;
+  // Two accounts differing only in case: refuse rather than guess.
+  if (matches.length !== 1) return null;
+  return prisma.users.findUnique({ where: { id: matches[0].id } });
 }
