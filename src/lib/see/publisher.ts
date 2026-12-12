@@ -2,7 +2,7 @@
  * Publishes the S.E.E. events DirectFanz produces to the shared SEE API, which routes them to the
  * consuming apps.
  *
- * Server only. Nothing calls this yet: it is wired into no existing code path, and it sends
+ * Server only. Both one-off publishers and the durable sales outbox send
  * nothing unless SEE_INTEGRATION_ENABLED is on and a signing secret and SEE_API_ORIGIN are set.
  * It never throws for delivery problems; it returns { sent: false, reason } instead.
  */
@@ -14,6 +14,7 @@ import {
   SEE_SIGNATURE_HEADER,
   createSeeEvent,
   signSeeBody,
+  validateSeeEvent,
   type SeeEventPayloads,
 } from './contracts';
 
@@ -61,9 +62,33 @@ export async function publishSeeEvent<K extends DirectFanzProducedEvent>(
     options.tenantRef === undefined ? {} : { tenantRef: options.tenantRef }
   );
   if (!built.ok) return { sent: false, reason: `invalid: ${built.reasons.join(' ')}` };
-  const event = built.value;
+  return sendStoredSeeEvent(JSON.stringify(built.value), options);
+}
 
-  const body = JSON.stringify(event);
+/** Re-sign the exact persisted bytes so ambiguous deliveries retry with the original event ID. */
+export async function sendStoredSeeEvent(
+  body: string,
+  options: Pick<PublishSeeEventOptions, 'fetchImpl' | 'timeoutMs'> = {}
+): Promise<PublishSeeEventResult> {
+  const config = getSeeConfig();
+  const secret = config.signingSecrets[0];
+  const apiOrigin = config.origins.api;
+  if (!config.enabled || !secret || !apiOrigin) return { sent: false, reason: 'disabled' };
+
+  let raw: unknown;
+  try {
+    raw = JSON.parse(body);
+  } catch {
+    return { sent: false, reason: 'invalid_envelope' };
+  }
+  const checked = validateSeeEvent(raw);
+  if (!checked.ok || checked.value.source_app !== 'directfanz') {
+    return { sent: false, reason: 'invalid_envelope' };
+  }
+  const event = checked.value;
+  if (event.type === 'sale.period_totals' && !event.tenant_ref) {
+    return { sent: false, reason: 'tenant_ref_required' };
+  }
   const signature = await signSeeBody(secret, body);
   const doFetch = options.fetchImpl ?? globalThis.fetch;
   const controller = new AbortController();

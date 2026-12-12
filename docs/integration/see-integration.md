@@ -1,8 +1,9 @@
 # S.E.E. integration (DirectFanz side)
 
 DirectFanz, Sonic Launchpad and Sonic Rights connect only through signed events and authorized
-APIs. This is DirectFanz's first integration point. It is **off by default** and, while off,
-nothing changes: the endpoint answers 404 and the publisher sends nothing.
+APIs. The integration is **off by default**. When disabled, the inbox answers 404, the
+publisher sends nothing and mapped releases cannot start new sales. Existing nonpilot drops
+continue to use their usual checkout.
 
 ## Shared contracts
 
@@ -29,7 +30,8 @@ a hand edit fails CI.
 | `see-signature` missing, malformed, stale (over 5 minutes) or wrong | `401` |
 | Not JSON, or `validateSeeEvent` fails (shape, contract, producer, payload) | `422` with `reasons` |
 | Valid event that DirectFanz does not consume | `422` with `reasons` |
-| `event_id` already handled recently | `200 {"received":true,"duplicate":true}` |
+| Changed body for an existing event ID, mismatched mapping, or unsupported pilot release | `409` |
+| Replay of a committed event with the same body | `200 {"received":true,"duplicate":true}` |
 | Otherwise | handler runs, `202 {"received":true,"event_id":...}` |
 
 DirectFanz consumes only `release.published` v1 (from Sonic Launchpad) and `clearance.changed` v1
@@ -40,17 +42,47 @@ Callers must send a `User-Agent` of at least 10 characters that does not contain
 send an `Origin` header (server-to-server), or must send an allowed one, because of the CSRF origin
 check. No middleware change was needed for this route.
 
-### What is placeholder
+### Delivery and preparation
 
-- **Handlers** (`src/lib/see/handlers.ts`) only write one structured log line with the event type,
-  version, `event_id` and the SEE IDs in the payload. Nothing is persisted: storing releases or
-  clearance status needs `see_*` columns or tables, which need a Prisma migration that is out of
-  scope for this step.
-- **Dedupe** (`src/lib/see/dedupe.ts`) is an in-memory set per process (at most 10,000 IDs, 24
-  hours). It is lost on restart and not shared between instances. Durable dedupe needs a
-  `see_event_inbox` table keyed by `event_id` (a later migration).
-- **Authentication** is the shared HMAC secret. Any holder of a secret can sign as any producer, so
-  `source_app` is checked against the contract but not cryptographically bound to a sender.
+The server commits a receipt in `see_event_inbox` and its application in a single
+transaction. Concurrent events with the same ID leave one receipt. The receipt stores
+a SHA-256 hash, identifiers and decision fields. A rollback lets the sender retry.
+Use a dedicated signing key for delivery from Core. Core must authenticate each producer
+and its authorized tenant before routing an event.
+
+1. Apply all Prisma migrations. An authorized operator verifies the artist and creates
+   `see_artists` with the Core artist ID, the Rights tenant reference and the local
+   artist's user ID. A pilot artist maps to exactly one tenant. Disable the mapping to
+   prevent further activation and sales.
+2. A single-recording `release.published` creates one local `DRAFT` and stores the
+   recording ID in `see_releases`. Missing mappings roll back the receipt. Retry after
+   the operator approves the mapping. Subsequent events cannot replace a release.
+3. The authenticated artist reads `GET /api/artist/drops` for the draft ID,
+   `seeRecordingId` and next action. Upload one private, published audio file and
+   confirm the recording and price via `PATCH /api/artist/drops/{id}`. For example,
+
+   ```json
+   { "status": "PUBLISHED", "price": 10, "seeRecordingId": "rec_01ARZ3NDEKTSV4RRFFQ69G5FAV", "contentIds": ["private-audio-id"] }
+   ```
+
+4. The pilot allows a fixed USD price and a US market. A trusted operator records
+   locally verified buyer-market evidence in `see_markets` with `fanId`, `country`
+   and `validUntil`. No customer input or browser location can authorize the market.
+   Missing, non-US or expired evidence blocks checkout. Stripe also collects a billing
+   address. Fulfillment requires a US billing country and current market evidence.
+5. On activation, checkout and fulfillment, read the release clearance from Core at
+   `GET /rights/v1/clearances/{releaseId}?territory=US` with a tenant-scoped token.
+   Only a current, effective `cleared` decision for the requested release qualifies.
+   A clearance notification requests a refresh. A stale signal cannot reopen an offer.
+   Unresolved or revoked decisions suspend published offers and flag pending orders.
+   An artist may republish after clearance is restored.
+6. A paid checkout with missing proof, changed clearance, mismatched totals or a late
+   payment transitions to `REVIEW`. Operators inspect `purchases.reviewReason`, the
+   original payment and the release decision before arranging a refund or escalation.
+   Review grants no access and blocks the month's close. Existing paid buyers retain
+   access unless fully refunded. The first order locks its price and media association.
+   The media trigger protects the stored asset reference. Use immutable storage objects
+   so an upload cannot replace bytes at the original key.
 
 ## Outbound: `publishSeeEvent`
 
@@ -60,7 +92,8 @@ secret is set and `SEE_API_ORIGIN` is a valid https origin. Otherwise it builds 
 `createSeeEvent(..., 'directfanz', ...)`, signs it with the first secret and POSTs it to
 `${SEE_API_ORIGIN}/events/v1` with a 10 second timeout and no redirects. It never throws for
 delivery problems; it returns `{ sent: false, reason }` (`http_<status>`, `timeout`,
-`network_error` or `invalid: ...`). **No existing code path calls it yet.**
+`network_error` or `invalid: ...`). For pilot sales, the [settlement process](see-settlements.md)
+signs each stored outbox payload again on retry while preserving its event ID.
 
 ## Environment
 
@@ -70,7 +103,9 @@ All server-side; placeholders are in `.env.example`. Real values belong in the h
 | --- | --- |
 | `SEE_INTEGRATION_ENABLED` | `true` or `1` turns the integration on. Anything else, including unset, is off. |
 | `SEE_EVENT_SIGNING_SECRETS` | Comma-separated HMAC secrets, each 32+ characters (shorter ones are ignored). The first signs outbound events; all verify inbound ones, for rotation. |
-| `SEE_API_ORIGIN` | Shared SEE API origin (event ingest, registry). Needed to publish. |
+| `SEE_API_ORIGIN` | Core origin for publishing events and fetching release clearance. |
+| `SEE_RIGHTS_ACCESS_TOKEN` | Short-lived Core token bound to the service and tenant. Rotate before expiry. |
+| `SEE_CHECKOUT_ENABLED` | Set to `true` or `1` for mapped offers only after preparation. Defaults off. |
 | `SEE_RIGHTS_ORIGIN` | Sonic Rights origin. Not used yet. |
 | `SEE_LAUNCHPAD_ORIGIN` | Sonic Launchpad origin. Not used yet. |
 | `SEE_DIRECTFANZ_ORIGIN` | This app's public origin, as the other apps know it. Not used yet. |
@@ -79,9 +114,19 @@ All server-side; placeholders are in `.env.example`. Real values belong in the h
 Origins must be `https://host` with no path (`http://localhost` is allowed for development); invalid
 ones are ignored. No domain is hard-coded.
 
-## Turning it on (later, needs approval)
+## Local verification
 
-1. Generate a secret, store it in the secret store for every app that shares it, and set
-   `SEE_EVENT_SIGNING_SECRETS` and `SEE_API_ORIGIN`.
-2. Set `SEE_INTEGRATION_ENABLED=true` in a non-production environment first.
-3. Add persistence (migration) and durable dedupe before relying on received events.
+Use a disposable PostgreSQL database on loopback named `see_commerce_*` with its own
+`DATABASE_URL`. The historical migration creates tables explicitly in `public`. Use
+a separate database for isolation. Run the following with Node 20.
+
+```sh
+npm run db:generate
+npx --no-install prisma migrate deploy
+NODE_ENV=test npx --no-install tsx scripts/verify-see-commerce.ts
+```
+
+The test stubs Core and Stripe in memory. It verifies concurrent inbox delivery, artist
+approval, private media, market and clearance gates, pending review, paid entitlement,
+refunds and replay. It leaves synthetic rows in the disposable database for inspection.
+Production credentials and production activation are outside this test.

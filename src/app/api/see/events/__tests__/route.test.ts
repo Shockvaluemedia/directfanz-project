@@ -4,7 +4,7 @@ jest.mock('@/lib/logger', () => ({
 
 import { logger } from '@/lib/logger';
 import { newSeeId, signSeeBody } from '@/lib/see/contracts';
-import { resetSeeEventDedupe } from '@/lib/see/dedupe';
+import { prisma } from '@/lib/prisma';
 import { POST } from '../route';
 
 // Synthetic test secret only.
@@ -47,7 +47,27 @@ beforeAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  resetSeeEventDedupe();
+  let committed = new Map<string, { bodyHash: string }>();
+  (prisma.$transaction as jest.Mock).mockImplementation(async run => {
+    const staged = new Map(committed);
+    const result = await run({
+      see_event_inbox: {
+        createMany({ data }: { data: { eventId: string; bodyHash: string } }) {
+          if (staged.has(data.eventId)) return { count: 0 };
+          staged.set(data.eventId, data);
+          return { count: 1 };
+        },
+        findUniqueOrThrow: ({ where }: { where: { eventId: string } }) => staged.get(where.eventId),
+      },
+      see_artists: {
+        findUnique: () => ({ enabled: true, localArtistId: 'local', tenantRef: 'ten_approved' }),
+      },
+      see_releases: { createMany: () => ({ count: 1 }) },
+      drops: { create: jest.fn() },
+    });
+    committed = staged;
+    return result;
+  });
   process.env.SEE_INTEGRATION_ENABLED = 'true';
   process.env.SEE_EVENT_SIGNING_SECRETS = SECRET;
 });
@@ -131,7 +151,9 @@ describe('POST /api/see/events', () => {
     expect(res.body.reasons.join(' ')).toMatch(/release_type/);
 
     // Wrong producer: DirectFanz may not be the source of release.published.
-    const wrongProducer = await post(JSON.stringify(releasePublished({ source_app: 'directfanz' })));
+    const wrongProducer = await post(
+      JSON.stringify(releasePublished({ source_app: 'directfanz' }))
+    );
     expect(wrongProducer.status).toBe(422);
   });
 
@@ -199,6 +221,23 @@ describe('POST /api/see/events', () => {
     expect(again.status).toBe(200);
     expect(again.body).toEqual({ received: true, duplicate: true });
     expect(logger.info as jest.Mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects event id reuse with changed content and unsupported releases', async () => {
+    const event = releasePublished();
+    expect((await post(JSON.stringify(event))).status).toBe(202);
+    event.payload.title = 'Changed';
+    expect((await post(JSON.stringify(event))).status).toBe(409);
+    const album = releasePublished();
+    album.payload.release_type = 'album';
+    expect((await post(JSON.stringify(album))).status).toBe(409);
+  });
+
+  it('refuses a mismatched tenant without reserving the event ID', async () => {
+    const event = releasePublished();
+    const tenant_ref = 'ten_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+    expect((await post(JSON.stringify({ ...event, tenant_ref }))).status).toBe(409);
+    expect((await post(JSON.stringify(event))).status).toBe(202);
   });
 
   it('answers 500 when a handler fails and lets the event be redelivered', async () => {

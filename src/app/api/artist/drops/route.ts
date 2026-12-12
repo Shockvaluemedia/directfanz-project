@@ -11,13 +11,28 @@ export async function GET(request: NextRequest) {
       const drops = await prisma.drops.findMany({
         where: { artistId: req.user.id },
         orderBy: { createdAt: 'desc' },
-        include: { drop_content: { select: { contentId: true } } },
+        include: {
+          drop_content: { select: { contentId: true } },
+          seeRelease: { select: { recordingId: true } },
+        },
       });
 
       return NextResponse.json({
         success: true,
         data: drops.map(drop => ({
           ...toPublicDrop(drop),
+          ...(drop.seeRelease
+            ? {
+                seeReleaseId: drop.seeReleaseId,
+                seeRecordingId: drop.seeRelease.recordingId,
+                nextAction:
+                  drop.status === 'DRAFT'
+                    ? 'Confirm the recording, private audio and price to publish'
+                    : drop.status === 'ARCHIVED'
+                      ? 'Check clearance before republishing'
+                      : 'Eligibility is checked on each order',
+              }
+            : {}),
           status: drop.status,
           soldCount: drop.soldCount,
           reservedCount: drop.reservedCount,

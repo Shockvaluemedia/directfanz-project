@@ -41,6 +41,7 @@ model artists {
   updatedAt         DateTime     @updatedAt
   users             users        @relation(fields: [userId], references: [id], onDelete: Cascade)
   communities       communities? @relation(fields: [communityId], references: [id], onDelete: SetNull)
+  seeArtists        see_artists[]
 
   @@index([communityId, featuredRank])
 }
@@ -748,8 +749,12 @@ model subscriptions {
 
 /// One-time purchases (drops, presales, listening-party tickets). Paid on the
 /// artist's Stripe Connect account through a "payment" mode Checkout Session.
-/// status: PENDING | PAID | FAILED | EXPIRED | REFUNDED
+/// status: PENDING | PAID | FAILED | EXPIRED | REFUNDED | REVIEW
 model purchases {
+  /// Immutable link at checkout. REVIEW holds settled orders without granting access.
+  seeReleaseId            String?
+  seeRelease              see_releases? @relation(fields: [seeReleaseId], references: [releaseId], onDelete: Restrict)
+  reviewReason            String?
   id                      String    @id
   fanId                   String
   artistId                String
@@ -776,10 +781,63 @@ model purchases {
   @@index([itemType, itemId, status])
 }
 
+/// Verified locally for the pilot. A checkout request cannot set its own market.
+model see_markets {
+  fanId      String   @id
+  country    String
+  validUntil DateTime
+  fan        users    @relation(fields: [fanId], references: [id], onDelete: Cascade)
+}
+
+/// Approved artist mapping. Artist IDs resolve to at most one pilot tenant.
+model see_artists {
+  artistId      String         @id
+  tenantRef     String
+  localArtistId String
+  enabled       Boolean        @default(true)
+  artist        artists        @relation(fields: [localArtistId], references: [userId], onDelete: Restrict)
+  releases      see_releases[]
+
+  @@unique([artistId, tenantRef])
+  @@unique([tenantRef, localArtistId])
+}
+
+/// The pilot publishes one immutable single per release ID.
+model see_releases {
+  releaseId   String      @id
+  artistId    String
+  tenantRef   String
+  recordingId String
+  payloadHash String
+  artist      see_artists @relation(fields: [artistId, tenantRef], references: [artistId, tenantRef], onDelete: Restrict)
+  drop        drops?
+  purchases   purchases[]
+
+  @@index([tenantRef, recordingId])
+}
+
+/// A receipt and a record of clearance signals. Consult Rights for current eligibility.
+model see_event_inbox {
+  eventId       String    @id
+  sourceApp     String
+  eventType     String
+  assetId       String
+  bodyHash      String
+  occurredAt    DateTime
+  receivedAt    DateTime  @default(now())
+  territory     String?
+  status        String?
+  effectiveDate String?
+
+  @@index([assetId, territory, occurredAt])
+}
+
 /// A drop: content sold once (a single, an EP, a bundle). Buying it unlocks its
 /// content for good. priceType: FIXED | PAY_WHAT_YOU_WANT (price is then the
 /// minimum). status: DRAFT | PUBLISHED | ARCHIVED.
 model drops {
+  seeReleaseId          String?        @unique
+  seeRelease            see_releases?  @relation(fields: [seeReleaseId], references: [releaseId], onDelete: Restrict)
   id                    String         @id
   artistId              String
   title                 String
@@ -952,6 +1010,7 @@ model tiers {
 }
 
 model users {
+  seeMarket                            see_markets?
   id                                   String                     @id
   email                                String                     @unique
   password                             String?
@@ -1205,4 +1264,43 @@ model ai_agent_logs {
   @@index([agentType, createdAt])
   @@index([success, createdAt])
   @@index([taskType, createdAt])
+}
+
+/// One immutable observation per paid purchase or increase in cumulative refunds.
+/// Processor reconciliation fills in the evidence fields once before close.
+model see_sales_ledger {
+  purchaseId       String
+  refundedMinor    Int
+  tenantRef        String
+  recordingId      String
+  month            String
+  paymentIntentId  String
+  amountMinor      Int
+  platformFeeMinor Int
+  currency         String
+  observedAt       DateTime @default(now())
+  evidenceId       String?  @unique
+  evidence         Json?
+
+  @@id([purchaseId, refundedMinor])
+  @@index([tenantRef, recordingId, month])
+}
+
+/// The frozen sales envelope doubles as a durable outbox. Only delivery and review
+/// metadata can change once a monthly period has closed.
+model see_sales_periods {
+  eventId     String    @id
+  tenantRef   String
+  recordingId String
+  month       String
+  body        String
+  evidenceIds String[]
+  createdAt   DateTime  @default(now())
+  attempts    Int       @default(0)
+  leaseUntil  DateTime?
+  lastError   String?
+  sentAt      DateTime?
+  reviewAt    DateTime?
+
+  @@unique([tenantRef, recordingId, month])
 }
