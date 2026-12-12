@@ -158,7 +158,7 @@ export async function POST(request: NextRequest) {
         ErrorCode.VALIDATION_ERROR,
         'Invalid content data',
         400,
-        { errors: error.errors },
+        { errors: error.issues },
         context.requestId
       );
       return createErrorResponse(appError, context);

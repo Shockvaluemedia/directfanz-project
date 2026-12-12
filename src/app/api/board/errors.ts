@@ -6,7 +6,7 @@ import { BoardError } from '@/lib/fan-board';
 export function boardErrorResponse(error: unknown, fallback: string) {
   if (error instanceof z.ZodError) {
     return NextResponse.json(
-      { success: false, error: error.errors[0]?.message ?? 'Validation failed' },
+      { success: false, error: error.issues[0]?.message ?? 'Validation failed' },
       { status: 400 }
     );
   }

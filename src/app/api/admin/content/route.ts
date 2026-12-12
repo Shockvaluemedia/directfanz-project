@@ -69,7 +69,7 @@ export async function GET(request: NextRequest) {
     } catch (error) {
       if (error instanceof z.ZodError) {
         return NextResponse.json(
-          { error: 'Invalid parameters', details: error.errors },
+          { error: 'Invalid parameters', details: error.issues },
           { status: 400 }
         );
       }

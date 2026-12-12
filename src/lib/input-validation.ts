@@ -346,7 +346,7 @@ export function validateApiRequest(
     // Schema validation
     const schemaResult = schema.safeParse(body);
     if (!schemaResult.success) {
-      schemaResult.error.errors.forEach(err => {
+      schemaResult.error.issues.forEach(err => {
         errors.push(`${err.path.join('.')}: ${err.message}`);
       });
     }

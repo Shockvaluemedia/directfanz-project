@@ -20,7 +20,7 @@ const joinSchema = z.object({ consent: z.literal(true) }).strict();
 function fanListErrorResponse(error: unknown, fallback: string) {
   if (error instanceof z.ZodError) {
     return NextResponse.json(
-      { success: false, error: 'Consent is required to join the list', details: error.errors },
+      { success: false, error: 'Consent is required to join the list', details: error.issues },
       { status: 400 }
     );
   }

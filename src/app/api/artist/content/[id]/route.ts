@@ -166,7 +166,7 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
           error: {
             code: 'VALIDATION_ERROR',
             message: 'Invalid request data',
-            details: { errors: error.errors },
+            details: { errors: error.issues },
           },
         },
         { status: 400 }
