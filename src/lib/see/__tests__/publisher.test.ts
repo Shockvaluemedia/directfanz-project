@@ -64,7 +64,10 @@ describe('publishSeeEvent', () => {
   });
 
   it('POSTs a signed, valid envelope to the SEE API events ingest path', async () => {
-    const fetchImpl = jest.fn(async () => ({ ok: true, status: 202 }) as Response);
+    const fetchImpl = jest.fn(async (_url: unknown, init?: RequestInit) => ({
+      ok: true, status: 202,
+      json: async () => ({ event_id: JSON.parse(String(init?.body)).event_id, received: true }),
+    }) as Response);
     const result = await publishSeeEvent('sale.period_totals@1', totals(), { fetchImpl, tenantRef: TENANT });
     expect(result.sent).toBe(true);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -84,6 +87,23 @@ describe('publishSeeEvent', () => {
     expect(envelope.type).toBe('sale.period_totals');
     expect(envelope.tenant_ref).toBe(TENANT);
     expect(result).toEqual({ sent: true, event_id: envelope.event_id });
+  });
+
+  it.each(['empty', 'mismatch', 'refused', 'ambiguous', 'malformed'])('keeps %s gateway receipts unconfirmed', async reason => {
+    const fetchImpl = jest.fn(async (_url: unknown, init?: RequestInit) => ({
+      ok: true, status: 202,
+      json: async () => {
+        if (reason === 'empty') return null;
+        if (reason === 'malformed') throw new SyntaxError('missing response');
+        return {
+          event_id: reason === 'mismatch' ? newSeeId('event') : JSON.parse(String(init?.body)).event_id,
+          received: reason !== 'refused',
+          duplicate: reason === 'ambiguous',
+        };
+      },
+    }) as Response);
+    expect(await publishSeeEvent('sale.period_totals@1', totals(), { fetchImpl, tenantRef: TENANT }))
+      .toEqual({ sent: false, reason: 'invalid_receipt' });
   });
 
   it('refuses to send events for Sonic Rights without a tenant reference', async () => {

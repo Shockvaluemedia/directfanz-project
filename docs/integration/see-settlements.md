@@ -1,7 +1,7 @@
 # DirectFanz recording settlements
 
 Run the following from the DirectFanz root with the existing server environment and a
-database with all three pilot migrations applied. Only authorized operators should have
+database with all pilot migrations applied, including `20261213000001_see_early_refunds`. Only authorized operators should have
 database access. Use synthetic purchases and test payments until the finance owner
 approves real settlement inputs.
 
@@ -10,6 +10,28 @@ inventory counter commit together. A refund creates an observation for the same 
 UTC month. Stripe's refunded amount is cumulative. Only the highest observed refund
 counts. A partial refund preserves the unit. A full refund removes it. Failed, expired
 and unpaid orders contribute no revenue. A REVIEW payment holds the month until resolved.
+
+## Refund delivery order
+
+Payment and refund callbacks for a pilot purchase must identify its Stripe Connect
+account. If a refund arrives first, `see_early_refunds` records the highest cumulative
+amount for that account and payment intent. A purchase ID supplied in charge metadata
+must agree with the order. A missing ID never authorizes a purchase. Checkout must
+supply the same account and intent before the receipt can be matched.
+
+An eligible checkout with a prior full refund goes straight to REFUNDED, releases the
+reservation and records both payment and refund observations in one transaction.
+There is no entitlement, sold unit or artist credit. A later full refund reverses the
+original credit once. A partial refund reduces settlement principal and preserves
+access. The existing artist dashboard credit stays provisional until a full reversal.
+Do not infer a partial fee reversal or payout from that balance. Use verified processor
+and fee evidence for settlement. Fully reversed fees produce zero net on a fully
+refunded unit. Unreversed costs still appear in the report.
+
+Before closing, reconcile any early receipts where `matchedAt` is null against the
+connected account's balance report. Investigate missing checkout callbacks and
+conflicting payment references. The migration cannot recover webhooks previously
+acknowledged without recording the refund. Review historical payments separately.
 
 ## Reconcile before closing
 
@@ -54,8 +76,9 @@ event ID for delivery. Only the aggregate recording totals go to the configured 
 gateway. Publishing requires the server-side S.E.E. flag, signing configuration and
 API origin. The pending command lists unsent and held events. Schedule retries of
 transient failures with backoff using the same event ID. A lost response can lead to
-redelivery with the same body. A gateway receipt confirms acceptance for delivery.
-Check the downstream application outcome separately.
+redelivery with the same body. A matching Core receipt confirms acceptance for delivery.
+Missing, contradictory or mismatched receipts leave the event eligible for retry.
+Check the downstream application outcome separately, including after a duplicate receipt.
 
 ## Corrections
 

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type Stripe from 'stripe';
 import { createSeeEvent, newSeeId, signSeeBody } from '@/lib/see/contracts';
+import { recordSettlement, summarizeSettlements } from '@/lib/see/settlements';
 import { POST } from '@/app/api/see/events/route';
 import { prisma } from '@/lib/prisma';
 import { updateDrop } from '@/lib/drops';
@@ -17,7 +18,17 @@ import {
   resolvePurchaseItem,
 } from '@/lib/purchases';
 
-async function scenario(outcome: 'review' | 'refund' | 'late' | 'market') {
+type Outcome =
+  | 'review'
+  | 'refund'
+  | 'late'
+  | 'market'
+  | 'refund-first'
+  | 'partial-first'
+  | 'concurrent'
+  | 'late-refund-first';
+
+async function scenario(outcome: Outcome) {
   const url = new URL(process.env.DATABASE_URL || '');
   assert(['127.0.0.1', 'localhost'].includes(url.hostname));
   assert(/^\/see_commerce_[a-z0-9_]+$/.test(url.pathname));
@@ -160,7 +171,87 @@ async function scenario(outcome: 'review' | 'refund' | 'late' | 'market') {
     metadata: { purchaseId },
     customer_details: { address: { country: 'US' } },
   } as Stripe.Checkout.Session;
-  if (outcome === 'refund') {
+  // Reconcile the actual observations with a synthetic report where all fees reverse.
+  async function checkFullyReversed() {
+    const where = { purchaseId };
+    const before = await prisma.see_sales_ledger.findMany({
+      where,
+      orderBy: { refundedMinor: 'asc' },
+    });
+    const first = before[0];
+    assert.equal(first.refundedMinor, 0);
+    assert.equal(before.at(-1)?.refundedMinor, 1000);
+    const evidence = {
+      purchaseId,
+      paymentIntentId: intent,
+      evidenceId: randomUUID(),
+      currency: 'USD' as const,
+      amountMinor: 1000,
+      refundedMinor: 1000,
+      retainedTaxMinor: 0,
+      processorFeeMinor: 0,
+      platformFeeMinor: first.platformFeeMinor,
+      platformReversedMinor: first.platformFeeMinor,
+    };
+    assert.equal(await recordSettlement(prisma, evidence), 'applied');
+    assert.equal(await recordSettlement(prisma, evidence), 'duplicate');
+    const rows = await prisma.see_sales_ledger.findMany({ where });
+    const nextMonth = new Date(first.month + '-01T00:00:00Z');
+    nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
+    const { payload } = summarizeSettlements({ tenantRef, recordingId, month: first.month }, rows, nextMonth);
+    assert.deepEqual(
+      [payload.units, payload.gross_minor, payload.fees_minor, payload.net_minor],
+      [0, 0, 0, 0]
+    );
+  }
+
+  if (outcome === 'refund-first' || outcome === 'concurrent' || outcome === 'late-refund-first') {
+    const refund = {
+      payment_intent: intent,
+      amount_refunded: 1000,
+      refunded: true,
+      metadata: { purchaseId },
+    } as Stripe.Charge;
+    const reverse = () => handlePurchaseChargeRefunded(refund, accountId);
+    const pay = () => handlePurchaseCheckoutPaid(payment, accountId);
+    if (outcome === 'late-refund-first') await handlePurchaseCheckoutExpired(payment, accountId);
+    if (outcome === 'concurrent') {
+      await Promise.all([pay(), reverse(), pay(), reverse()]);
+    } else {
+      await reverse();
+      await pay();
+    }
+    const order = await prisma.purchases.findUniqueOrThrow({ where: { id: purchaseId } });
+    const counters = await prisma.drops.findUniqueOrThrow({ where: { id: drop.id } });
+    const artist = await prisma.artists.findUniqueOrThrow({ where: { userId: artistId } });
+    assert.deepEqual(
+      {
+        paid: order.status === 'PAID',
+        access: await hasPaidPurchase(fan.id, 'DROP', drop.id),
+        sold: counters.soldCount,
+        reserved: counters.reservedCount,
+        artistCredit: Number(artist.totalEarnings),
+      },
+      { paid: false, access: false, sold: 0, reserved: 0, artistCredit: 0 },
+      'A full refund received before checkout completion must prevent paid access and credit'
+    );
+    assert.equal(order.status, 'REFUNDED');
+    const rows = await prisma.see_sales_ledger.findMany({
+      where: { purchaseId },
+      orderBy: { refundedMinor: 'asc' },
+    });
+    if (outcome === 'late-refund-first') {
+      assert.equal(order.reviewReason, 'LATE_PAYMENT');
+      assert.equal(rows.length, 0);
+    } else {
+      assert.deepEqual(rows.map(r => r.refundedMinor), [0, 1000]);
+      await checkFullyReversed();
+    }
+    process.stdout.write('PASS fully refunded purchase and inventory for ' + outcome + '\n');
+    return;
+  }
+
+  if (outcome === 'refund' || outcome === 'partial-first') {
     const session = payment;
     const pay = () => handlePurchaseCheckoutPaid(session, accountId);
     const refund = (n: number) =>
@@ -195,6 +286,22 @@ async function scenario(outcome: 'review' | 'refund' | 'late' | 'market') {
         hasAccess ? (1000 - ledger[0].platformFeeMinor) / 100 : 0
       );
     }
+    if (outcome === 'partial-first') {
+      const wrong = { payment_intent: intent, amount_refunded: 1000, refunded: true } as Stripe.Charge;
+      await handlePurchaseChargeRefunded(wrong, randomUUID());
+      await handlePurchaseChargeRefunded(wrong);
+      await handlePurchaseCheckoutPaid(session);
+      assert.equal(await hasPaidPurchase(fan.id, 'DROP', drop.id), false);
+      await Promise.all([refund(100), refund(100), refund(50)]);
+      await refund(25);
+      await Promise.all([pay(), pay()]);
+      await check(true, [0, 100]);
+      await Promise.all([refund(1000), refund(100), pay()]);
+      await check(false, [0, 100, 1000]);
+      await checkFullyReversed();
+      process.stdout.write('PASS early partial, stale refunds, account scope and final reversal\n');
+      return;
+    }
     await Promise.all([pay(), pay()]);
     await check(true, [0]);
     await Promise.all([refund(100), refund(100)]);
@@ -203,6 +310,7 @@ async function scenario(outcome: 'review' | 'refund' | 'late' | 'market') {
     await Promise.all([refund(1000), refund(1000)]);
     await pay();
     await check(false, [0, 100, 1000]);
+    await checkFullyReversed();
     process.stdout.write('PASS combined payment and refund scenario\n');
     return;
   }
@@ -264,6 +372,10 @@ scenario('review')
   .then(() => scenario('late'))
   .then(() => scenario('market'))
   .then(() => scenario('refund'))
+  .then(() => scenario('refund-first'))
+  .then(() => scenario('partial-first'))
+  .then(() => scenario('concurrent'))
+  .then(() => scenario('late-refund-first'))
   .catch(error => {
     console.error(error);
     process.exitCode = 1;

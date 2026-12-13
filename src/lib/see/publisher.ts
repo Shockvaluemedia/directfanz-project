@@ -115,6 +115,15 @@ export async function sendStoredSeeEvent(
       });
       return { sent: false, reason: `http_${res.status}` };
     }
+    if (event.type === 'sale.period_totals') {
+      // Core confirms queue acceptance only. Reuse the frozen event after an ambiguous response.
+      const receipt = await res.json().catch(() => null);
+      const accepted = res.status === 202 && receipt?.received === true && !receipt.duplicate;
+      const duplicate = res.status === 200 && receipt?.duplicate === true && !receipt.received;
+      if (receipt?.event_id !== event.event_id || (!accepted && !duplicate)) {
+        return { sent: false, reason: 'invalid_receipt' };
+      }
+    }
     return { sent: true, event_id: event.event_id };
   } catch (error) {
     const reason = controller.signal.aborted ? 'timeout' : 'network_error';

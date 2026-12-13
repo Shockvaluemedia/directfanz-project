@@ -1304,3 +1304,17 @@ model see_sales_periods {
 
   @@unique([tenantRef, recordingId, month])
 }
+
+/// Highest cumulative refund received before Checkout bound its payment intent.
+/// A purchase ID from charge metadata is a consistency check, never proof of payment.
+model see_early_refunds {
+  stripeAccountId String
+  paymentIntentId String
+  purchaseId      String?
+  refundedMinor   Int
+  isFull          Boolean
+  receivedAt      DateTime  @default(now())
+  matchedAt       DateTime?
+
+  @@id([stripeAccountId, paymentIntentId])
+}

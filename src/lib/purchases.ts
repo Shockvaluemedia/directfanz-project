@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { checkRefundAmount, holdEarlyRefund, matchEarlyRefund } from '@/lib/see/early-refunds';
 import { recordPaidDrop, recordRefund } from '@/lib/see/settlements';
 import Stripe from 'stripe';
 import type { Prisma } from '@prisma/client';
@@ -444,13 +445,13 @@ function paymentIntentId(session: Stripe.Checkout.Session): string | null {
 /**
  * A Connect event (one with `event.account`) may only touch purchases made on
  * that connected account. Events without an account (platform endpoint, or a
- * local test) skip the check.
+ * local test) cannot authorize a pilot purchase.
  */
 function belongsToAccount(
-  purchase: { id: string; stripeAccountId: string },
+  purchase: { id: string; stripeAccountId: string; seeReleaseId?: string | null },
   connectedAccountId: string | null | undefined
 ): boolean {
-  if (!connectedAccountId) return true;
+  if (!connectedAccountId) return !purchase.seeReleaseId;
   if (purchase.stripeAccountId === connectedAccountId) return true;
   console.error(
     `Purchase ${purchase.id} belongs to another Stripe account than the event's; ignoring`
@@ -521,14 +522,17 @@ export async function handlePurchaseCheckoutPaid(
 
     if (reviewReason) {
       // Hold the payment for review without granting access or counting a sale.
-      const data = {
-        status: PURCHASE_STATUS.REVIEW,
-        reviewReason,
-        stripeCheckoutSessionId: session.id,
-        stripePaymentIntentId: paymentIntentId(session),
-        paidAt: new Date(),
-      };
       await prisma.$transaction(async tx => {
+        const intent = paymentIntentId(session);
+        const early = await matchEarlyRefund(tx, purchase, intent, decimalToCents(purchase.amount));
+        const data = {
+          status: early?.isFull ? PURCHASE_STATUS.REFUNDED : PURCHASE_STATUS.REVIEW,
+          reviewReason,
+          stripeCheckoutSessionId: session.id,
+          stripePaymentIntentId: intent,
+          paidAt: new Date(),
+          ...(early?.isFull ? { refundedAt: early.receivedAt } : {}),
+        };
         const moved = await tx.purchases.updateMany({
           where: { id: purchase.id, status: PURCHASE_STATUS.PENDING },
           data,
@@ -596,6 +600,9 @@ export async function handlePurchaseCheckoutPaid(
   // change and the ticket counter change commit together, so a failed counter
   // update is retried with the webhook and a refund can't land in between.
   const markPaid = async (db: Prisma.TransactionClient | typeof prisma) => {
+    const early = purchase.seeReleaseId
+      ? await matchEarlyRefund(db, purchase, paidData.stripePaymentIntentId, amountCents)
+      : null;
     let held = true;
     let transitioned = await db.purchases.updateMany({
       where: {
@@ -603,7 +610,9 @@ export async function handlePurchaseCheckoutPaid(
         status: PURCHASE_STATUS.PENDING,
         ...(purchase.seeReleaseId ? { reviewReason: null } : {}),
       },
-      data: paidData,
+      data: early?.isFull
+        ? { ...paidData, status: PURCHASE_STATUS.REFUNDED, refundedAt: early.receivedAt }
+        : paidData,
     });
     if (transitioned.count !== 1 && purchase.seeReleaseId) {
       // A competing expiry may have released inventory since the eligibility check.
@@ -642,6 +651,16 @@ export async function handlePurchaseCheckoutPaid(
         platformFeeMinor: decimalToCents(purchase.platformFee),
         currency: purchase.currency,
       });
+      if (early) await recordRefund(db, purchase.id, early.refundedMinor);
+      if (early?.isFull) {
+        // Preserve both ledger facts without ever granting access, booking a sale,
+        // crediting the artist or emitting a purchase notification.
+        await db.drops.updateMany({
+          where: { id: purchase.itemId, reservedCount: { gt: 0 } },
+          data: { reservedCount: { decrement: 1 } },
+        });
+        return null;
+      }
       await creditArtist(db, held);
     }
     return held;
@@ -736,9 +755,16 @@ export async function handlePurchaseChargeRefunded(
   const piId = typeof pi === 'string' ? pi : pi?.id;
   if (!piId) return;
 
-  const purchase = await prisma.purchases.findUnique({ where: { stripePaymentIntentId: piId } });
-  if (!purchase) return;
-  if (!belongsToAccount(purchase, connectedAccountId)) return;
+  const existing = await prisma.purchases.findUnique({ where: { stripePaymentIntentId: piId } });
+  const purchase = existing ?? (connectedAccountId
+    ? await prisma.$transaction(tx =>
+        holdEarlyRefund(tx, { stripeAccountId: connectedAccountId, paymentIntentId: piId }, charge)
+      )
+    : null);
+  if (!purchase || !belongsToAccount(purchase, connectedAccountId)) return;
+  if (purchase.seeReleaseId) {
+    checkRefundAmount(charge.amount_refunded, charge.refunded, decimalToCents(purchase.amount));
+  }
 
   if (purchase.seeReleaseId && purchase.status === 'REVIEW') {
     // Review orders never granted an entitlement or credited the artist.

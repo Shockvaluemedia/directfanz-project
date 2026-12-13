@@ -261,7 +261,7 @@ export async function sendSalesPeriod(
     return row.sentAt ? 'sent' : 'busy';
   }
   const result = await sendStoredSeeEvent(row.body, options);
-  const retryable = !result.sent && /^(network_error|timeout|disabled|http_(408|429|5\d\d))$/.test(result.reason);
+  const retryable = !result.sent && /^(network_error|timeout|invalid_receipt|disabled|http_(408|429|5\d\d))$/.test(result.reason);
   const delivered = new Date();
   await db.see_sales_periods.updateMany({
     where: { eventId, leaseUntil },

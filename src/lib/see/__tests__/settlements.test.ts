@@ -105,7 +105,7 @@ describe('SEE sales settlement', () => {
       process.env.SEE_API_ORIGIN = 'https://see.example.test';
       const fetchImpl = jest.fn()
         .mockRejectedValueOnce(new Error('lost response'))
-        .mockResolvedValueOnce({ status: 200, ok: true });
+        .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ event_id: built.value.event_id, duplicate: true }) });
       expect(await sendStoredSeeEvent(body, { fetchImpl })).toEqual({ sent: false, reason: 'network_error' });
       expect(await sendStoredSeeEvent(body, { fetchImpl })).toEqual({ sent: true, event_id: built.value.event_id });
       expect(fetchImpl.mock.calls.map(([, init]) => init.body)).toEqual([body, body]);
