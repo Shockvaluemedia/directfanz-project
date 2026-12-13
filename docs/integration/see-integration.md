@@ -124,9 +124,18 @@ a separate database for isolation. Run the following with Node 20.
 npm run db:generate
 npx --no-install prisma migrate deploy
 NODE_ENV=test npx --no-install tsx scripts/verify-see-commerce.ts
+NODE_ENV=test node --import tsx scripts/verify-see-reservations.ts
 ```
 
 The test stubs Core and Stripe in memory. It verifies concurrent inbox delivery, artist
 approval, private media, market and clearance gates, pending review, paid entitlement,
 refunds and replay. It leaves synthetic rows in the disposable database for inspection.
 Production credentials and production activation are outside this test.
+
+The reservation check also runs from the paired Sonic Rights pilot. It exercises UTC,
+Chicago and Kathmandu database sessions, daylight-saving transitions, inclusive opening,
+exclusive expiry, six buyers competing for capped and uncapped inventory, and repeated
+callbacks. Require a zero exit and the final `PASS SEE reservation verification complete`
+line. A checkout that loses its version must refresh the offer. A late non-pilot
+payment without free capacity enters review without access or credit. Mapped releases
+retain the existing late-payment review rule even if capacity is available.
