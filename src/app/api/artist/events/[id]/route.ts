@@ -15,7 +15,7 @@ type Params = { params: Promise<{ id: string }> };
 function errorResponse(error: unknown, action: string) {
   if (error instanceof z.ZodError) {
     return NextResponse.json(
-      { success: false, error: 'Validation failed', details: error.errors },
+      { success: false, error: 'Validation failed', details: error.issues },
       { status: 400 }
     );
   }

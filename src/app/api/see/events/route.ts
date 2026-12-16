@@ -2,8 +2,7 @@ import { NextResponse } from 'next/server';
 import { logger } from '@/lib/logger';
 import { getSeeConfig } from '@/lib/see/config';
 import { SEE_SIGNATURE_HEADER, validateSeeEvent, verifySeeSignature } from '@/lib/see/contracts';
-import { markSeeEventSeen, wasSeeEventSeen } from '@/lib/see/dedupe';
-import { consumedEventKey, handleSeeEvent } from '@/lib/see/handlers';
+import { consumedEventKey, handleSeeEvent, SeeEventConflict } from '@/lib/see/handlers';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -49,7 +48,7 @@ async function readBodyLimited(request: Request, max: number): Promise<string | 
  *
  * Off (404, same body as a parked or missing API route) unless SEE_INTEGRATION_ENABLED is "true"
  * or "1". Accepts only release.published v1 and clearance.changed v1, signed with a secret from
- * SEE_EVENT_SIGNING_SECRETS. Handlers are placeholders that log and persist nothing.
+ * SEE_EVENT_SIGNING_SECRETS. The response follows the inbox transaction.
  */
 export async function POST(request: Request) {
   const config = getSeeConfig();
@@ -97,22 +96,16 @@ export async function POST(request: Request) {
     );
   }
 
-  if (wasSeeEventSeen(event.event_id)) {
-    return json({ received: true, duplicate: true }, 200);
-  }
-
   try {
-    await handleSeeEvent(key, event);
+    const outcome = await handleSeeEvent(key, event, rawBody);
+    if (outcome === 'duplicate') return json({ received: true, duplicate: true }, 200);
+    return json({ received: true, event_id: event.event_id }, 202);
   } catch (error) {
-    logger.error(
-      'SEE event handler failed',
-      { see_event_type: event.type, see_event_id: event.event_id },
-      error as Error
-    );
+    if (error instanceof SeeEventConflict) return json({ error: error.message }, 409);
+    logger.error('SEE event handler failed', {
+      see_event_type: event.type,
+      see_event_id: event.event_id,
+    });
     return json({ error: 'Handler failed' }, 500);
   }
-
-  // Marked only after the handler succeeds, so a failed event can be redelivered.
-  markSeeEventSeen(event.event_id);
-  return json({ received: true, event_id: event.event_id }, 202);
 }

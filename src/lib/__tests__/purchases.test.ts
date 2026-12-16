@@ -221,6 +221,17 @@ describe('purchase webhook handlers', () => {
     expect(isPurchaseCheckoutSession(session({ metadata: { purchaseId: 'pur_1' } }))).toBe(false);
   });
 
+  it('stamps the supplied payment time instead of the processing clock', async () => {
+    const paidAt = new Date('2026-11-30T23:30:00.000Z');
+    await handlePurchaseCheckoutPaid(session(), null, paidAt);
+
+    expect(db.purchases.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'PAID', paidAt }),
+      })
+    );
+  });
+
   it('marks a paid purchase PAID and credits the artist net of the fee', async () => {
     await handlePurchaseCheckoutPaid(session());
 
@@ -406,6 +417,7 @@ describe('drop purchases', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    db.$transaction.mockImplementation((callback: (tx: typeof db) => unknown) => callback(db));
     db.$executeRaw.mockResolvedValue(1);
     db.drops.updateMany.mockResolvedValue({ count: 1 });
     db.drops.findUnique.mockResolvedValue(drop);
@@ -491,6 +503,20 @@ describe('drop purchases', () => {
     expect(db.purchases.create).not.toHaveBeenCalled();
   });
 
+  it('refuses a mapped release while clearance or checkout is off', async () => {
+    db.drops.findUnique.mockResolvedValue({
+      ...drop,
+      priceType: 'FIXED',
+      seeReleaseId: 'rel_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    });
+
+    await expect(
+      createPurchaseCheckout({ fan, itemType: 'DROP', itemId: 'drop_1', baseUrl: '' })
+    ).rejects.toMatchObject({ status: 409 });
+    expect(mockCreateSession).not.toHaveBeenCalled();
+    expect(db.purchases.create).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['not on sale yet', { startsAt: new Date(now + 60_000) }, 400],
     ['sold out', { quantityLimit: 5, soldCount: 5 }, 400],
@@ -525,7 +551,8 @@ describe('drop purchases', () => {
         status: 'ACTIVE',
       });
       const sql = (db.$executeRaw.mock.calls[0][0] as string[]).join('?');
-      expect(sql).toContain('"presaleStartsAt" <= NOW()');
+      expect(sql).toContain('"presaleStartsAt" <= clock.utc_now');
+      expect(sql).toContain("NOW() AT TIME ZONE 'UTC'");
       expect(db.$executeRaw.mock.calls[0][2]).toBe(true);
       expect(mockCreateSession).toHaveBeenCalledTimes(1);
     });
@@ -615,11 +642,26 @@ describe('drop purchases', () => {
   });
 
   it('refuses the checkout when the last unit is already sold or held', async () => {
+    const limited = { ...drop, quantityLimit: 1 };
+    db.drops.findUnique
+      .mockResolvedValueOnce(limited)
+      .mockResolvedValueOnce({ ...limited, reservedCount: 1 });
     db.$executeRaw.mockResolvedValue(0);
 
     await expect(
       createPurchaseCheckout({ fan, itemType: 'DROP', itemId: 'drop_1', baseUrl: '' })
     ).rejects.toMatchObject({ status: 409, message: 'This drop is sold out' });
+    expect(db.purchases.create).not.toHaveBeenCalled();
+    expect(mockCreateSession).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 3])('does not claim a stale offer is sold out with limit %s', async quantityLimit => {
+    db.drops.findUnique.mockResolvedValue({ ...drop, quantityLimit });
+    db.$executeRaw.mockResolvedValue(0);
+
+    await expect(
+      createPurchaseCheckout({ fan, itemType: 'DROP', itemId: 'drop_1', baseUrl: '' })
+    ).rejects.toMatchObject({ status: 409, message: 'This drop changed. Please refresh and try again' });
     expect(db.purchases.create).not.toHaveBeenCalled();
     expect(mockCreateSession).not.toHaveBeenCalled();
   });
@@ -699,7 +741,8 @@ describe('drop purchases', () => {
     // The held unit becomes the sale in one statement.
     const sql = (db.$executeRaw.mock.calls[0][0] as string[]).join('?');
     expect(sql).toContain('"soldCount" = "soldCount" + 1');
-    expect(sql).toContain('"reservedCount" = GREATEST("reservedCount" - 1, 0)');
+    expect(sql).toContain('"reservedCount" = "reservedCount" - ?::integer');
+    expect(db.$executeRaw.mock.calls[0][1]).toBe(1);
     expect(db.drops.update).not.toHaveBeenCalled();
     expect((emitMarketingEvent as jest.Mock).mock.calls[0][0].type).toBe('drop.purchased');
 
@@ -713,8 +756,9 @@ describe('drop purchases', () => {
 });
 
 describe('late drop payment', () => {
-  it('counts a drop paid after its checkout expired without touching held units', async () => {
+  beforeEach(() => {
     jest.clearAllMocks();
+    db.$transaction.mockImplementation((callback: (tx: typeof db) => unknown) => callback(db));
     db.purchases.findUnique.mockResolvedValue({
       ...purchase,
       itemType: 'DROP',
@@ -723,14 +767,24 @@ describe('late drop payment', () => {
     });
     db.purchases.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
     db.artists.update.mockResolvedValue({});
-    db.drops.update.mockResolvedValue({});
+    db.purchases.update.mockResolvedValue({});
+  });
 
+  it('counts a late purchase only if capacity is still available', async () => {
+    db.$executeRaw.mockResolvedValue(1);
     await handlePurchaseCheckoutPaid(session());
+    expect(db.$executeRaw.mock.calls[0][1]).toBe(0);
+    expect(db.artists.update).toHaveBeenCalledTimes(1);
+  });
 
-    expect(db.$executeRaw).not.toHaveBeenCalled();
-    expect(db.drops.update).toHaveBeenCalledWith({
-      where: { id: 'drop_1' },
-      data: { soldCount: { increment: 1 } },
+  it('holds a late payment for review if the last unit is gone', async () => {
+    db.$executeRaw.mockResolvedValue(0);
+    await handlePurchaseCheckoutPaid(session());
+    expect(db.purchases.update).toHaveBeenCalledWith({
+      where: { id: purchase.id },
+      data: { status: 'REVIEW', reviewReason: 'LATE_PAYMENT' },
     });
+    expect(db.artists.update).not.toHaveBeenCalled();
+    expect(emitMarketingEvent).not.toHaveBeenCalled();
   });
 });

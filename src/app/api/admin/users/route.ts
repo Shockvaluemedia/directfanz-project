@@ -139,7 +139,7 @@ export async function GET(request: NextRequest) {
         return NextResponse.json(
           {
             error: 'Invalid parameters',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );
@@ -225,7 +225,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             error: 'Invalid update data',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );

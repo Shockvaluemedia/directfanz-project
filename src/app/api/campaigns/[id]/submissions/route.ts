@@ -13,7 +13,7 @@ const createSubmissionSchema = z.object({
   content: z.string().min(1), // For text content or description
   contentUrl: fileUrlField().optional(), // For file uploads
   thumbnailUrl: fileUrlField().optional(),
-  metadata: z.record(z.any()).optional(),
+  metadata: z.record(z.string(), z.any()).optional(),
 });
 
 // GET /api/campaigns/[id]/submissions - List submissions for a campaign
@@ -275,7 +275,7 @@ export async function POST(request: NextRequest, props: { params: Promise<{ id: 
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { error: 'Validation error', details: error.errors },
+        { error: 'Validation error', details: error.issues },
         { status: 400 }
       );
     }

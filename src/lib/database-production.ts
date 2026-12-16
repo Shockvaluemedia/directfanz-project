@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { PHASE_PRODUCTION_BUILD } from 'next/constants';
 
 interface DatabaseConfig {
   url: string;
@@ -39,7 +40,8 @@ export class ProductionDatabaseClient {
     });
 
     this.setupEventHandlers();
-    this.startHealthCheck();
+    // Next imports route modules during a build, before any runtime DB is available.
+    if (process.env.NEXT_PHASE !== PHASE_PRODUCTION_BUILD) this.startHealthCheck();
   }
 
   private buildConnectionString(config: DatabaseConfig): string {
@@ -51,9 +53,7 @@ export class ProductionDatabaseClient {
     // Add SSL configuration for production
     if (config.enableSSL !== false) {
       url.searchParams.set('sslmode', 'require');
-      url.searchParams.set('sslcert', '');
-      url.searchParams.set('sslkey', '');
-      url.searchParams.set('sslrootcert', '');
+      // Preserve configured certificate paths. Prisma treats empty paths as directories.
     }
 
     // Add connection pool settings

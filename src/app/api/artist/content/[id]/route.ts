@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { deleteFile } from '@/lib/s3';
+import { deleteUnlockedContent } from '@/lib/see/media-lock';
 import { asMediaPath, storageRefOwnershipError } from '@/lib/storage/refs';
 import { z } from 'zod';
 import { fileUrlField } from '@/lib/storage/validation';
@@ -166,7 +167,7 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
           error: {
             code: 'VALIDATION_ERROR',
             message: 'Invalid request data',
-            details: { errors: error.errors },
+            details: { errors: error.issues },
           },
         },
         { status: 400 }
@@ -207,23 +208,29 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ id
       );
     }
 
-    // Delete file from S3
+    // The pilot media trigger rejects the row after the fact. Refuse, and keep the object,
+    // while a checkout can still insert an order against this drop.
+    const removed = await deleteUnlockedContent(params.id);
+    if (removed === 'locked') {
+      return NextResponse.json(
+        {
+          error: {
+            code: 'CONFLICT',
+            message: 'This recording is locked by a release order',
+          },
+        },
+        { status: 409 }
+      );
+    }
+
     try {
       await deleteFile(existingContent.fileUrl, session.user.id);
-
-      // Delete thumbnail if exists
       if (existingContent.thumbnailUrl) {
         await deleteFile(existingContent.thumbnailUrl, session.user.id);
       }
     } catch (s3Error) {
       console.error('S3 deletion error:', s3Error);
-      // Continue with database deletion even if S3 deletion fails
     }
-
-    // Delete content from database
-    await prisma.content.delete({
-      where: { id: params.id },
-    });
 
     return NextResponse.json({
       success: true,

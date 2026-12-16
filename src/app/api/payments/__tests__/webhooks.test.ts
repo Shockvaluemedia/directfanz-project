@@ -382,9 +382,11 @@ describe('/api/payments/webhooks duplicate protection and purchases', () => {
     );
   }
 
+  const paidAt = new Date('2026-11-30T23:30:00.000Z');
   const purchaseEvent = {
     id: 'evt_purchase_1',
     type: 'checkout.session.completed',
+    created: Math.floor(paidAt.getTime() / 1000),
     data: {
       object: {
         id: 'cs_test_1',
@@ -424,7 +426,9 @@ describe('/api/payments/webhooks duplicate protection and purchases', () => {
 
     expect(response.status).toBe(200);
     expect(purchases.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'PAID' }) })
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'PAID', paidAt }),
+      })
     );
     expect(mockPrisma.artists.update).toHaveBeenCalledWith({
       where: { userId: 'artist123' },

@@ -39,7 +39,7 @@ export function apiError(error: string, status: number = 400): NextResponse<ApiR
 
 // Validation error helper
 export function validationError(error: ZodError): NextResponse<ApiResponse> {
-  const errors = error.errors.map(err => `${err.path.join('.')}: ${err.message}`).join(', ');
+  const errors = error.issues.map(err => `${err.path.join('.')}: ${err.message}`).join(', ');
   return NextResponse.json(
     {
       success: false,

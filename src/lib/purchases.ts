@@ -1,7 +1,10 @@
 import crypto from 'crypto';
+import { checkRefundAmount, holdEarlyRefund, matchEarlyRefund } from '@/lib/see/early-refunds';
+import { recordPaidDrop, recordRefund } from '@/lib/see/settlements';
 import Stripe from 'stripe';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { canSellRelease, hasVerifiedMarket, PILOT_TERRITORY } from '@/lib/see/eligibility';
 import {
   calculatePlatformFeeCents,
   createOneTimeCheckoutSession,
@@ -42,6 +45,7 @@ export const PURCHASE_STATUS = {
   FAILED: 'FAILED',
   EXPIRED: 'EXPIRED',
   REFUNDED: 'REFUNDED',
+  REVIEW: 'REVIEW',
 } as const;
 
 /** Marks a Checkout Session / PaymentIntent as belonging to a purchase. */
@@ -51,6 +55,8 @@ export const PURCHASE_ITEM_TYPES = ['DROP', 'LIVE_STREAM_TICKET', 'EVENT_TICKET'
 export type PurchaseItemType = (typeof PURCHASE_ITEM_TYPES)[number];
 
 export interface ResolvedPurchaseItem {
+  seeReleaseId?: string;
+  dropVersion?: Date;
   artistId: string;
   title: string;
   description?: string;
@@ -124,6 +130,15 @@ const itemResolvers: Record<PurchaseItemType, ItemResolver> = {
       );
     }
 
+    if (
+      drop.seeReleaseId &&
+      (drop.currency !== 'usd' ||
+        drop.priceType !== 'FIXED' ||
+        !(await hasVerifiedMarket(fanId)) ||
+        !(await canSellRelease(drop.seeReleaseId, drop.artistId, drop.id)))
+    ) {
+      throw new PurchaseError('This release is unavailable for purchase', 409);
+    }
     let resolvedCents: number;
     try {
       resolvedCents = resolveDropAmountCents(drop, amountCents, { member });
@@ -135,6 +150,9 @@ const itemResolvers: Record<PurchaseItemType, ItemResolver> = {
     }
 
     return {
+      ...(drop.seeReleaseId
+        ? { seeReleaseId: drop.seeReleaseId, dropVersion: drop.updatedAt }
+        : {}),
       artistId: drop.artistId,
       title: drop.title,
       description: drop.description ?? undefined,
@@ -289,8 +307,18 @@ export async function createPurchaseCheckout(
   // A drop checkout holds one unit until it is paid, fails or expires, so the
   // last unit of a capped drop can't be sold twice.
   const holdsDropUnit = itemType === 'DROP';
-  if (holdsDropUnit && !(await reserveDropUnit(itemId, item.presale === true))) {
-    throw new PurchaseError('This drop is sold out', 409);
+  if (holdsDropUnit && !(await reserveDropUnit(itemId, item.presale === true, item.dropVersion))) {
+    // A failed conditional hold can also mean the offer changed or closed.
+    // Explain the current state without retrying against a different version.
+    const current = await prisma.drops.findUnique({ where: { id: itemId } });
+    const availability = current ? getDropAvailability(current) : 'unavailable';
+    if (availability === 'on_sale' || availability === 'presale') {
+      throw new PurchaseError('This drop changed. Please refresh and try again', 409);
+    }
+    throw new PurchaseError(
+      DROP_UNAVAILABLE_MESSAGES[availability],
+      availability === 'unavailable' ? 404 : 409
+    );
   }
   // An event ticket checkout holds a place the same way.
   const holdsEventTicket = itemType === EVENT_TICKET;
@@ -325,21 +353,35 @@ export async function createPurchaseCheckout(
   };
 
   try {
-    await prisma.purchases.create({
-      data: {
-        id: purchaseId,
-        fanId: fan.id,
-        artistId: item.artistId,
-        itemType,
-        itemId,
-        title: item.title,
-        amount: item.amountCents / 100,
-        currency: item.currency,
-        platformFee: platformFeeCents / 100,
-        status: PURCHASE_STATUS.PENDING,
-        stripeAccountId: artist.stripeAccountId,
-      },
-    });
+    const purchaseData = {
+      id: purchaseId,
+      ...(item.seeReleaseId ? { seeReleaseId: item.seeReleaseId } : {}),
+      fanId: fan.id,
+      artistId: item.artistId,
+      itemType,
+      itemId,
+      title: item.title,
+      amount: item.amountCents / 100,
+      currency: item.currency,
+      platformFee: platformFeeCents / 100,
+      status: PURCHASE_STATUS.PENDING,
+      stripeAccountId: artist.stripeAccountId,
+    };
+    if (item.seeReleaseId && holdsDropUnit) {
+      // Share the drop lock with content deletion so an order cannot appear after the
+      // media check and before the row is gone.
+      await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "drops" WHERE id = ${itemId} FOR UPDATE`;
+        const offer = await tx.drop_content.findFirst({
+          where: { dropId: itemId, drops: { seeReleaseId: item.seeReleaseId } },
+          select: { contentId: true },
+        });
+        if (!offer) throw new PurchaseError('This release is unavailable for purchase', 409);
+        await tx.purchases.create({ data: purchaseData });
+      });
+    } else {
+      await prisma.purchases.create({ data: purchaseData });
+    }
   } catch (error) {
     await releaseHold();
     throw error;
@@ -354,6 +396,7 @@ export async function createPurchaseCheckout(
 
     const session = await createOneTimeCheckoutSession({
       purchaseId,
+      ...(item.seeReleaseId ? { requireBillingAddress: true } : {}),
       title: item.title,
       description: item.description,
       amountCents: item.amountCents,
@@ -425,13 +468,13 @@ function paymentIntentId(session: Stripe.Checkout.Session): string | null {
 /**
  * A Connect event (one with `event.account`) may only touch purchases made on
  * that connected account. Events without an account (platform endpoint, or a
- * local test) skip the check.
+ * local test) cannot authorize a pilot purchase.
  */
 function belongsToAccount(
-  purchase: { id: string; stripeAccountId: string },
+  purchase: { id: string; stripeAccountId: string; seeReleaseId?: string | null },
   connectedAccountId: string | null | undefined
 ): boolean {
-  if (!connectedAccountId) return true;
+  if (!connectedAccountId) return !purchase.seeReleaseId;
   if (purchase.stripeAccountId === connectedAccountId) return true;
   console.error(
     `Purchase ${purchase.id} belongs to another Stripe account than the event's; ignoring`
@@ -466,7 +509,8 @@ async function findPurchaseForSession(
 /** checkout.session.completed / checkout.session.async_payment_succeeded */
 export async function handlePurchaseCheckoutPaid(
   session: Stripe.Checkout.Session,
-  connectedAccountId?: string | null
+  connectedAccountId?: string | null,
+  paidAt = new Date()
 ): Promise<void> {
   if (session.payment_status !== 'paid') {
     // Delayed payment method: wait for checkout.session.async_payment_succeeded.
@@ -475,6 +519,64 @@ export async function handlePurchaseCheckoutPaid(
 
   const purchase = await findPurchaseForSession(session, connectedAccountId);
   if (!purchase) return;
+
+  if (purchase.seeReleaseId) {
+    if (['PAID', 'REFUNDED', 'REVIEW'].includes(purchase.status)) return;
+    let reviewReason: string | undefined;
+    if (purchase.status !== PURCHASE_STATUS.PENDING) {
+      reviewReason = 'LATE_PAYMENT';
+    } else if (
+      !paymentIntentId(session) ||
+      session.amount_total !== decimalToCents(purchase.amount) ||
+      session.currency !== 'usd' ||
+      purchase.currency !== 'usd'
+    ) {
+      reviewReason = 'PAYMENT_MISMATCH';
+    } else if (
+      session.customer_details?.address?.country !== PILOT_TERRITORY ||
+      !(await hasVerifiedMarket(purchase.fanId))
+    ) {
+      reviewReason = 'MARKET_UNVERIFIED';
+    } else if (
+      purchase.reviewReason ||
+      !(await canSellRelease(purchase.seeReleaseId, purchase.artistId, purchase.itemId))
+    ) {
+      reviewReason = 'RELEASE_UNAVAILABLE';
+    }
+
+    if (reviewReason) {
+      // Hold the payment for review without granting access or counting a sale.
+      await prisma.$transaction(async tx => {
+        const intent = paymentIntentId(session);
+        const early = await matchEarlyRefund(tx, purchase, intent, decimalToCents(purchase.amount));
+        const data = {
+          status: early?.isFull ? PURCHASE_STATUS.REFUNDED : PURCHASE_STATUS.REVIEW,
+          reviewReason,
+          stripeCheckoutSessionId: session.id,
+          stripePaymentIntentId: intent,
+          paidAt,
+          ...(early?.isFull ? { refundedAt: early.receivedAt } : {}),
+        };
+        const moved = await tx.purchases.updateMany({
+          where: { id: purchase.id, status: PURCHASE_STATUS.PENDING },
+          data,
+        });
+        if (moved.count) {
+          await tx.drops.updateMany({
+            where: { id: purchase.itemId, reservedCount: { gt: 0 } },
+            data: { reservedCount: { decrement: 1 } },
+          });
+        } else {
+          // Expiration may have released the reservation during the eligibility check.
+          await tx.purchases.updateMany({
+            where: { id: purchase.id, status: { in: ['EXPIRED', 'FAILED'] } },
+            data,
+          });
+        }
+      });
+      return;
+    }
+  }
 
   const amountCents = session.amount_total ?? decimalToCents(purchase.amount);
   if (amountCents !== decimalToCents(purchase.amount)) {
@@ -490,20 +592,52 @@ export async function handlePurchaseCheckoutPaid(
     status: PURCHASE_STATUS.PAID,
     stripeCheckoutSessionId: session.id,
     stripePaymentIntentId: paymentIntentId(session),
-    paidAt: new Date(),
+    paidAt,
   };
 
   const isEventTicket = purchase.itemType === EVENT_TICKET;
+  const creditArtist = async (db: Prisma.TransactionClient) => {
+    const artistEarnings =
+      (decimalToCents(purchase.amount) - decimalToCents(purchase.platformFee)) / 100;
+
+    await db.artists.update({
+      where: { userId: purchase.artistId },
+      data: { totalEarnings: { increment: artistEarnings } },
+    });
+  };
+
   // Returns whether the purchase held a unit, or null when it did not
   // transition (already paid, refunded, ...). For an event ticket the status
   // change and the ticket counter change commit together, so a failed counter
   // update is retried with the webhook and a refund can't land in between.
   const markPaid = async (db: Prisma.TransactionClient | typeof prisma) => {
+    const early = purchase.seeReleaseId
+      ? await matchEarlyRefund(db, purchase, paidData.stripePaymentIntentId, amountCents)
+      : null;
     let held = true;
     let transitioned = await db.purchases.updateMany({
-      where: { id: purchase.id, status: PURCHASE_STATUS.PENDING },
-      data: paidData,
+      where: {
+        id: purchase.id,
+        status: PURCHASE_STATUS.PENDING,
+        ...(purchase.seeReleaseId ? { reviewReason: null } : {}),
+      },
+      data: early?.isFull
+        ? { ...paidData, status: PURCHASE_STATUS.REFUNDED, refundedAt: early.receivedAt }
+        : paidData,
     });
+    if (transitioned.count !== 1 && purchase.seeReleaseId) {
+      // A competing expiry may have released inventory since the eligibility check.
+      // A webhook retry re-reads the purchase and routes late payment to review.
+      const current = await db.purchases.findUniqueOrThrow({ where: { id: purchase.id } });
+      if (
+        current.status === PURCHASE_STATUS.EXPIRED ||
+        current.status === PURCHASE_STATUS.FAILED ||
+        (current.status === PURCHASE_STATUS.PENDING && current.reviewReason)
+      ) {
+        throw new Error('Pilot purchase closed during payment');
+      }
+      return null;
+    }
     if (transitioned.count !== 1) {
       held = false;
       transitioned = await db.purchases.updateMany({
@@ -518,32 +652,52 @@ export async function handlePurchaseCheckoutPaid(
     if (isEventTicket) {
       await confirmEventTicket(purchase.itemId, held, db);
     }
+    if (purchase.seeReleaseId) {
+      await recordPaidDrop(db, {
+        releaseId: purchase.seeReleaseId,
+        purchaseId: purchase.id,
+        paymentIntentId: paidData.stripePaymentIntentId,
+        paidAt: paidData.paidAt,
+        amountMinor: amountCents,
+        platformFeeMinor: decimalToCents(purchase.platformFee),
+        currency: purchase.currency,
+      });
+      if (early) await recordRefund(db, purchase.id, early.refundedMinor);
+      if (early?.isFull) {
+        // Preserve both ledger facts without ever granting access, booking a sale,
+        // crediting the artist or emitting a purchase notification.
+        await db.drops.updateMany({
+          where: { id: purchase.itemId, reservedCount: { gt: 0 } },
+          data: { reservedCount: { decrement: 1 } },
+        });
+        return null;
+      }
+    }
+    if (purchase.itemType === 'DROP') {
+      if (!(await confirmDropUnit(purchase.itemId, held, db))) {
+        if (held) throw new Error('Missing drop reservation during payment');
+        // A late, non-pilot payment lost its unit to another checkout.
+        // Keep its payment reference for review without granting access.
+        await db.purchases.update({
+          where: { id: purchase.id },
+          data: { status: PURCHASE_STATUS.REVIEW, reviewReason: 'LATE_PAYMENT' },
+        });
+        return null;
+      }
+      await creditArtist(db);
+    }
     return held;
   };
 
-  const heldUnit = isEventTicket
-    ? await prisma.$transaction(tx => markPaid(tx))
-    : await markPaid(prisma);
+  const heldUnit =
+    isEventTicket || purchase.itemType === 'DROP' || purchase.seeReleaseId
+      ? await prisma.$transaction(tx => markPaid(tx))
+      : await markPaid(prisma);
   if (heldUnit === null) {
     return;
   }
 
-  const artistEarnings =
-    (decimalToCents(purchase.amount) - decimalToCents(purchase.platformFee)) / 100;
-
-  await prisma.artists.update({
-    where: { userId: purchase.artistId },
-    data: { totalEarnings: { increment: artistEarnings } },
-  });
-
-  if (purchase.itemType === 'DROP') {
-    if (!heldUnit) {
-      console.warn(
-        `Purchase ${purchase.id} was paid after its checkout ended; counting it without a held unit`
-      );
-    }
-    await confirmDropUnit(purchase.itemId, heldUnit);
-  }
+  if (purchase.itemType !== 'DROP') await creditArtist(prisma);
 
   await emitMarketingEvent({
     type: purchaseEventType(purchase.itemType),
@@ -575,28 +729,25 @@ async function endPendingPurchase(
   const purchase = await findPurchaseForSession(session, connectedAccountId);
   if (!purchase) return;
 
-  if (purchase.itemType === EVENT_TICKET) {
-    // Status and ticket counter change together.
+  if (purchase.itemType === EVENT_TICKET || purchase.itemType === 'DROP') {
+    // Status and inventory change together, including when a late payment races expiry.
     await prisma.$transaction(async tx => {
       const ended = await tx.purchases.updateMany({
         where: { id: purchase.id, status: PURCHASE_STATUS.PENDING },
         data: { status },
       });
       if (ended.count === 1) {
-        await releaseEventTicket(purchase.itemId, tx);
+        if (purchase.itemType === 'DROP') await releaseDropUnit(purchase.itemId, tx);
+        else await releaseEventTicket(purchase.itemId, tx);
       }
     });
     return;
   }
 
-  const transitioned = await prisma.purchases.updateMany({
+  await prisma.purchases.updateMany({
     where: { id: purchase.id, status: PURCHASE_STATUS.PENDING },
     data: { status },
   });
-
-  if (transitioned.count === 1 && purchase.itemType === 'DROP') {
-    await releaseDropUnit(purchase.itemId);
-  }
 }
 
 /** checkout.session.async_payment_failed */
@@ -620,18 +771,55 @@ export async function handlePurchaseChargeRefunded(
   charge: Stripe.Charge,
   connectedAccountId?: string | null
 ): Promise<void> {
-  if (!charge.refunded) {
-    // Partial refund: the fan keeps the item.
-    return;
-  }
-
   const pi = charge.payment_intent;
   const piId = typeof pi === 'string' ? pi : pi?.id;
   if (!piId) return;
 
-  const purchase = await prisma.purchases.findUnique({ where: { stripePaymentIntentId: piId } });
-  if (!purchase) return;
-  if (!belongsToAccount(purchase, connectedAccountId)) return;
+  const existing = await prisma.purchases.findUnique({ where: { stripePaymentIntentId: piId } });
+  const purchase = existing ?? (connectedAccountId
+    ? await prisma.$transaction(tx =>
+        holdEarlyRefund(tx, { stripeAccountId: connectedAccountId, paymentIntentId: piId }, charge)
+      )
+    : null);
+  if (!purchase || !belongsToAccount(purchase, connectedAccountId)) return;
+  if (purchase.seeReleaseId) {
+    checkRefundAmount(charge.amount_refunded, charge.refunded, decimalToCents(purchase.amount));
+  }
+
+  if (purchase.status === PURCHASE_STATUS.REVIEW) {
+    // Review orders never granted an entitlement or credited the artist.
+    if (charge.refunded) {
+      await prisma.purchases.updateMany({
+        where: { id: purchase.id, status: 'REVIEW' },
+        data: { status: PURCHASE_STATUS.REFUNDED, refundedAt: new Date() },
+      });
+    }
+    return;
+  }
+  if (!charge.refunded) {
+    // Partial refunds retain the entitlement but reduce reportable principal.
+    if (purchase.seeReleaseId && purchase.status === PURCHASE_STATUS.PAID) {
+      await prisma.$transaction(tx => recordRefund(tx, purchase.id, charge.amount_refunded));
+    }
+    return;
+  }
+
+  const reverseArtistCredit = async (db: Prisma.TransactionClient) => {
+    const artistEarnings =
+      (decimalToCents(purchase.amount) - decimalToCents(purchase.platformFee)) / 100;
+
+    // Match payment lock order when another order on this drop is settling.
+    if (purchase.itemType === 'DROP') {
+      await db.drops.updateMany({
+        where: { id: purchase.itemId, soldCount: { gt: 0 } },
+        data: { soldCount: { decrement: 1 } },
+      });
+    }
+    await db.artists.update({
+      where: { userId: purchase.artistId },
+      data: { totalEarnings: { decrement: artistEarnings } },
+    });
+  };
 
   const markRefunded = async (db: Prisma.TransactionClient | typeof prisma) => {
     const transitioned = await db.purchases.updateMany({
@@ -641,28 +829,19 @@ export async function handlePurchaseChargeRefunded(
     if (transitioned.count === 1 && purchase.itemType === EVENT_TICKET) {
       await refundEventTicket(purchase.itemId, db);
     }
+    if (transitioned.count === 1 && purchase.itemType === 'DROP') {
+      if (purchase.seeReleaseId) await recordRefund(db, purchase.id, charge.amount_refunded);
+      await reverseArtistCredit(db);
+    }
     return transitioned.count === 1;
   };
-  // For an event ticket the status and the ticket counter change together.
+  // Commit inventory and purchase status together for drops and event tickets.
   const refunded =
-    purchase.itemType === EVENT_TICKET
+    purchase.itemType === EVENT_TICKET || purchase.itemType === 'DROP'
       ? await prisma.$transaction(tx => markRefunded(tx))
       : await markRefunded(prisma);
 
   if (!refunded) return;
 
-  const artistEarnings =
-    (decimalToCents(purchase.amount) - decimalToCents(purchase.platformFee)) / 100;
-
-  await prisma.artists.update({
-    where: { userId: purchase.artistId },
-    data: { totalEarnings: { decrement: artistEarnings } },
-  });
-
-  if (purchase.itemType === 'DROP') {
-    await prisma.drops.updateMany({
-      where: { id: purchase.itemId, soldCount: { gt: 0 } },
-      data: { soldCount: { decrement: 1 } },
-    });
-  }
+  if (purchase.itemType !== 'DROP') await reverseArtistCredit(prisma);
 }

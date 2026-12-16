@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
+import { canSellRelease } from '@/lib/see/eligibility';
 
 /**
  * Drops: content an artist sells once (a single, an EP, a bundle), at a fixed
@@ -76,6 +77,7 @@ export const createDropSchema = z
 export const updateDropSchema = z
   .object({
     ...dropFields,
+    seeRecordingId: z.string().min(1),
     status: z.enum([DROP_STATUS.DRAFT, DROP_STATUS.PUBLISHED, DROP_STATUS.ARCHIVED]),
   })
   .partial()
@@ -167,8 +169,59 @@ export async function updateDrop(artistId: string, dropId: string, input: Update
     await assertSellableContent(artistId, input.contentIds);
   }
 
+  if (input.seeRecordingId && (!drop.seeReleaseId || !input.contentIds)) {
+    throw new DropError('Confirm the recording together with its private audio', 400);
+  }
+  if (drop.seeReleaseId) {
+    if (
+      (input.priceType ?? drop.priceType) !== 'FIXED' ||
+      drop.currency !== 'usd' ||
+      input.memberDiscountPercent ||
+      presaleStartsAt
+    ) {
+      throw new DropError(
+        'This release requires a fixed USD price without discounts or presale',
+        400
+      );
+    }
+    if (input.contentIds && input.status !== DROP_STATUS.PUBLISHED) {
+      throw new DropError('Confirm the recording and media when publishing this release', 400);
+    }
+    if (
+      (input.contentIds || input.price !== undefined) &&
+      (await prisma.purchases.findFirst({
+        where: { seeReleaseId: drop.seeReleaseId },
+        select: { id: true },
+      }))
+    ) {
+      throw new DropError('Price and media are locked after the first order', 409);
+    }
+    if ((input.status ?? drop.status) === DROP_STATUS.PUBLISHED) {
+      if (toCents(input.price ?? drop.price) < MIN_DROP_PRICE_CENTS) {
+        throw new DropError('Set a price before publishing this release', 400);
+      }
+      const allowed = await canSellRelease(drop.seeReleaseId, artistId, dropId, {
+        contentIds: input.contentIds,
+        recordingId: input.seeRecordingId,
+      });
+      if (!allowed) {
+        throw new DropError(
+          'Check the private recording and request clearance before publishing',
+          409
+        );
+      }
+    }
+  }
+
   return prisma.drops.update({
-    where: { id: dropId },
+    where: {
+      id: dropId,
+      ...(drop.seeReleaseId ? { updatedAt: drop.updatedAt } : {}),
+      // Recheck the counts read above if a concurrent checkout can invalidate the cap.
+      ...(input.quantityLimit != null
+        ? { soldCount: drop.soldCount, reservedCount: drop.reservedCount }
+        : {}),
+    },
     data: {
       ...(input.title !== undefined ? { title: input.title } : {}),
       ...(input.description !== undefined ? { description: input.description ?? null } : {}),
@@ -348,28 +401,43 @@ export function toPublicDrop(drop: {
 // ---------------------------------------------------------------------------
 
 /**
- * Hold one unit of a drop for a checkout. Returns false when the drop is not
- * on sale or every unit is already sold or held. `presale` lets the hold be
+ * Hold one unit of a drop for a checkout. Returns false when the offer changed,
+ * is not on sale or every unit is already sold or held. `presale` lets the hold be
  * taken in the presale window; the caller has already checked the fan is a
  * member.
  */
-export async function reserveDropUnit(dropId: string, presale = false): Promise<boolean> {
-  const updated = await prisma.$executeRaw`
+export async function reserveDropUnit(
+  dropId: string,
+  presale = false,
+  expectedVersion?: Date,
+  db: Pick<typeof prisma, '$executeRaw'> = prisma
+): Promise<boolean> {
+  // Prisma stores UTC wall times in TIMESTAMP(3) columns but binds Date as
+  // timestamptz. Normalize both inputs explicitly, including across DST.
+  // Advance the version even for two changes within the same millisecond.
+  const updated = await db.$executeRaw`
     UPDATE "drops"
-    SET "reservedCount" = "reservedCount" + 1, "updatedAt" = NOW()
+    SET "reservedCount" = "reservedCount" + 1,
+        "updatedAt" = GREATEST(clock.utc_now, "updatedAt" + INTERVAL '1 millisecond')
+    FROM (SELECT date_trunc('milliseconds', NOW() AT TIME ZONE 'UTC') AS utc_now) AS clock
     WHERE "id" = ${dropId}
       AND "status" = 'PUBLISHED'
-      AND ("startsAt" <= NOW()
-        OR (${presale} AND "presaleStartsAt" IS NOT NULL AND "presaleStartsAt" <= NOW()))
-      AND ("endsAt" IS NULL OR "endsAt" > NOW())
+      AND ("startsAt" <= clock.utc_now
+        OR (${presale} AND "presaleStartsAt" IS NOT NULL AND "presaleStartsAt" <= clock.utc_now))
+      AND (${expectedVersion === undefined}
+        OR "updatedAt" = (${expectedVersion ?? null}::timestamptz AT TIME ZONE 'UTC'))
+      AND ("endsAt" IS NULL OR "endsAt" > clock.utc_now)
       AND ("quantityLimit" IS NULL OR "soldCount" + "reservedCount" < "quantityLimit")
   `;
   return updated === 1;
 }
 
 /** Give back a unit held by a checkout that failed or expired. */
-export async function releaseDropUnit(dropId: string): Promise<void> {
-  await prisma.drops.updateMany({
+export async function releaseDropUnit(
+  dropId: string,
+  db: Pick<typeof prisma, 'drops'> = prisma
+): Promise<void> {
+  await db.drops.updateMany({
     where: { id: dropId, reservedCount: { gt: 0 } },
     data: { reservedCount: { decrement: 1 } },
   });
@@ -377,23 +445,26 @@ export async function releaseDropUnit(dropId: string): Promise<void> {
 
 /**
  * Count a paid unit as sold. When the checkout still held its unit, the hold
- * becomes the sale. A payment that lands after its checkout already failed or
- * expired had no hold; it is counted anyway, because the fan has paid.
+ * becomes the sale. Late payments without a hold can use only free capacity.
+ * The caller must handle a failed conversion in the same transaction.
  */
-export async function confirmDropUnit(dropId: string, heldUnit: boolean): Promise<void> {
-  if (heldUnit) {
-    await prisma.$executeRaw`
-      UPDATE "drops"
-      SET "soldCount" = "soldCount" + 1,
-          "reservedCount" = GREATEST("reservedCount" - 1, 0),
-          "updatedAt" = NOW()
-      WHERE "id" = ${dropId}
-    `;
-    return;
-  }
-
-  await prisma.drops.update({
-    where: { id: dropId },
-    data: { soldCount: { increment: 1 } },
-  });
+export async function confirmDropUnit(
+  dropId: string,
+  heldUnit: boolean,
+  db: Pick<typeof prisma, '$executeRaw'>
+): Promise<boolean> {
+  const count = await db.$executeRaw`
+    UPDATE "drops"
+    SET "soldCount" = "soldCount" + 1,
+        "reservedCount" = "reservedCount" - ${heldUnit ? 1 : 0}::integer,
+        "updatedAt" = GREATEST(
+          date_trunc('milliseconds', NOW() AT TIME ZONE 'UTC'),
+          "updatedAt" + INTERVAL '1 millisecond'
+        )
+    WHERE "id" = ${dropId}
+      AND CASE WHEN ${heldUnit} THEN "reservedCount" > 0
+               ELSE "quantityLimit" IS NULL OR "soldCount" + "reservedCount" < "quantityLimit"
+          END
+  `;
+  return count === 1;
 }

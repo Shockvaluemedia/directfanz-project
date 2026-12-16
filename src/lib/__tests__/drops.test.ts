@@ -293,6 +293,22 @@ describe('updateDrop', () => {
     });
   });
 
+  it('refuses to publish a mapped release without a current clearance', async () => {
+    db.drops.findUnique.mockResolvedValue({
+      ...baseDrop,
+      priceType: 'FIXED',
+      price: price('10'),
+      presaleStartsAt: null,
+      seeReleaseId: 'rel_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    });
+    db.see_releases.findUnique.mockResolvedValue(null);
+
+    await expect(updateDrop('artist-1', 'drop-1', { status: 'PUBLISHED' })).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(db.drops.update).not.toHaveBeenCalled();
+  });
+
   it('counts checkouts in progress as claimed', async () => {
     db.drops.findUnique.mockResolvedValue({ ...baseDrop, soldCount: 3, reservedCount: 2 });
 
