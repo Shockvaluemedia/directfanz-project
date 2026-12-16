@@ -1,9 +1,9 @@
 jest.mock('@/lib/logger', () => ({ logger: { warn: jest.fn() } }));
 
 import type { PrismaClient, see_sales_ledger } from '@prisma/client';
-import { createSeeEvent, newSeeId } from '../contracts';
+import { createSeeEvent, newSeeId, SEE_SIGNATURE_HEADER, verifySeeSignature } from '../contracts';
 import { sendStoredSeeEvent } from '../publisher';
-import { reviewSalesPeriod, summarizeSettlements } from '../settlements';
+import { reviewSalesPeriod, sendSalesPeriod, summarizeSettlements } from '../settlements';
 
 const scope = {
   tenantRef: 'ten_' + newSeeId('event').slice(4),
@@ -109,6 +109,82 @@ describe('SEE sales settlement', () => {
       expect(await sendStoredSeeEvent(body, { fetchImpl })).toEqual({ sent: false, reason: 'network_error' });
       expect(await sendStoredSeeEvent(body, { fetchImpl })).toEqual({ sent: true, event_id: built.value.event_id });
       expect(fetchImpl.mock.calls.map(([, init]) => init.body)).toEqual([body, body]);
+    } finally {
+      keys.forEach((key, i) => {
+        if (saved[i] === undefined) delete process.env[key];
+        else process.env[key] = saved[i];
+      });
+    }
+  });
+
+  it('sends closed period totals through the publisher and stays unsent while the flag is off', async () => {
+    const { payload } = summarizeSettlements(scope, [entry('a')], now);
+    const built = createSeeEvent('sale.period_totals@1', 'directfanz', payload, now, { tenantRef: scope.tenantRef });
+    if (!built.ok) throw new Error('Failed synthetic fixture');
+    const body = JSON.stringify(built.value);
+    const row = {
+      eventId: built.value.event_id,
+      body,
+      sentAt: null as Date | null,
+      reviewAt: null as Date | null,
+      leaseUntil: null as Date | null,
+      attempts: 0,
+      lastError: null as string | null,
+    };
+    const db = {
+      see_sales_periods: {
+        updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+          if (where.eventId !== row.eventId) return { count: 0 };
+          if (where.sentAt === null && row.sentAt) return { count: 0 };
+          if (where.reviewAt === null && row.reviewAt) return { count: 0 };
+          if (
+            where.leaseUntil instanceof Date &&
+            row.leaseUntil?.getTime() !== where.leaseUntil.getTime()
+          ) {
+            return { count: 0 };
+          }
+          if (where.OR && row.leaseUntil && row.leaseUntil.getTime() > Date.now()) return { count: 0 };
+          const attempts = data.attempts as { increment?: number } | undefined;
+          if (attempts?.increment) row.attempts += attempts.increment;
+          if ('leaseUntil' in data) row.leaseUntil = data.leaseUntil as Date | null;
+          if ('sentAt' in data) row.sentAt = data.sentAt as Date | null;
+          if ('lastError' in data) row.lastError = data.lastError as string | null;
+          if ('reviewAt' in data && data.reviewAt !== undefined) row.reviewAt = data.reviewAt as Date;
+          return { count: 1 };
+        },
+        findUniqueOrThrow: async () => ({ ...row }),
+      },
+    } as unknown as PrismaClient;
+    const keys = ['SEE_INTEGRATION_ENABLED', 'SEE_EVENT_SIGNING_SECRETS', 'SEE_API_ORIGIN'];
+    const saved = keys.map(key => process.env[key]);
+    const fetchImpl = jest.fn();
+    try {
+      delete process.env.SEE_INTEGRATION_ENABLED;
+      expect(await sendSalesPeriod(db, row.eventId, { fetchImpl })).toBe('retry');
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(row.sentAt).toBeNull();
+      expect(row.lastError).toBe('disabled');
+
+      process.env.SEE_INTEGRATION_ENABLED = 'true';
+      process.env.SEE_EVENT_SIGNING_SECRETS = 'synthetic-local-signature-test-only';
+      process.env.SEE_API_ORIGIN = 'https://see.example.test';
+      fetchImpl.mockResolvedValue({
+        status: 202,
+        ok: true,
+        json: async () => ({ received: true, event_id: row.eventId }),
+      });
+      expect(await sendSalesPeriod(db, row.eventId, { fetchImpl })).toBe('sent');
+      expect(row.sentAt).toBeInstanceOf(Date);
+      const [url, init] = fetchImpl.mock.calls[0];
+      expect(url).toBe('https://see.example.test/events/v1');
+      expect(init.body).toBe(body);
+      expect(
+        await verifySeeSignature(
+          ['synthetic-local-signature-test-only'],
+          body,
+          init.headers[SEE_SIGNATURE_HEADER]
+        )
+      ).toBe(true);
     } finally {
       keys.forEach((key, i) => {
         if (saved[i] === undefined) delete process.env[key];

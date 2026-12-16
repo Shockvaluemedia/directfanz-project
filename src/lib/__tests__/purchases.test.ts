@@ -492,6 +492,20 @@ describe('drop purchases', () => {
     expect(db.purchases.create).not.toHaveBeenCalled();
   });
 
+  it('refuses a mapped release while clearance or checkout is off', async () => {
+    db.drops.findUnique.mockResolvedValue({
+      ...drop,
+      priceType: 'FIXED',
+      seeReleaseId: 'rel_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    });
+
+    await expect(
+      createPurchaseCheckout({ fan, itemType: 'DROP', itemId: 'drop_1', baseUrl: '' })
+    ).rejects.toMatchObject({ status: 409 });
+    expect(mockCreateSession).not.toHaveBeenCalled();
+    expect(db.purchases.create).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['not on sale yet', { startsAt: new Date(now + 60_000) }, 400],
     ['sold out', { quantityLimit: 5, soldCount: 5 }, 400],
