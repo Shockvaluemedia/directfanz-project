@@ -353,22 +353,35 @@ export async function createPurchaseCheckout(
   };
 
   try {
-    await prisma.purchases.create({
-      data: {
-        id: purchaseId,
-        ...(item.seeReleaseId ? { seeReleaseId: item.seeReleaseId } : {}),
-        fanId: fan.id,
-        artistId: item.artistId,
-        itemType,
-        itemId,
-        title: item.title,
-        amount: item.amountCents / 100,
-        currency: item.currency,
-        platformFee: platformFeeCents / 100,
-        status: PURCHASE_STATUS.PENDING,
-        stripeAccountId: artist.stripeAccountId,
-      },
-    });
+    const purchaseData = {
+      id: purchaseId,
+      ...(item.seeReleaseId ? { seeReleaseId: item.seeReleaseId } : {}),
+      fanId: fan.id,
+      artistId: item.artistId,
+      itemType,
+      itemId,
+      title: item.title,
+      amount: item.amountCents / 100,
+      currency: item.currency,
+      platformFee: platformFeeCents / 100,
+      status: PURCHASE_STATUS.PENDING,
+      stripeAccountId: artist.stripeAccountId,
+    };
+    if (item.seeReleaseId && holdsDropUnit) {
+      // Share the drop lock with content deletion so an order cannot appear after the
+      // media check and before the row is gone.
+      await prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "drops" WHERE id = ${itemId} FOR UPDATE`;
+        const offer = await tx.drop_content.findFirst({
+          where: { dropId: itemId, drops: { seeReleaseId: item.seeReleaseId } },
+          select: { contentId: true },
+        });
+        if (!offer) throw new PurchaseError('This release is unavailable for purchase', 409);
+        await tx.purchases.create({ data: purchaseData });
+      });
+    } else {
+      await prisma.purchases.create({ data: purchaseData });
+    }
   } catch (error) {
     await releaseHold();
     throw error;
@@ -496,7 +509,8 @@ async function findPurchaseForSession(
 /** checkout.session.completed / checkout.session.async_payment_succeeded */
 export async function handlePurchaseCheckoutPaid(
   session: Stripe.Checkout.Session,
-  connectedAccountId?: string | null
+  connectedAccountId?: string | null,
+  paidAt = new Date()
 ): Promise<void> {
   if (session.payment_status !== 'paid') {
     // Delayed payment method: wait for checkout.session.async_payment_succeeded.
@@ -540,7 +554,7 @@ export async function handlePurchaseCheckoutPaid(
           reviewReason,
           stripeCheckoutSessionId: session.id,
           stripePaymentIntentId: intent,
-          paidAt: new Date(),
+          paidAt,
           ...(early?.isFull ? { refundedAt: early.receivedAt } : {}),
         };
         const moved = await tx.purchases.updateMany({
@@ -578,7 +592,7 @@ export async function handlePurchaseCheckoutPaid(
     status: PURCHASE_STATUS.PAID,
     stripeCheckoutSessionId: session.id,
     stripePaymentIntentId: paymentIntentId(session),
-    paidAt: new Date(),
+    paidAt,
   };
 
   const isEventTicket = purchase.itemType === EVENT_TICKET;

@@ -221,6 +221,17 @@ describe('purchase webhook handlers', () => {
     expect(isPurchaseCheckoutSession(session({ metadata: { purchaseId: 'pur_1' } }))).toBe(false);
   });
 
+  it('stamps the supplied payment time instead of the processing clock', async () => {
+    const paidAt = new Date('2026-11-30T23:30:00.000Z');
+    await handlePurchaseCheckoutPaid(session(), null, paidAt);
+
+    expect(db.purchases.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'PAID', paidAt }),
+      })
+    );
+  });
+
   it('marks a paid purchase PAID and credits the artist net of the fee', async () => {
     await handlePurchaseCheckoutPaid(session());
 
