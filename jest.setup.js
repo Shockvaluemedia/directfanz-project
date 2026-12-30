@@ -852,6 +852,8 @@ function createPrismaMock() {
     event_checkins: createMockModel(),
     board_threads: createMockModel(),
     board_replies: createMockModel(),
+    companies: createMockModel(),
+    company_people: createMockModel(),
     stripe_webhook_events: createMockModel(),
     follows: createMockModel(),
     fan_list_members: createMockModel(),

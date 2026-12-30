@@ -1,6 +1,8 @@
 /** Fan-facing pages drawn in the dark stage style; everything else stays light. */
 export const STAGE_PREFIXES = [
+  '/admin/companies',
   '/community',
+  '/company',
   '/drops',
   '/parties',
   '/membership',
