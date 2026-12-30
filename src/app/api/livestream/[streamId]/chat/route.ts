@@ -7,9 +7,7 @@ import { logger } from '@/lib/logger';
 import { canViewStream } from '@/lib/stream-access';
 
 const sendMessageSchema = z.object({
-  message: z.string().min(1).max(500),
-  type: z.enum(['MESSAGE', 'JOIN', 'LEAVE', 'TIP', 'SYSTEM']).default('MESSAGE'),
-  senderName: z.string().min(1).max(50).optional(),
+  message: z.string().trim().min(1).max(500),
 });
 
 // GET /api/livestream/[streamId]/chat - Get chat messages
@@ -103,6 +101,7 @@ export async function GET(request: NextRequest, props: { params: Promise<{ strea
     return NextResponse.json({
       success: true,
       data: {
+        status: stream.status,
         messages: formattedMessages,
         hasMore: messages.length === limit,
         cursor: messages.length > 0 ? messages[messages.length - 1].createdAt : null,
@@ -131,6 +130,12 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
   let session: any;
   try {
     session = await getServerSession(authOptions);
+    if (!session?.user?.id) {
+      return NextResponse.json(
+        { success: false, error: { message: 'Sign in to join the chat' } },
+        { status: 401 }
+      );
+    }
     const body = await request.json();
     const validatedData = sendMessageSchema.parse(body);
 
@@ -162,22 +167,16 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
       );
     }
 
-    // Signed-out readers only see free public streams; tickets are checked too.
-    if (!(await canViewStream(session?.user?.id, stream))) {
+    if (!(await canViewStream(session.user.id, stream))) {
       return NextResponse.json(
         { success: false, error: { message: 'Access denied' } },
         { status: 403 }
       );
     }
 
-    // Determine sender info
-    let senderName = validatedData.senderName || 'Anonymous';
-    let senderId: string | null = null;
-
-    if (session?.user?.id) {
-      senderId = session.user.id;
-      senderName = session.user.displayName || session.user.name || 'User';
-    }
+    // Who is speaking always comes from the session, never from the request.
+    const senderId: string = session.user.id;
+    const senderName = session.user.displayName || session.user.name || 'User';
 
     // Rate limiting: Check if user sent too many messages recently
     if (senderId) {
@@ -194,7 +193,7 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
       if (recentMessages >= 5) {
         // Max 5 messages per 30 seconds
         return NextResponse.json(
-          { success: false, error: { message: 'Rate limit exceeded' } },
+          { success: false, error: { message: 'You are sending messages too fast. Wait a moment.' } },
           { status: 429 }
         );
       }
@@ -208,7 +207,7 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
         senderId,
         senderName,
         message: validatedData.message,
-        type: validatedData.type,
+        type: 'MESSAGE',
       } as any,
       include: {
         users: {

@@ -5,6 +5,7 @@ export const STAGE_PREFIXES = [
   '/company',
   '/drops',
   '/parties',
+  '/stream',
   '/membership',
   '/messages',
   '/content',
