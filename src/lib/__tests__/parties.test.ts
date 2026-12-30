@@ -43,10 +43,11 @@ describe('every upcoming party', () => {
     ]);
     const parties = await listAllUpcomingParties();
     expect(parties.map(party => [party.id, party.price])).toEqual([
-      ['stream_2', '0.00'],
       ['stream_1', '8.00'],
+      ['stream_2', '0.00'],
       ['stream_3', '0.00'],
     ]);
+    expect(db.live_streams.findMany.mock.calls[0][0].orderBy[0]).toEqual({ status: 'asc' });
     // A members-only party with no ticket is never listed for everyone.
     expect(db.live_streams.findMany.mock.calls[0][0].where.OR).toEqual([
       { requiresPayment: true, paymentAmount: { gt: 0 } },

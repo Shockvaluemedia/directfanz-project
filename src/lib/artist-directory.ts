@@ -6,8 +6,8 @@ export interface DirectoryArtist {
   displayName: string;
   avatar: string | null;
   bio: string | null;
-  /** The lowest monthly membership price, in dollars. */
-  fromPrice: number;
+  /** What joining costs a month, in dollars. */
+  price: number;
 }
 
 const DIRECTORY_LIMIT = 60;
@@ -37,7 +37,8 @@ export async function listArtists(search = ''): Promise<DirectoryArtist[]> {
       bio: true,
       tiers: {
         where: { isActive: true },
-        orderBy: { minimumPrice: 'asc' },
+        // The one their membership page sells (getActiveTier).
+        orderBy: { createdAt: 'asc' },
         take: 1,
         select: { minimumPrice: true },
       },
@@ -45,6 +46,6 @@ export async function listArtists(search = ''): Promise<DirectoryArtist[]> {
   });
   return rows.map(({ tiers, ...artist }) => ({
     ...artist,
-    fromPrice: Number(tiers[0].minimumPrice.toString()),
+    price: Number(tiers[0].minimumPrice.toString()),
   }));
 }

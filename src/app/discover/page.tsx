@@ -73,7 +73,7 @@ export default async function DiscoverPage({ searchParams }: DiscoverPageProps) 
                     <p className='mt-1 line-clamp-2 text-sm text-stage-muted'>{artist.bio}</p>
                   )}
                   <p className='stage-figures mt-1 text-sm text-stage-subtle'>
-                    From {formatMoney(artist.fromPrice)} a month
+                    {formatMoney(artist.price)} a month
                   </p>
                 </Link>
               </li>

@@ -100,15 +100,12 @@ export async function listAllUpcomingParties(): Promise<PublicParty[]> {
         { requiresPayment: false, isPublic: true },
       ],
     },
-    orderBy: { scheduledAt: 'asc' },
+    // LIVE sorts before SCHEDULED, so the limit never drops one that is on now.
+    orderBy: [{ status: 'asc' }, { scheduledAt: 'asc' }],
     take: 50,
     select: partySelect,
   });
-  const parties = rows.map(toPublicParty);
-  return [
-    ...parties.filter(party => party.status === 'LIVE'),
-    ...parties.filter(party => party.status !== 'LIVE'),
-  ];
+  return rows.map(toPublicParty);
 }
 
 /**
