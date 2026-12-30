@@ -105,6 +105,7 @@ export async function middleware(request: NextRequest) {
       '/studio',
       '/upload',
       '/settings',
+      '/admin',
     ];
     const isProtectedPage = PROTECTED_PAGE_PREFIXES.some(
       p => url === p || url.startsWith(p + '/')
