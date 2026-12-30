@@ -178,7 +178,7 @@ describe('the roster', () => {
     expect(db.company_people.findMany).not.toHaveBeenCalled();
   });
 
-  it('adds up only artists who accepted, and counts a fan with two tiers once', async () => {
+  it('adds up only artists who accepted, takes off partial refunds and counts a fan with two tiers once', async () => {
     db.company_people.findMany.mockResolvedValue([
       { ...place({ status: 'ACCEPTED', userId: 'artist' }), user: { displayName: 'Artist One' } },
       { ...place({ id: 'p_2', email: 'waiting@example.test' }), user: null },
@@ -187,6 +187,7 @@ describe('the roster', () => {
     db.purchases.groupBy.mockResolvedValue([
       { artistId: 'artist', _sum: { amount: '12.50' }, _count: { _all: 3 } },
     ]);
+    db.$queryRaw.mockResolvedValue([{ artistId: 'artist', refundedMinor: 200 }]);
     db.invoices.aggregate.mockResolvedValue({ _sum: { amount: '6.00' } });
 
     const company = await getCompany('viewer', 'co_1', NOW);
@@ -196,7 +197,7 @@ describe('the roster', () => {
         name: 'Artist One',
         members: 1,
         itemsSold: 3,
-        itemSalesCents: 1250,
+        itemSalesCents: 1050,
         membershipCents: 600,
       },
     ]);

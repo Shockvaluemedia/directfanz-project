@@ -289,8 +289,9 @@ export interface RosterArtist {
 
 /**
  * What staff see: the people in the company, and totals for artists who
- * accepted. Never fans, payout details or messages. Sales leave out refunds,
- * and are before DirectFanz's share and card fees.
+ * accepted. Never fans, payout details or messages. Sales leave out full refunds
+ * and the partial refunds DirectFanz records (S.E.E. releases only), and are
+ * before DirectFanz's share and card fees.
  */
 export async function getCompany(viewerId: string, companyId: string, now: Date = new Date()) {
   const role = await staffRole(prisma, companyId, viewerId);
@@ -312,7 +313,7 @@ export async function getCompany(viewerId: string, companyId: string, now: Date 
   const ids = artists.map(p => p.userId as string);
 
   // Fan ids, not rows: one fan can hold two tiers of the same artist.
-  const [members, sales, invoices] = await Promise.all([
+  const [members, sales, partialRefunds, invoices] = await Promise.all([
     prisma.subscriptions.groupBy({
       by: ['artistId', 'fanId'],
       where: { artistId: { in: ids }, status: 'ACTIVE' },
@@ -323,6 +324,17 @@ export async function getCompany(viewerId: string, companyId: string, now: Date 
       _sum: { amount: true },
       _count: { _all: true },
     }),
+    // A partly refunded purchase stays PAID. Its refunds are cumulative, so take the highest.
+    prisma.$queryRaw<{ artistId: string; refundedMinor: number }[]>`
+      SELECT "artistId", SUM(refunded)::float8 AS "refundedMinor"
+      FROM (
+        SELECT p."artistId", MAX(l."refundedMinor") AS refunded
+        FROM "purchases" p
+        JOIN "see_sales_ledger" l ON l."purchaseId" = p."id"
+        WHERE p."artistId" = ANY(${ids}) AND p."status" = 'PAID' AND p."currency" = 'usd'
+        GROUP BY p."id", p."artistId"
+      ) latest
+      GROUP BY "artistId"`,
     Promise.all(
       ids.map(artistId =>
         prisma.invoices.aggregate({
@@ -336,12 +348,13 @@ export async function getCompany(viewerId: string, companyId: string, now: Date 
   const roster: RosterArtist[] = artists
     .map((person, index) => {
       const sold = sales.find(row => row.artistId === person.userId);
+      const refunded = partialRefunds.find(row => row.artistId === person.userId);
       return {
         personId: person.id,
         name: person.user?.displayName ?? person.email,
         members: members.filter(row => row.artistId === person.userId).length,
         itemsSold: sold?._count._all ?? 0,
-        itemSalesCents: toCents(sold?._sum.amount),
+        itemSalesCents: toCents(sold?._sum.amount) - (refunded?.refundedMinor ?? 0),
         membershipCents: toCents(invoices[index]._sum.amount),
       };
     })

@@ -179,8 +179,8 @@ export function CompanyView({
             <section className={panelClass}>
               <h2 className='text-xl font-semibold text-stage-text'>Artist roster</h2>
               <p className='mt-2 text-sm text-stage-muted'>
-                All-time sales, without refunded items, before DirectFanz&apos;s share and card
-                fees.
+                All-time sales, without fully refunded items, before DirectFanz&apos;s share and
+                card fees.
               </p>
               {details.roster.length === 0 ? (
                 <p className='mt-6 text-stage-muted'>
