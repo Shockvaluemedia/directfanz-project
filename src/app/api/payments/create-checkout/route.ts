@@ -1,3 +1,4 @@
+import { feeRateFor } from '@/lib/artist-plan';
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
@@ -115,7 +116,8 @@ export async function POST(request: NextRequest) {
       stripeAccountId,
       successUrl,
       cancelUrl,
-      metadata
+      metadata,
+      feeRateFor(tier.users.artists)
     );
 
     return NextResponse.json({

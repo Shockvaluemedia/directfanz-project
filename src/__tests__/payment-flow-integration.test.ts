@@ -285,7 +285,8 @@ describe('Payment Flow Integration Tests', () => {
           artistId: mockTier.artistId,
           tierId: mockTier.id,
           amount: '29.99',
-        }
+        },
+        0.1
       );
 
       // Business metrics tracking would be handled by the actual service layer
