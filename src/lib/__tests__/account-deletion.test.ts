@@ -25,13 +25,17 @@ jest.mock('@/lib/stripe', () => ({ stripe: { subscriptions: { cancel: jest.fn() 
 jest.mock('@/lib/email', () => ({ sendEmail: jest.fn() }));
 jest.mock('@/lib/ivs', () => ({ deletePartyChannel: jest.fn() }));
 jest.mock('@/lib/storage', () => ({ deleteStoredFile: jest.fn() }));
-jest.mock('@/lib/companies', () => ({ eraseCompanyPlaces: jest.fn() }));
+jest.mock('@/lib/companies', () => ({
+  eraseCompanyPlaces: jest.fn(),
+  lockCompany: jest.fn(),
+}));
 jest.mock('@/lib/see/media-lock', () => ({ deleteUnlockedContent: jest.fn() }));
 jest.mock('@/lib/logger', () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
 import { deletionBlocker, deletionDate, runAccountDeletions } from '@/lib/account-deletion';
+import { lockCompany } from '@/lib/companies';
 import { sendEmail } from '@/lib/email';
 import { prisma } from '@/lib/prisma';
 import { deleteUnlockedContent } from '@/lib/see/media-lock';
@@ -189,20 +193,33 @@ describe('a run', () => {
     expect((sendEmail as jest.Mock).mock.calls[0][0].to).toBe('fan@example.test');
   });
 
-  it('keeps the files of uploads that fans bought', async () => {
+  it('keeps uploads that fans bought, and removes the files of the rest with their row', async () => {
     requests({ closed: ['a1'] });
     db.content.findMany.mockResolvedValue([
       { id: 'sold', fileUrl: 'sold.mp3', thumbnailUrl: null },
       { id: 'unsold', fileUrl: 'unsold.mp3', thumbnailUrl: null },
     ]);
-    (deleteUnlockedContent as jest.Mock).mockImplementation(async (id: string) =>
-      id === 'sold' ? 'sold' : 'deleted'
+    (deleteUnlockedContent as jest.Mock).mockImplementation(
+      async (id, { keepSold, removeFiles }) => {
+        if (id === 'sold' && keepSold) return 'sold';
+        await removeFiles();
+        return 'deleted';
+      }
     );
     await runAccountDeletions(now);
-    expect(deleteUnlockedContent).toHaveBeenCalledWith('sold', { keepSold: true });
     const files = (deleteStoredFile as jest.Mock).mock.calls.map(([file]) => file);
     expect(files).toContain('unsold.mp3');
     expect(files).not.toContain('sold.mp3');
+  });
+
+  it('ends company places when it closes, after locking the company', async () => {
+    requests({ due: ['u1'] });
+    db.company_people.findMany.mockResolvedValue([{ companyId: 'c1' }]);
+    db.company_people.count.mockResolvedValue(1);
+    expect((await runAccountDeletions(now)).closed).toBe(1);
+    expect(lockCompany).toHaveBeenCalledWith(expect.anything(), 'c1');
+    expect(db.company_people.count.mock.calls[0][0].where.user.status.notIn).toContain('DELETED');
+    expect(db.company_people.updateMany.mock.calls[0][0].data.status).toBe('ENDED');
   });
 
   it('keeps the row for the next run when a file cannot be deleted', async () => {

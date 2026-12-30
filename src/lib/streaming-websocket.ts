@@ -1,6 +1,6 @@
 // @ts-ignore - socket.io types may not be installed
 import { Server as SocketIOServer } from 'socket.io';
-import { authenticateSocket } from '@/lib/socket-auth';
+import { authenticateSocket, disconnectWhenAccountCloses } from '@/lib/socket-auth';
 import { UserRole } from '@/types/database';
 import { checkStreamAccess, hasStreamingPermission } from '@/lib/streaming-auth';
 import { prisma } from '@/lib/prisma';
@@ -62,6 +62,8 @@ export function initializeStreamingWebSocket(io: SocketIOServer) {
     const userData = socket.data as StreamingSocketData;
     console.log(`Streaming user connected: ${userData.userName} (${userData.userId})`);
 
+    disconnectWhenAccountCloses(socket, userData.userId);
+
     // Join stream room
     socket.on('join_stream', async (data: { streamId: string }) => {
       try {
@@ -77,7 +79,7 @@ export function initializeStreamingWebSocket(io: SocketIOServer) {
           streamId,
           userId: userData.userId,
           userRole: userData.userRole,
-          action: 'view'
+          action: 'view',
         });
 
         if (!canAccess) {
@@ -355,7 +357,7 @@ export function initializeStreamingWebSocket(io: SocketIOServer) {
     // Handle disconnect
     socket.on('disconnect', async () => {
       const streamId = socket.data.streamId;
-      
+
       if (streamId) {
         // Notify others that viewer left
         socket.to(`stream:${streamId}`).emit('viewer_left', {
@@ -392,11 +394,7 @@ export function initializeStreamingWebSocket(io: SocketIOServer) {
 }
 
 // Helper function to broadcast stream events
-export function broadcastStreamEvent(
-  io: SocketIOServer,
-  streamId: string,
-  event: StreamEvent
-) {
+export function broadcastStreamEvent(io: SocketIOServer, streamId: string, event: StreamEvent) {
   const streamingNamespace = io.of('/streaming');
   streamingNamespace.to(`stream:${streamId}`).emit('stream_event', {
     type: event.type,
@@ -407,11 +405,7 @@ export function broadcastStreamEvent(
 }
 
 // Helper function to send system messages
-export function sendSystemMessage(
-  io: SocketIOServer,
-  streamId: string,
-  message: string
-) {
+export function sendSystemMessage(io: SocketIOServer, streamId: string, message: string) {
   const streamingNamespace = io.of('/streaming');
   const systemMessage: ChatMessage = {
     id: crypto.randomUUID(),

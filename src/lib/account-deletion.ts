@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { heldTickets } from '@/lib/artist-parties';
-import { eraseCompanyPlaces } from '@/lib/companies';
+import { eraseCompanyPlaces, lockCompany } from '@/lib/companies';
 import { SUPPORT_EMAIL } from '@/lib/contact';
 import { DROP_STATUS } from '@/lib/drops';
 import { sendEmail } from '@/lib/email';
@@ -61,7 +61,13 @@ export async function deletionBlocker(userId: string, db: Db = prisma): Promise<
   });
   for (const { companyId } of owned) {
     const others = await db.company_people.count({
-      where: { companyId, role: 'OWNER', status: 'ACCEPTED', userId: { not: userId } },
+      where: {
+        companyId,
+        role: 'OWNER',
+        status: 'ACCEPTED',
+        userId: { not: userId },
+        user: { status: { notIn: ['BANNED', DELETED_STATUS] } },
+      },
     });
     if (others === 0) return 'Your company needs an owner. Add another owner first.';
   }
@@ -101,15 +107,36 @@ export async function deletionBlocker(userId: string, db: Db = prisma): Promise<
   return null;
 }
 
-/** Stops sign-in, and for an artist everything on sale. False if it was canceled just now. */
-async function closeAccount(requestId: string, userId: string): Promise<boolean> {
+/**
+ * Stops sign-in, and for an artist everything on sale. Returns what holds it up
+ * instead, or 'canceled' if the person changed their mind just now.
+ */
+async function closeAccount(
+  requestId: string,
+  userId: string
+): Promise<'closed' | 'canceled' | { blocker: string }> {
   return prisma.$transaction(async tx => {
+    // Company changes take turns on this lock, so two owners can't leave at once.
+    const places = await tx.company_people.findMany({
+      where: { userId, status: 'ACCEPTED' },
+      distinct: ['companyId'],
+      orderBy: { companyId: 'asc' },
+      select: { companyId: true },
+    });
+    for (const { companyId } of places) await lockCompany(tx, companyId);
+    const blocker = await deletionBlocker(userId, tx);
+    if (blocker) return { blocker };
+
     // The person can cancel only while it is PENDING, so exactly one of us wins.
     const claimed = await tx.gdpr_requests.updateMany({
       where: { id: requestId, status: 'PENDING' },
       data: { status: 'IN_PROGRESS' },
     });
-    if (claimed.count === 0) return false;
+    if (claimed.count === 0) return 'canceled';
+    await tx.company_people.updateMany({
+      where: { userId, status: 'ACCEPTED' },
+      data: { status: 'ENDED', endedAt: new Date(), endedBy: userId },
+    });
     await tx.users.update({
       where: { id: userId },
       data: { status: DELETED_STATUS, updatedAt: new Date() },
@@ -127,7 +154,7 @@ async function closeAccount(requestId: string, userId: string): Promise<boolean>
       where: { artistId: userId, status: { not: 'ENDED' } },
       data: { status: 'CANCELLED' },
     });
-    return true;
+    return 'closed';
   });
 }
 
@@ -185,14 +212,14 @@ async function eraseContent(userId: string) {
     select: { id: true, fileUrl: true, thumbnailUrl: true },
   });
   for (const upload of uploads) {
-    if ((await deleteUnlockedContent(upload.id, { keepSold: true })) !== 'deleted') continue;
-    for (const file of [upload.fileUrl, upload.thumbnailUrl]) {
-      try {
-        await deleteStoredFile(file, userId);
-      } catch (error) {
-        logger.error('A deleted upload left its file behind', { userId, file }, error as Error);
-      }
-    }
+    // If storage fails, the row stays and the next run tries again.
+    await deleteUnlockedContent(upload.id, {
+      keepSold: true,
+      removeFiles: async () => {
+        await deleteStoredFile(upload.fileUrl, userId);
+        await deleteStoredFile(upload.thumbnailUrl, userId);
+      },
+    });
   }
 }
 
@@ -361,12 +388,12 @@ export async function runAccountDeletions(now: Date = new Date()): Promise<Delet
   for (const { id, userId } of due) {
     if (run.closed >= BATCH) break;
     try {
-      const blocker = await deletionBlocker(userId);
-      if (blocker) {
-        run.blocked += 1;
-        logger.warn('Account deletion is waiting', { userId, blocker });
-      } else if (await closeAccount(id, userId)) {
+      const result = await closeAccount(id, userId);
+      if (result === 'closed') {
         run.closed += 1;
+      } else if (result !== 'canceled') {
+        run.blocked += 1;
+        logger.warn('Account deletion is waiting', { userId, blocker: result.blocker });
       }
     } catch (error) {
       run.failed += 1;

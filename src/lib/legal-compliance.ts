@@ -157,6 +157,10 @@ export class GDPRComplianceService {
         return { success: false, error: 'Request already processed' };
       }
 
+      // A link from before deletion had its own route. The scheduled job does the deleting
+      // once the 30 days are over, so the request stays waiting for it.
+      if (request.type === 'DATA_DELETION') return { success: true };
+
       // Update status to in progress
       await this.updateRequestStatus(requestId, 'IN_PROGRESS');
 

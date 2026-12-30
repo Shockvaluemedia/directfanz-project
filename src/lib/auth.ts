@@ -4,7 +4,7 @@ import CredentialsProvider from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
 import { findUserByLoginEmail } from './find-user-by-login-email';
 import { prisma } from './prisma';
-import { mayUseAccount } from './account-status';
+import { SESSION_STATUS_CHECK_MS, accountIsOpen, mayUseAccount } from './account-status';
 import { LOGIN_BLOCKED_ERROR, clientIpFromHeaders, getLoginGuard } from './login-guard';
 
 // Environment variable validation (skip during build)
@@ -14,20 +14,6 @@ if (process.env.NODE_ENV === 'production' && typeof window === 'undefined') {
   }
   if (!process.env.DATABASE_URL) {
     console.warn('WARNING: DATABASE_URL is not set');
-  }
-}
-
-/** False once an account is banned or deleted. A database error keeps people signed in. */
-async function accountIsOpen(userId: string): Promise<boolean> {
-  try {
-    const user = await prisma.users.findUnique({
-      where: { id: userId },
-      select: { status: true },
-    });
-    return user !== null && mayUseAccount(user.status);
-  } catch (error) {
-    console.error('Session check failed:', error instanceof Error ? error.message : 'Unknown');
-    return true;
   }
 }
 
@@ -46,9 +32,6 @@ interface DirectFanzJWT {
   jti?: string;
   [key: string]: unknown;
 }
-
-/** How long a session goes on before its account is looked up again. */
-export const SESSION_STATUS_CHECK_MS = 10 * 60 * 1000;
 
 export const authOptions: NextAuthOptions = {
   debug: process.env.NODE_ENV === 'development',

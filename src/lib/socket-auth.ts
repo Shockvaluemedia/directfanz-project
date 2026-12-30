@@ -1,4 +1,4 @@
-import { mayUseAccount } from '@/lib/account-status';
+import { SESSION_STATUS_CHECK_MS, accountIsOpen, mayUseAccount } from '@/lib/account-status';
 import { decode as defaultDecode } from 'next-auth/jwt';
 import { authOptions } from './auth';
 import { prisma } from './prisma';
@@ -92,4 +92,22 @@ export async function authenticateSocket(
   if (!user || !mayUseAccount(user.status)) return null;
 
   return { id: user.id, name: user.displayName, role: asRole(user.role) };
+}
+
+/**
+ * Ends an open connection once its account is banned or deleted. The handshake is
+ * checked only once, and a connection can stay up for hours.
+ */
+export function disconnectWhenAccountCloses(
+  socket: {
+    disconnect(close?: boolean): unknown;
+    on(event: 'disconnect', listener: () => void): unknown;
+  },
+  userId: string
+): void {
+  const timer = setInterval(async () => {
+    if (!(await accountIsOpen(userId))) socket.disconnect(true);
+  }, SESSION_STATUS_CHECK_MS);
+  timer.unref?.();
+  socket.on('disconnect', () => clearInterval(timer));
 }

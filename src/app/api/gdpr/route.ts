@@ -58,7 +58,7 @@ export async function GET(request: NextRequest) {
       if (result.success) {
         return NextResponse.json({
           success: true,
-          message: 'Your request has been processed successfully.',
+          message: 'Your request is confirmed.',
         });
       }
 
