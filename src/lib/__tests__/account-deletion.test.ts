@@ -295,6 +295,20 @@ describe('a run', () => {
     );
   });
 
+  it('deletes unused invites before clearing the email that limits who can use them', async () => {
+    requests({ closed: ['u1'] });
+    await runAccountDeletions(now);
+    const unused = db.artist_invites.deleteMany;
+    expect(unused.mock.calls[0][0].where).toMatchObject({
+      email: { equals: 'fan@example.test' },
+      usedAt: null,
+    });
+    expect(unused.mock.invocationCallOrder[0]).toBeLessThan(
+      db.artist_invites.updateMany.mock.invocationCallOrder[0]
+    );
+    expect(db.company_people.deleteMany.mock.calls[0][0].where).toMatchObject({ userId: null });
+  });
+
   it('tries again when a live channel cannot be removed', async () => {
     requests({ closed: ['a1'] });
     db.live_streams.findMany.mockImplementation(async ({ select }: any) =>

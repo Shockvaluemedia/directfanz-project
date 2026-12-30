@@ -316,10 +316,14 @@ async function erasePerson(tx: Db, userId: string, email: string) {
     where: own,
     data: { ipAddress: null, userAgent: null },
   });
+  // Unused invites go first: without its email, one would work for anybody.
+  const theirAddress = { email: { equals: email, mode: 'insensitive' as const } };
+  await tx.artist_invites.deleteMany({ where: { ...theirAddress, usedAt: null } });
   await tx.artist_invites.updateMany({
-    where: { OR: [{ usedByUserId: userId }, { email: { equals: email, mode: 'insensitive' } }] },
+    where: { OR: [{ usedByUserId: userId }, theirAddress] },
     data: { email: null, label: null },
   });
+  await tx.company_people.deleteMany({ where: { ...theirAddress, userId: null } });
 
   // What they did.
   await tx.comments.deleteMany({ where: { fanId: userId } });
