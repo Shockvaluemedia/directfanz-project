@@ -1,5 +1,6 @@
 import { mayUseAccount } from '@/lib/account-status';
 import { feeRateFor } from '@/lib/artist-plan';
+import { returnPlatformFee } from '@/lib/platform-fee-return';
 import crypto from 'crypto';
 import { checkRefundAmount, holdEarlyRefund, matchEarlyRefund } from '@/lib/see/early-refunds';
 import { holdPeriodForReview, recordPaidDrop, recordRefund } from '@/lib/see/settlements';
@@ -342,7 +343,10 @@ export async function createPurchaseCheckout(
       select: { id: true },
     })
   ) {
-    throw new PurchaseError('Your payment for this is under review. We will email you.', 409);
+    throw new PurchaseError(
+      'We are checking your payment for this. You will get it, or a full refund, within two business days.',
+      409
+    );
   }
 
   // A drop checkout holds one unit until it is paid, fails or expires, so the
@@ -760,7 +764,7 @@ export async function handlePurchaseCheckoutPaid(
 }
 
 /** The marketing feed event for a paid purchase of this kind of item. */
-function purchaseEventType(itemType: string): MarketingEventType {
+export function purchaseEventType(itemType: string): MarketingEventType {
   if (itemType === 'DROP') return 'drop.purchased';
   if (itemType === 'LIVE_STREAM_TICKET' || itemType === EVENT_TICKET) return 'ticket.purchased';
   return 'purchase.completed';
@@ -811,8 +815,41 @@ export async function handlePurchaseCheckoutExpired(
   await endPendingPurchase(session, PURCHASE_STATUS.EXPIRED, connectedAccountId);
 }
 
-/** charge.refunded: a full refund takes the item back. */
+/** charge.refunded: a full refund takes the item back, and the platform fee follows the refund. */
 export async function handlePurchaseChargeRefunded(
+  charge: Stripe.Charge,
+  connectedAccountId?: string | null
+): Promise<void> {
+  await applyChargeRefund(charge, connectedAccountId);
+  // Access and records come first. If the fee can't be returned now, this throws and
+  // Stripe's retry finds the records already settled and returns only the fee.
+  if (charge.application_fee && (await isOurCharge(charge, connectedAccountId))) {
+    await returnPlatformFee(charge);
+  }
+}
+
+/** A sale of ours on this account, or a refund kept until its checkout arrives. */
+async function isOurCharge(
+  charge: Stripe.Charge,
+  connectedAccountId?: string | null
+): Promise<boolean> {
+  const pi = charge.payment_intent;
+  const paymentIntentId = typeof pi === 'string' ? pi : pi?.id;
+  if (!paymentIntentId) return false;
+  const purchase = await prisma.purchases.findUnique({
+    where: { stripePaymentIntentId: paymentIntentId },
+  });
+  if (purchase) return belongsToAccount(purchase, connectedAccountId);
+  if (!connectedAccountId) return false;
+  const early = await prisma.see_early_refunds.findUnique({
+    where: {
+      stripeAccountId_paymentIntentId: { stripeAccountId: connectedAccountId, paymentIntentId },
+    },
+  });
+  return Boolean(early);
+}
+
+async function applyChargeRefund(
   charge: Stripe.Charge,
   connectedAccountId?: string | null
 ): Promise<void> {

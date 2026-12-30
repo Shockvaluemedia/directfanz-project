@@ -33,6 +33,28 @@ connected account's balance report. Investigate missing checkout callbacks and
 conflicting payment references. The migration cannot recover webhooks previously
 acknowledged without recording the refund. Review historical payments separately.
 
+## Payments held for review
+
+An admin settles a REVIEW payment at `/admin/payments`, within two business days.
+
+- **Check again and complete** reads the payment from Stripe and repeats every check a normal
+  payment passes: full amount, no refund or dispute, buyer market, and Rights clearance. Any
+  failure leaves the payment held. It cannot override a rights hold or reopen a sale. A completed
+  sale belongs to the month of the original payment.
+- **Refund in full** returns the money and the platform fee. The order changes to REFUNDED when
+  Stripe's `charge.refunded` arrives, not before.
+
+A payment for the wrong amount can only be refunded. Each action is written to the security log
+with the admin's ID. There is no database record of who decided, since that needs a migration.
+
+## Platform fee on refunds
+
+Every `charge.refunded` for a one-time purchase returns the same share of the platform fee, to the
+nearest cent, whether the refund was made here or in Stripe. The seller bears the card fee that
+Stripe keeps. If Stripe refuses the fee refund, the webhook fails and Stripe retries it; the
+buyer's access and the ledger are already settled by then. Membership refunds and bank disputes
+are not covered.
+
 ## Reconcile before closing
 
 Import a verified connected-account balance record from standard input. Supply one

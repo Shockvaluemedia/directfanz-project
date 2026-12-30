@@ -244,7 +244,7 @@ export async function getCheckoutResult(fanId: string, checkoutSessionId: string
     case PURCHASE_STATUS.REVIEW:
       return {
         ready: false,
-        text: `Your payment for ${purchase.title} is being checked. We will unlock it as soon as that is done.`,
+        text: `Your payment for ${purchase.title} is being checked. You will get it, or a full refund, within two business days.`,
       };
     default:
       return { ready: false, text: `Your payment for ${purchase.title} did not go through.` };

@@ -5,12 +5,14 @@ jest.mock('@/lib/stripe', () => ({
   createOneTimeCheckoutSession: jest.fn(),
 }));
 
+jest.mock('@/lib/platform-fee-return', () => ({ returnPlatformFee: jest.fn() }));
 jest.mock('@/lib/fan-list', () => ({ joinFanList: jest.fn() }));
 jest.mock('@/lib/marketing-events', () => ({ emitMarketingEvent: jest.fn() }));
 
 import { prisma } from '@/lib/prisma';
 import { joinFanList } from '@/lib/fan-list';
 import { emitMarketingEvent } from '@/lib/marketing-events';
+import { returnPlatformFee } from '@/lib/platform-fee-return';
 import { createOneTimeCheckoutSession, createOrRetrieveCustomer } from '@/lib/stripe';
 import {
   createPurchaseCheckout,
@@ -192,7 +194,7 @@ describe('createPurchaseCheckout', () => {
         itemId: 'stream_1',
         baseUrl: '',
       })
-    ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('under review') });
+    ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('checking your payment') });
     expect(mockCreateSession).not.toHaveBeenCalled();
   });
 
@@ -394,6 +396,20 @@ describe('purchase webhook handlers', () => {
       where: { userId: 'artist_1' },
       data: { totalEarnings: { decrement: 11.87 } },
     });
+  });
+
+  it('returns the platform fee once access is gone, and only for our own sales', async () => {
+    const refund = { refunded: true, payment_intent: 'pi_test_1', application_fee: 'fee_1' } as any;
+    (returnPlatformFee as jest.Mock).mockImplementationOnce(async () => {
+      expect(db.purchases.updateMany).toHaveBeenCalled();
+    });
+    await handlePurchaseChargeRefunded(refund);
+    expect(returnPlatformFee).toHaveBeenCalledWith(refund);
+
+    (returnPlatformFee as jest.Mock).mockClear();
+    db.purchases.findUnique.mockResolvedValue(null);
+    await handlePurchaseChargeRefunded(refund);
+    expect(returnPlatformFee).not.toHaveBeenCalled();
   });
 
   it('leaves a partially refunded purchase as it is', async () => {
