@@ -38,7 +38,7 @@ class BackupService {
     compressionEnabled: true,
     encryptionEnabled: true,
     storageLocation: 's3',
-    notificationEmails: ['admin@directfan.com'],
+    notificationEmails: ['admin@directfanz.io'],
   };
 
   // Create a database backup

@@ -785,7 +785,7 @@ We retain your personal data for as long as necessary to provide our services an
 Your data may be transferred to and processed in countries outside your jurisdiction. We ensure appropriate safeguards are in place.
 
 ## Contact Us
-For privacy-related questions or to exercise your rights, contact us at privacy@directfan.com.
+For privacy-related questions or to exercise your rights, contact us at support@directfanz.io.
 
 Last updated: ${new Date().toLocaleDateString()}
   `,
@@ -827,7 +827,7 @@ We may terminate accounts for violations of these terms or for any reason with n
 Our liability is limited to the maximum extent permitted by law.
 
 ## Contact Information
-Questions about these terms can be sent to legal@directfan.com.
+Questions about these terms can be sent to support@directfanz.io.
 
 Last updated: ${new Date().toLocaleDateString()}
   `,
