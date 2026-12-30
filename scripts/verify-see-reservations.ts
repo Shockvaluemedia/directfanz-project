@@ -4,7 +4,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type Stripe from 'stripe';
-import { confirmDropUnit, getDropAvailability, reserveDropUnit } from '@/lib/drops';
+import {
+  confirmDropUnit,
+  dropContentKey,
+  getDropAvailability,
+  reserveDropUnit,
+} from '@/lib/drops';
 import { prisma } from '@/lib/prisma';
 import {
   createPurchaseCheckout,
@@ -57,33 +62,34 @@ async function zoneCases(zone: string) {
       if (!allowed) assert.equal(row.updatedAt.getTime(), drop.updatedAt.getTime(), label);
     }
 
-    // Both sides of Chicago's spring gap and autumn fold, plus the two
-    // different instants that display as the same 01:30 local time.
-    for (const iso of [
-      '2024-03-10T07:59:59.999Z', '2024-03-10T08:00:00.000Z',
-      '2024-11-03T06:59:59.999Z', '2024-11-03T07:00:00.000Z',
-      '2024-11-03T06:30:00.000Z', '2024-11-03T07:30:00.000Z',
-    ]) {
+    // Checkouts pin the offer they priced: price in cents plus the media set.
+    // The offer is locked and compared inside this transaction, so rows the
+    // caller created here stay visible.
+    for (const [label, priceCents, media, expected] of [
+      ['matching offer', 1000, true, true],
+      ['changed price', 1100, true, false],
+      ['changed media', 1000, false, false],
+    ] as const) {
       const drop = await tx.drops.create({
-        data: { ...offer, id: randomUUID(), startsAt: at(-86400000), updatedAt: new Date(iso) },
+        data: { ...offer, id: randomUUID(), startsAt: at(-86400000) },
       });
-      const { id, updatedAt } = drop;
-      assert.equal(updatedAt.toISOString(), iso);
-      const stale = new Date(updatedAt.getTime() + (iso.includes('T07:30') ? -1 : 1) * 3600000);
-      assert.equal(await reserveDropUnit(id, false, stale, tx), false, zone + ' stale ' + iso);
-      assert.equal(await reserveDropUnit(id, false, updatedAt, tx), true, zone + ' ' + iso);
-      const current = await tx.drops.findUniqueOrThrow({ where: { id } });
-      assert.equal(current.updatedAt.getTime(), clock.instant.getTime(), zone + ' UTC write');
-      assert.equal(await reserveDropUnit(id, false, updatedAt, tx), false, 'old offer cannot replay');
-      assert.equal(await reserveDropUnit(id, false, current.updatedAt, tx), true, 'no capacity limit');
-      assert.equal(await reserveDropUnit(id, false, current.updatedAt, tx), false, 'same-tick replay');
-      await confirmDropUnit(id, true, tx);
-      const confirmed = await tx.drops.findUniqueOrThrow({ where: { id } });
+      const contentKey = dropContentKey(media ? [] : ['replaced-media']);
+      assert.equal(
+        await reserveDropUnit(drop.id, false, { priceCents, contentKey }, tx),
+        expected,
+        zone + ' ' + label
+      );
+      const row = await tx.drops.findUniqueOrThrow({ where: { id: drop.id } });
+      assert.equal(row.reservedCount, Number(expected), zone + ' ' + label);
+      if (!expected) continue;
+      const pinned = { priceCents, contentKey };
+      assert.equal(await reserveDropUnit(drop.id, false, pinned, tx), true, 'no capacity limit');
+      await confirmDropUnit(drop.id, true, tx);
+      const confirmed = await tx.drops.findUniqueOrThrow({ where: { id: drop.id } });
       assert.deepEqual([confirmed.soldCount, confirmed.reservedCount], [1, 1]);
-      assert(confirmed.updatedAt > current.updatedAt, zone + ' confirmation version must advance');
     }
   }, { timeout: 30000 });
-  console.log('PASS', zone, 'UTC window boundaries, DST versions and stale retries');
+  console.log('PASS', zone, 'UTC window boundaries and pinned offers');
 }
 
 async function competition() {
@@ -100,7 +106,7 @@ async function competition() {
 
   for (const limit of [1, 3, null]) {
     // Exercise actual checkout creation in parallel on ordinary drops. Mapped
-    // orders also have version guards, covered separately in zoneCases.
+    // orders also pin their offer, covered separately in zoneCases.
     const soldCount = limit === 3 ? 1 : 0;
     const { id } = await prisma.drops.create({
       data: {

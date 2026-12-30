@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
+import type { Prisma } from '@prisma/client';
 import { canSellRelease } from '@/lib/see/eligibility';
 
 /**
@@ -425,6 +426,10 @@ export function dropContentKey(contentIds: string[]): string {
   return Array.from(new Set(contentIds)).sort().join(',');
 }
 
+type ReserveDb = Pick<typeof prisma, '$executeRaw' | '$queryRaw' | 'drop_content'> & {
+  $transaction?: (fn: (tx: Prisma.TransactionClient) => Promise<boolean>) => Promise<boolean>;
+};
+
 /**
  * Hold one unit of a drop for a checkout. Returns false when the offer changed,
  * is not on sale or every unit is already sold or held. `presale` lets the hold be
@@ -435,13 +440,17 @@ export async function reserveDropUnit(
   dropId: string,
   presale = false,
   expectedOffer?: DropOffer,
-  db: Pick<typeof prisma, '$executeRaw'> = prisma
+  db: ReserveDb = prisma
 ): Promise<boolean> {
   if (expectedOffer) {
     // Lock the drop first, then read its media in a later statement. Under READ
     // COMMITTED a subquery in the UPDATE would keep the statement's original
     // snapshot and could approve media an artist replaced while we waited.
-    return prisma.$transaction(async tx => {
+    // Inside a caller's transaction, lock and read there so its rows stay
+    // visible; otherwise open a transaction to hold the lock.
+    const inTransaction = (fn: (tx: ReserveDb) => Promise<boolean>) =>
+      db.$transaction ? db.$transaction(tx => fn(tx)) : fn(db);
+    return inTransaction(async tx => {
       const locked = await tx.$queryRaw<{ price: unknown }[]>`
         SELECT ROUND("price" * 100)::int AS price FROM "drops" WHERE "id" = ${dropId} FOR UPDATE`;
       if (!locked.length || Number(locked[0].price) !== expectedOffer.priceCents) return false;
