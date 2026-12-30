@@ -1,4 +1,4 @@
-/** Fan-facing pages drawn in the dark stage style; everything else stays light. */
+/** Pages drawn in the dark stage style; everything else stays light. */
 export const STAGE_PREFIXES = [
   '/community',
   '/drops',
@@ -9,6 +9,9 @@ export const STAGE_PREFIXES = [
   '/board',
   '/events',
   '/pricing',
+  '/admin/dashboard',
+  '/admin/moderation',
+  '/admin/analytics',
   '/design-preview',
 ];
 
