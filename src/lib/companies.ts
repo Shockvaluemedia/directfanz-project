@@ -405,6 +405,6 @@ export async function eraseCompanyPlaces(userId: string, now: Date = new Date())
   });
   await prisma.company_people.updateMany({
     where: { userId },
-    data: { email: 'deleted@deleted.directfanz.com' },
+    data: { email: 'deleted@deleted.invalid' },
   });
 }
