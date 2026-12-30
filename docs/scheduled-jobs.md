@@ -1,13 +1,14 @@
 # Scheduled jobs
 
-Two routes do background work. A scheduler calls them over HTTPS with
-`Authorization: Bearer <CRON_SECRET>`. Both answer 404 until `CRON_SECRET` is
+Three routes do background work. A scheduler calls them over HTTPS with
+`Authorization: Bearer <CRON_SECRET>`. All answer 404 until `CRON_SECRET` is
 set, and 401 for a wrong secret. `GET` and `POST` both work.
 
 | Route | Suggested cadence | What it does |
 | --- | --- | --- |
 | `/api/cron/marketing-events` | every 5 minutes | Retries marketing feed events whose first send failed (backoff up to 6 hours, 10 tries), then deletes delivered or failed events older than 30 days. Does nothing but the clean-up while the feed is off. |
 | `/api/cron/party-reminders` | every 5 to 10 minutes | Emails ticket holders about one hour before a listening party. |
+| `/api/cron/account-deletions` | every hour | Deletes accounts 30 days after their owner asked. The first run closes the account, and a run at least an hour later cancels its memberships on Stripe and erases it. **This cannot be undone.** |
 
 ## Safe to repeat or overlap
 
@@ -18,6 +19,11 @@ set, and 401 for a wrong secret. `GET` and `POST` both work.
 - Party reminders: each ticket's reminder is claimed (`reminderSentAt`) before
   the email goes, and released if the send fails, so a ticket gets one
   reminder however often the route runs.
+- Account deletions: every step can be repeated, and a request is claimed with a
+  conditional update, so an account can't be both kept and closed. A request
+  that something holds up (tickets to refund, a company with no other owner)
+  stays waiting. The answer counts `blocked` and `failed`; look at the log when
+  either stays above zero.
 
 A run that fails returns 500 and changes nothing that the next run can't pick
 up, so a scheduler retry is harmless.

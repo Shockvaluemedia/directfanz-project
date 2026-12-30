@@ -139,8 +139,9 @@ export default function TermsPage() {
           <Link href='/settings' className={legalLink}>
             settings
           </Link>
-          . You have 30 days to change your mind. Cancel your memberships first so that you are not
-          charged again.
+          . You have 30 days to change your mind. Then we cancel your memberships and close the
+          account, and you lose what you bought. Memberships renew until then unless you cancel them
+          yourself. Fans keep the drops they bought from an artist who leaves.
         </p>
       </LegalSection>
 

@@ -1,10 +1,8 @@
-import { eraseCompanyPlaces } from '@/lib/companies';
 import { randomBytes, randomUUID } from 'crypto';
 import { logger } from './logger';
-import { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
+import { SUPPORT_EMAIL } from './contact';
 import { sendEmail } from './email';
-import { lockedContentIds } from '@/lib/see/media-lock';
 
 // GDPR and privacy compliance types
 export interface GDPRRequest {
@@ -167,9 +165,6 @@ export class GDPRComplianceService {
         case 'DATA_EXPORT':
           await this.processDataExport(request);
           break;
-        case 'DATA_DELETION':
-          await this.processDataDeletion(request);
-          break;
         case 'DATA_PORTABILITY':
           await this.processDataPortability(request);
           break;
@@ -208,56 +203,6 @@ export class GDPRComplianceService {
 
     logger.info('User data exported', { userId, dataSize: JSON.stringify(userData).length });
     return userData;
-  }
-
-  // Delete user data (Right to be forgotten)
-  static async deleteUserData(
-    userId: string,
-    retainLegal = true
-  ): Promise<{
-    deleted: string[];
-    retained: string[];
-  }> {
-    const deleted: string[] = [];
-    const retained: string[] = [];
-
-    try {
-      // Delete personal information
-      await this.anonymizePersonalInfo(userId);
-      deleted.push('Personal information');
-
-      // Delete content (if user-generated)
-      await this.deleteUserContent(userId);
-      deleted.push('User-generated content');
-
-      // Delete interactions and preferences
-      await this.deleteUserInteractions(userId);
-      deleted.push('User interactions');
-
-      // Retain financial records for legal/tax purposes
-      if (retainLegal) {
-        retained.push('Financial transactions (legal requirement)');
-        retained.push('Subscription history (anonymized)');
-      } else {
-        await this.deleteFinancialRecords(userId);
-        deleted.push('Financial records');
-      }
-
-      // Delete or anonymize account
-      await this.anonymizeAccount(userId);
-      deleted.push('Account data');
-
-      logger.info('User data deletion completed', {
-        userId,
-        deleted: deleted.length,
-        retained: retained.length,
-      });
-
-      return { deleted, retained };
-    } catch (error) {
-      logger.error('User data deletion failed', { userId }, error as Error);
-      throw error;
-    }
   }
 
   // Age verification
@@ -500,11 +445,6 @@ export class GDPRComplianceService {
     logger.info('Data export processed', { requestId: request.id });
   }
 
-  private static async processDataDeletion(request: GDPRRequest): Promise<void> {
-    await this.deleteUserData(request.userId);
-    logger.info('Data deletion processed', { requestId: request.id });
-  }
-
   private static async processDataPortability(request: GDPRRequest): Promise<void> {
     const userData = await this.exportUserData(request.userId);
     // Send as structured JSON for portability
@@ -524,7 +464,7 @@ export class GDPRComplianceService {
   private static async processDataRectification(request: GDPRRequest): Promise<void> {
     // Notify support team to handle manual rectification
     await sendEmail({
-      to: process.env.SUPPORT_EMAIL || 'support@directfan.com',
+      to: process.env.SUPPORT_EMAIL || SUPPORT_EMAIL,
       subject: `Data Rectification Request - User ${request.userId}`,
       html: `
         <h2>Data Rectification Request</h2>
@@ -549,7 +489,13 @@ export class GDPRComplianceService {
   private static async getUserAccountInfo(userId: string): Promise<UserData['accountInfo']> {
     const user = await prisma.users.findUnique({ where: { id: userId } });
     if (!user) {
-      return { username: '', role: '', createdAt: new Date(), emailVerified: false, preferences: {} };
+      return {
+        username: '',
+        role: '',
+        createdAt: new Date(),
+        emailVerified: false,
+        preferences: {},
+      };
     }
     return {
       username: user.displayName,
@@ -620,76 +566,6 @@ export class GDPRComplianceService {
       date: c.createdAt,
       metadata: { text: c.text },
     }));
-  }
-
-  // Data deletion/anonymization methods
-  private static async anonymizePersonalInfo(userId: string): Promise<void> {
-    const hash = `deleted_${userId.substring(0, 8)}`;
-    await prisma.users.update({
-      where: { id: userId },
-      data: {
-        displayName: 'Deleted User',
-        email: `${hash}@deleted.directfanz.com`,
-        bio: null,
-        avatar: null,
-        socialLinks: Prisma.JsonNull,
-        notificationPreferences: Prisma.JsonNull,
-        password: null,
-      },
-    });
-  }
-
-  private static async deleteUserContent(userId: string): Promise<void> {
-    const owned = await prisma.content.findMany({
-      where: { artistId: userId },
-      select: { id: true },
-    });
-    // Media sold through a release order is kept under a legal hold: the order
-    // record must be retained, and the database refuses to delete it.
-    const held = await lockedContentIds(owned.map(row => row.id));
-    await prisma.content.deleteMany({
-      where: { artistId: userId, id: { notIn: Array.from(held) } },
-    });
-    if (held.size) {
-      logger.info('Content retained under release-order legal hold', {
-        userId,
-        retained: held.size,
-      });
-    }
-  }
-
-  private static async deleteUserInteractions(userId: string): Promise<void> {
-    await prisma.comments.deleteMany({ where: { fanId: userId } });
-  }
-
-  private static async deleteFinancialRecords(userId: string): Promise<void> {
-    // Delete invoices through subscriptions
-    const subs = await prisma.subscriptions.findMany({
-      where: { fanId: userId },
-      select: { id: true },
-    });
-    const subIds = subs.map(s => s.id);
-    if (subIds.length > 0) {
-      await prisma.invoices.deleteMany({ where: { subscriptionId: { in: subIds } } });
-      await prisma.payment_failures.deleteMany({ where: { subscriptionId: { in: subIds } } });
-    }
-  }
-
-  private static async anonymizeAccount(userId: string): Promise<void> {
-    await eraseCompanyPlaces(userId);
-    // Cancel active subscriptions
-    await prisma.subscriptions.updateMany({
-      where: { fanId: userId, status: 'ACTIVE' },
-      data: { status: 'CANCELED', updatedAt: new Date() },
-    });
-    // Mark account as deleted but preserve record for referential integrity
-    await prisma.users.update({
-      where: { id: userId },
-      data: {
-        role: 'DELETED',
-        image: null,
-      },
-    });
   }
 
   private static async saveAgeVerification(verification: AgeVerification): Promise<void> {

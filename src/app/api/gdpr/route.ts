@@ -14,7 +14,8 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { type, reason } = body;
 
-    const validTypes = ['DATA_EXPORT', 'DATA_DELETION', 'DATA_PORTABILITY', 'DATA_RECTIFICATION'];
+    // Deletion has its own route, /api/user/gdpr/delete, with 30 days to change your mind.
+    const validTypes = ['DATA_EXPORT', 'DATA_PORTABILITY', 'DATA_RECTIFICATION'];
     if (!type || !validTypes.includes(type)) {
       return NextResponse.json(
         { error: 'Invalid request type. Must be one of: ' + validTypes.join(', ') },
@@ -33,7 +34,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({
         success: true,
         requestId: result.requestId,
-        message: 'A verification email has been sent. Please check your email to confirm this request.',
+        message:
+          'A verification email has been sent. Please check your email to confirm this request.',
       });
     }
 

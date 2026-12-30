@@ -30,7 +30,7 @@ export function isReleaseMediaLockError(error: unknown): boolean {
  * the stored object only after this commits.
  *
  * With `keepSold`, content in a drop someone bought or is paying for also stays ('sold'):
- * they were promised it for good. Erasing an account leaves it out.
+ * they were promised it for good.
  */
 export async function deleteUnlockedContent(
   contentId: string,
@@ -59,24 +59,4 @@ export async function deleteUnlockedContent(
     if (isReleaseMediaLockError(error)) return 'locked';
     throw error;
   }
-}
-
-/**
- * Content ids among `contentIds` that a release order holds. Erasure keeps these
- * under a legal hold (order records must be retained) instead of failing.
- */
-export async function lockedContentIds(contentIds: string[]): Promise<Set<string>> {
-  if (!contentIds.length) return new Set();
-  const rows = await prisma.drop_content.findMany({
-    where: {
-      contentId: { in: contentIds },
-      drops: {
-        seeRelease: {
-          purchases: { some: { status: { notIn: ['FAILED', 'EXPIRED'] } } },
-        },
-      },
-    },
-    select: { contentId: true },
-  });
-  return new Set(rows.map(row => row.contentId));
 }

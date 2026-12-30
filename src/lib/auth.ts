@@ -4,6 +4,7 @@ import CredentialsProvider from 'next-auth/providers/credentials';
 import bcrypt from 'bcryptjs';
 import { findUserByLoginEmail } from './find-user-by-login-email';
 import { prisma } from './prisma';
+import { mayUseAccount } from './account-status';
 import { LOGIN_BLOCKED_ERROR, clientIpFromHeaders, getLoginGuard } from './login-guard';
 
 // Environment variable validation (skip during build)
@@ -16,7 +17,22 @@ if (process.env.NODE_ENV === 'production' && typeof window === 'undefined') {
   }
 }
 
+/** False once an account is banned or deleted. A database error keeps people signed in. */
+async function accountIsOpen(userId: string): Promise<boolean> {
+  try {
+    const user = await prisma.users.findUnique({
+      where: { id: userId },
+      select: { status: true },
+    });
+    return user !== null && mayUseAccount(user.status);
+  } catch (error) {
+    console.error('Session check failed:', error instanceof Error ? error.message : 'Unknown');
+    return true;
+  }
+}
+
 interface DirectFanzJWT {
+  statusCheckedAt?: number;
   id?: string;
   role?: string;
   lastActivity?: number;
@@ -30,6 +46,9 @@ interface DirectFanzJWT {
   jti?: string;
   [key: string]: unknown;
 }
+
+/** How long a session goes on before its account is looked up again. */
+export const SESSION_STATUS_CHECK_MS = 10 * 60 * 1000;
 
 export const authOptions: NextAuthOptions = {
   debug: process.env.NODE_ENV === 'development',
@@ -74,8 +93,10 @@ export const authOptions: NextAuthOptions = {
 
           // Checked after the password so a banned account can't be told apart
           // from a wrong password by an unauthenticated caller.
-          if (user.status === 'BANNED') {
-            console.warn('Sign-in refused for banned account', { userId: user.id });
+          if (!mayUseAccount(user.status)) {
+            console.warn(`Sign-in refused for ${user.status.toLowerCase()} account`, {
+              userId: user.id,
+            });
             return null;
           }
 
@@ -90,7 +111,10 @@ export const authOptions: NextAuthOptions = {
           // An infrastructure error is not a wrong password: free the slot
           // without counting a failure (a no-op if it was already settled).
           await guard.cancel(credentials.email, check.reservation);
-          console.error('Authorization error:', error instanceof Error ? error.message : 'Unknown error');
+          console.error(
+            'Authorization error:',
+            error instanceof Error ? error.message : 'Unknown error'
+          );
           return null;
         }
       },
@@ -172,12 +196,12 @@ export const authOptions: NextAuthOptions = {
   callbacks: {
     async redirect({ url, baseUrl }) {
       const appUrl = process.env.NEXT_PUBLIC_APP_URL || process.env.NEXTAUTH_URL || baseUrl;
-      
+
       // Handle static generation where URLs might not be available
       if (!appUrl || appUrl === '') {
         return url.startsWith('/') ? url : '/';
       }
-      
+
       try {
         const target = new URL(url, appUrl);
         const normalizedBase = new URL(appUrl);
@@ -193,7 +217,15 @@ export const authOptions: NextAuthOptions = {
     async jwt({ token, user, trigger }) {
       const t = token as unknown as DirectFanzJWT;
       if (user) {
-        const u = user as { id: string; role?: string; name?: string; displayName?: string; email?: string; image?: string; avatar?: string };
+        const u = user as {
+          id: string;
+          role?: string;
+          name?: string;
+          displayName?: string;
+          email?: string;
+          image?: string;
+          avatar?: string;
+        };
         t.id = u.id;
         t.role = u.role;
         t.name = u.name || u.displayName || t.name;
@@ -203,6 +235,11 @@ export const authOptions: NextAuthOptions = {
         // Add security context for session validation
         t.lastActivity = Date.now();
         t.sessionStart = Date.now();
+        t.statusCheckedAt = Date.now();
+      } else if (t.id && Date.now() - (t.statusCheckedAt ?? 0) > SESSION_STATUS_CHECK_MS) {
+        // Throwing ends the session: NextAuth clears the cookie and answers "signed out".
+        if (!(await accountIsOpen(t.id))) throw new Error('This account is closed');
+        t.statusCheckedAt = Date.now();
       }
 
       // Update last activity on token refresh
@@ -219,7 +256,7 @@ export const authOptions: NextAuthOptions = {
         (session.user as Record<string, unknown>).role = t.role;
         session.user.name = t.name || session.user.name;
         session.user.email = t.email || session.user.email;
-        session.user.image = t.picture as string || session.user.image;
+        session.user.image = (t.picture as string) || session.user.image;
       }
       return session;
     },

@@ -211,6 +211,8 @@ export async function setUserBanned(input: { userId: string; adminId: string; is
   if (!target) throw new ModerationError('User not found', 404);
   if (target.role === 'ADMIN') throw new ModerationError('Admin accounts cannot be banned', 403);
 
+  if (target.status === 'DELETED') throw new ModerationError('That account is deleted', 409);
+
   const now = new Date();
   const updated = await prisma.$transaction(async tx => {
     const user = await tx.users.update({

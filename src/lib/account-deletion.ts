@@ -1,0 +1,399 @@
+import { Prisma } from '@prisma/client';
+import { heldTickets } from '@/lib/artist-parties';
+import { eraseCompanyPlaces } from '@/lib/companies';
+import { SUPPORT_EMAIL } from '@/lib/contact';
+import { DROP_STATUS } from '@/lib/drops';
+import { sendEmail } from '@/lib/email';
+import { EVENT_STATUS, EVENT_TICKET } from '@/lib/events';
+import { deletePartyChannel } from '@/lib/ivs';
+import { logger } from '@/lib/logger';
+import { prisma } from '@/lib/prisma';
+import { deleteUnlockedContent } from '@/lib/see/media-lock';
+import { deleteStoredFile } from '@/lib/storage';
+import { stripe } from '@/lib/stripe';
+
+/**
+ * Deleting an account, once its owner has had 30 days to change their mind.
+ *
+ * It takes two scheduled runs. The first closes the account: nobody can sign in,
+ * and an artist's pages and sales stop. The second, at least an hour later so
+ * that open sessions have ended, cancels memberships on Stripe and erases the
+ * person. The users row itself stays, with nothing personal in it, because sales
+ * records point at it and must be kept.
+ *
+ * Every step can be repeated. A run that fails leaves the request where it was
+ * and the next run carries on. Nothing here can be undone.
+ */
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const GRACE_PERIOD_DAYS = 30;
+/** Longer than SESSION_STATUS_CHECK_MS in auth.ts, which ends open sessions. */
+export const CLOSE_TO_ERASE_MS = 60 * 60 * 1000;
+export const DELETED_STATUS = 'DELETED';
+const BATCH = 50;
+
+const REQUEST = 'DATA_DELETION';
+/** Memberships that Stripe will not charge for again. */
+const OVER = ['CANCELED', 'INCOMPLETE_EXPIRED'];
+
+/** When a request made at this time becomes final. */
+export function deletionDate(requestedAt: Date): Date {
+  return new Date(requestedAt.getTime() + GRACE_PERIOD_DAYS * DAY_MS);
+}
+
+export const deletedEmail = (userId: string) => `deleted-${userId}@deleted.invalid`;
+
+type Db = Prisma.TransactionClient;
+
+/**
+ * Why this account cannot be deleted yet, in words for its owner, or null. These
+ * are the things that would leave someone else out of pocket or locked out.
+ */
+export async function deletionBlocker(userId: string, db: Db = prisma): Promise<string | null> {
+  const user = await db.users.findUnique({ where: { id: userId }, select: { role: true } });
+  if (user?.role === 'ADMIN') {
+    return 'An admin account cannot be deleted. Ask another admin to change your role first.';
+  }
+
+  const owned = await db.company_people.findMany({
+    where: { userId, role: 'OWNER', status: 'ACCEPTED' },
+    select: { companyId: true },
+  });
+  for (const { companyId } of owned) {
+    const others = await db.company_people.count({
+      where: { companyId, role: 'OWNER', status: 'ACCEPTED', userId: { not: userId } },
+    });
+    if (others === 0) return 'Your company needs an owner. Add another owner first.';
+  }
+
+  const [connected, releases] = await Promise.all([
+    db.see_artists.count({ where: { artistId: userId } }),
+    db.see_releases.count({ where: { artistId: userId } }),
+  ]);
+  if (connected + releases > 0) {
+    return `Your releases are managed with Streetlight. Write to ${SUPPORT_EMAIL} to close your account.`;
+  }
+
+  const [parties, events] = await Promise.all([
+    db.live_streams.findMany({
+      where: { artistId: userId, status: { not: 'ENDED' } },
+      select: { id: true },
+    }),
+    db.events.findMany({
+      where: {
+        artistId: userId,
+        OR: [{ status: EVENT_STATUS.CANCELED }, { startsAt: { gt: new Date() } }],
+      },
+      select: { id: true },
+    }),
+  ]);
+  const tickets = await db.purchases.count({
+    where: {
+      OR: [
+        heldTickets(parties.map(party => party.id)),
+        { ...heldTickets(events.map(event => event.id)), itemType: EVENT_TICKET },
+      ],
+    },
+  });
+  if (tickets > 0) {
+    return 'Fans hold tickets for something that has not happened. Run it, or cancel it and refund them, first.';
+  }
+  return null;
+}
+
+/** Stops sign-in, and for an artist everything on sale. False if it was canceled just now. */
+async function closeAccount(requestId: string, userId: string): Promise<boolean> {
+  return prisma.$transaction(async tx => {
+    // The person can cancel only while it is PENDING, so exactly one of us wins.
+    const claimed = await tx.gdpr_requests.updateMany({
+      where: { id: requestId, status: 'PENDING' },
+      data: { status: 'IN_PROGRESS' },
+    });
+    if (claimed.count === 0) return false;
+    await tx.users.update({
+      where: { id: userId },
+      data: { status: DELETED_STATUS, updatedAt: new Date() },
+    });
+    await tx.tiers.updateMany({ where: { artistId: userId }, data: { isActive: false } });
+    await tx.drops.updateMany({
+      where: { artistId: userId },
+      data: { status: DROP_STATUS.ARCHIVED },
+    });
+    await tx.events.updateMany({
+      where: { artistId: userId, startsAt: { gt: new Date() } },
+      data: { status: EVENT_STATUS.CANCELED },
+    });
+    await tx.live_streams.updateMany({
+      where: { artistId: userId, status: { not: 'ENDED' } },
+      data: { status: 'CANCELLED' },
+    });
+    return true;
+  });
+}
+
+function isGoneFromStripe(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === 'resource_missing';
+}
+
+/**
+ * Cancels every membership that a closed account pays for or is paid by. Runs
+ * for all closed accounts each time, because a checkout that was already open
+ * can still finish after the account closed.
+ */
+async function cancelMembershipsOfClosedAccounts(): Promise<number> {
+  const rows = await prisma.subscriptions.findMany({
+    where: {
+      status: { notIn: OVER },
+      OR: [{ users: { status: DELETED_STATUS } }, { tiers: { users: { status: DELETED_STATUS } } }],
+    },
+    select: { id: true, artistId: true, stripeSubscriptionId: true },
+  });
+  let failed = 0;
+  for (const row of rows) {
+    try {
+      // A simulated one (before payments are set up) was never on Stripe.
+      if (!row.stripeSubscriptionId.startsWith('sim_')) {
+        const artist = await prisma.artists.findUnique({
+          where: { userId: row.artistId },
+          select: { stripeAccountId: true },
+        });
+        if (!artist?.stripeAccountId) throw new Error('The artist has no Stripe account');
+        try {
+          await stripe.subscriptions.cancel(row.stripeSubscriptionId, {
+            stripeAccount: artist.stripeAccountId,
+          });
+        } catch (error) {
+          if (!isGoneFromStripe(error)) throw error;
+        }
+      }
+      await prisma.subscriptions.update({
+        where: { id: row.id },
+        data: { status: 'CANCELED', updatedAt: new Date() },
+      });
+    } catch (error) {
+      failed += 1;
+      logger.error('Could not cancel a closed account membership', { id: row.id }, error as Error);
+    }
+  }
+  return failed;
+}
+
+/** An artist's uploads go, except ones that fans bought or a release order holds. */
+async function eraseContent(userId: string) {
+  const uploads = await prisma.content.findMany({
+    where: { artistId: userId },
+    select: { id: true, fileUrl: true, thumbnailUrl: true },
+  });
+  for (const upload of uploads) {
+    if ((await deleteUnlockedContent(upload.id, { keepSold: true })) !== 'deleted') continue;
+    for (const file of [upload.fileUrl, upload.thumbnailUrl]) {
+      try {
+        await deleteStoredFile(file, userId);
+      } catch (error) {
+        logger.error('A deleted upload left its file behind', { userId, file }, error as Error);
+      }
+    }
+  }
+}
+
+async function erasePerson(tx: Db, userId: string, email: string) {
+  const own = { userId };
+
+  // Sign-in and personal records.
+  await tx.accounts.deleteMany({ where: own });
+  await tx.sessions.deleteMany({ where: own });
+  await tx.oauth_tokens.deleteMany({ where: own });
+  await tx.refresh_tokens.deleteMany({ where: own });
+  await tx.age_verifications.deleteMany({ where: own });
+  await tx.see_markets.deleteMany({ where: { fanId: userId } });
+  await tx.consent_records.updateMany({
+    where: own,
+    data: { ipAddress: null, userAgent: null },
+  });
+  await tx.artist_invites.updateMany({
+    where: { OR: [{ usedByUserId: userId }, { email: { equals: email, mode: 'insensitive' } }] },
+    data: { email: null, label: null },
+  });
+
+  // What they did.
+  await tx.comments.deleteMany({ where: { fanId: userId } });
+  await tx.content_likes.deleteMany({ where: own });
+  await tx.content_views.deleteMany({ where: { viewerId: userId } });
+  await tx.follows.deleteMany({ where: { OR: [{ followerId: userId }, { followedId: userId }] } });
+  await tx.messages.deleteMany({ where: { OR: [{ senderId: userId }, { recipientId: userId }] } });
+  await tx.playlist_likes.deleteMany({ where: own });
+  await tx.playlists.deleteMany({ where: own });
+  await tx.challenge_leaderboards.deleteMany({ where: own });
+  await tx.challenge_participations.deleteMany({ where: { participantId: userId } });
+  await tx.reward_distributions.updateMany({ where: own, data: { shippingAddress: null } });
+
+  // Listening parties.
+  await tx.stream_chat_messages.deleteMany({ where: { senderId: userId } });
+  await tx.stream_poll_votes.updateMany({ where: { voterId: userId }, data: { voterId: null } });
+  await tx.stream_tips.updateMany({
+    where: { tipperId: userId },
+    data: { tipperName: 'Deleted user', message: null },
+  });
+  await tx.stream_viewers.updateMany({
+    where: { viewerId: userId },
+    data: { viewerId: null, displayName: null, ipAddress: '', userAgent: '' },
+  });
+
+  // Fan boards: an artist's own board goes, and a fan's words go from other boards.
+  await tx.board_threads.deleteMany({ where: { artistId: userId } });
+  await tx.board_threads.updateMany({
+    where: { authorId: userId },
+    data: { title: 'Deleted post', body: '' },
+  });
+  const replied = await tx.board_replies.findMany({
+    where: { authorId: userId },
+    distinct: ['threadId'],
+    select: { threadId: true },
+  });
+  await tx.board_replies.deleteMany({ where: { authorId: userId } });
+  for (const { threadId } of replied) {
+    await tx.board_threads.update({
+      where: { id: threadId },
+      data: {
+        replyCount: await tx.board_replies.count({ where: { threadId, status: 'VISIBLE' } }),
+      },
+    });
+  }
+
+  // Fan lists, theirs and the ones they joined, and feed events that carry their address.
+  await tx.fan_list_members.deleteMany({
+    where: { OR: [{ fanId: userId }, { artistId: userId }] },
+  });
+  await tx.fan_list_announcements.deleteMany({ where: { artistId: userId } });
+  await tx.marketing_events.deleteMany({
+    where: { payload: { path: ['fan', 'id'], equals: userId } },
+  });
+
+  await tx.artists.updateMany({ where: own, data: { communityId: null, featuredRank: null } });
+  await tx.users.update({
+    where: { id: userId },
+    data: {
+      status: DELETED_STATUS,
+      email: deletedEmail(userId),
+      displayName: 'Deleted user',
+      password: null,
+      bio: null,
+      avatar: null,
+      image: null,
+      socialLinks: Prisma.DbNull,
+      notificationPreferences: Prisma.DbNull,
+      privacySettings: Prisma.DbNull,
+      emailVerified: null,
+      lastSeenAt: null,
+      updatedAt: new Date(),
+    },
+  });
+  await tx.gdpr_requests.updateMany({
+    where: own,
+    data: { email: deletedEmail(userId), verificationToken: null, reason: null },
+  });
+  await tx.gdpr_requests.updateMany({
+    where: { userId, type: REQUEST, status: { in: ['PENDING', 'IN_PROGRESS'] } },
+    data: { status: 'COMPLETED', completionDate: new Date() },
+  });
+}
+
+async function eraseAccount(userId: string): Promise<void> {
+  const blocker = await deletionBlocker(userId);
+  if (blocker) throw new Error(`Closed, but not safe to erase: ${blocker}`);
+  const stillPaying = await prisma.subscriptions.count({
+    where: { status: { notIn: OVER }, OR: [{ fanId: userId }, { artistId: userId }] },
+  });
+  if (stillPaying > 0) throw new Error('Memberships are still open on Stripe');
+
+  const user = await prisma.users.findUniqueOrThrow({
+    where: { id: userId },
+    select: { email: true, avatar: true },
+  });
+  await eraseContent(userId);
+
+  // Files first: if one fails, the row that names it is still here for the next run.
+  const attachments = await prisma.messages.findMany({
+    where: { senderId: userId, attachmentUrl: { not: null } },
+    select: { attachmentUrl: true },
+  });
+  for (const file of [user.avatar, ...attachments.map(row => row.attachmentUrl)]) {
+    await deleteStoredFile(file, userId);
+  }
+  const channels = await prisma.live_streams.findMany({
+    where: { artistId: userId, ivsChannelArn: { not: null } },
+    select: { ivsChannelArn: true },
+  });
+  for (const { ivsChannelArn } of channels) await deletePartyChannel(ivsChannelArn);
+
+  await eraseCompanyPlaces(userId);
+  await prisma.$transaction(tx => erasePerson(tx, userId, user.email), { timeout: 60_000 });
+
+  await sendEmail({
+    to: user.email,
+    subject: 'Your DirectFanz account is deleted',
+    html: `<p>We have deleted your DirectFanz account, as you asked. We keep only the sales records the law requires.</p><p>If you did not ask for this, write to ${SUPPORT_EMAIL}.</p>`,
+  }).catch(error => logger.error('Deletion email not sent', { userId }, error as Error));
+}
+
+export interface DeletionRun {
+  closed: number;
+  erased: number;
+  /** Past the 30 days, but something has to be settled first. */
+  blocked: number;
+  /** Tried again on the next run. */
+  failed: number;
+}
+
+/** One scheduled run: close what is due, then erase what was closed an hour ago. */
+export async function runAccountDeletions(now: Date = new Date()): Promise<DeletionRun> {
+  const run: DeletionRun = { closed: 0, erased: 0, blocked: 0, failed: 0 };
+
+  const due = await prisma.gdpr_requests.findMany({
+    where: {
+      type: REQUEST,
+      status: 'PENDING',
+      requestDate: { lte: new Date(now.getTime() - GRACE_PERIOD_DAYS * DAY_MS) },
+    },
+    orderBy: { requestDate: 'asc' },
+    select: { id: true, userId: true },
+  });
+  for (const { id, userId } of due) {
+    if (run.closed >= BATCH) break;
+    try {
+      const blocker = await deletionBlocker(userId);
+      if (blocker) {
+        run.blocked += 1;
+        logger.warn('Account deletion is waiting', { userId, blocker });
+      } else if (await closeAccount(id, userId)) {
+        run.closed += 1;
+      }
+    } catch (error) {
+      run.failed += 1;
+      logger.error('Could not close an account', { userId }, error as Error);
+    }
+  }
+
+  run.failed += await cancelMembershipsOfClosedAccounts();
+
+  const closed = await prisma.gdpr_requests.findMany({
+    where: {
+      type: REQUEST,
+      status: 'IN_PROGRESS',
+      updatedAt: { lte: new Date(now.getTime() - CLOSE_TO_ERASE_MS) },
+    },
+    orderBy: { updatedAt: 'asc' },
+    select: { userId: true },
+  });
+  for (const { userId } of closed) {
+    if (run.erased >= BATCH) break;
+    try {
+      await eraseAccount(userId);
+      run.erased += 1;
+    } catch (error) {
+      run.failed += 1;
+      logger.error('Could not erase an account', { userId }, error as Error);
+    }
+  }
+  return run;
+}

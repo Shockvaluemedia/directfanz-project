@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { getServerSession } from 'next-auth';
 import { redirect } from 'next/navigation';
 import { SettingsView } from '@/components/stage/settings-view';
+import { deletionBlocker } from '@/lib/account-deletion';
 import { authOptions } from '@/lib/auth';
 import { logger } from '@/lib/logger';
 import { readNotificationPreferences } from '@/lib/notification-types';
@@ -11,14 +12,17 @@ export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = { title: 'Settings | DirectFanz' };
 
-/** Whether a request to delete the account is waiting. The page works without it. */
-async function deletionRequested(userId: string): Promise<boolean> {
+/** A waiting request to delete the account, and what holds it up. The page works without it. */
+async function waitingDeletion(userId: string) {
   try {
-    const where = { userId, type: 'DATA_DELETION', status: 'PENDING' };
-    return (await prisma.gdpr_requests.count({ where })) > 0;
+    const waiting = await prisma.gdpr_requests.count({
+      where: { userId, type: 'DATA_DELETION', status: 'PENDING' },
+    });
+    if (waiting === 0) return { deletionRequested: false, deletionBlocker: null };
+    return { deletionRequested: true, deletionBlocker: await deletionBlocker(userId) };
   } catch (error) {
     logger.error('Deletion request lookup failed', { userId }, error as Error);
-    return false;
+    return { deletionRequested: false, deletionBlocker: null };
   }
 }
 
@@ -47,7 +51,7 @@ export default async function SettingsPage() {
     <SettingsView
       email={user.email}
       role={user.role}
-      deletionRequested={await deletionRequested(user.id)}
+      {...await waitingDeletion(user.id)}
       hasPassword={Boolean(user.password)}
       profile={{
         displayName: user.displayName,

@@ -104,8 +104,8 @@ export default function PrivacyPage() {
             .
           </li>
           <li>
-            After you ask us to delete your account, you have 30 days to change your mind before we
-            act on it.
+            After you ask us to delete your account, you have 30 days to change your mind. Then we
+            close it and delete or anonymize your information.
           </li>
           <li>
             Depending on where you live, you may have more rights, such as objecting to how we use

@@ -1,0 +1,220 @@
+/** @jest-environment node */
+/** One database table, with nothing in it. */
+const mockTable = () => ({
+  findUnique: jest.fn(),
+  findUniqueOrThrow: jest.fn(),
+  findMany: jest.fn().mockResolvedValue([]),
+  count: jest.fn().mockResolvedValue(0),
+  update: jest.fn().mockResolvedValue({}),
+  updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+  deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+});
+
+jest.mock('@/lib/prisma', () => {
+  const tables: Record<string, unknown> = {};
+  const prisma: any = new Proxy(tables, {
+    get: (_target, name: string) => {
+      if (name === '$transaction') return (work: any) => work(prisma);
+      if (name === '__esModule' || name === 'then') return undefined;
+      return (tables[name] ??= mockTable());
+    },
+  });
+  return { prisma };
+});
+jest.mock('@/lib/stripe', () => ({ stripe: { subscriptions: { cancel: jest.fn() } } }));
+jest.mock('@/lib/email', () => ({ sendEmail: jest.fn() }));
+jest.mock('@/lib/ivs', () => ({ deletePartyChannel: jest.fn() }));
+jest.mock('@/lib/storage', () => ({ deleteStoredFile: jest.fn() }));
+jest.mock('@/lib/companies', () => ({ eraseCompanyPlaces: jest.fn() }));
+jest.mock('@/lib/see/media-lock', () => ({ deleteUnlockedContent: jest.fn() }));
+jest.mock('@/lib/logger', () => ({
+  logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+}));
+
+import { deletionBlocker, deletionDate, runAccountDeletions } from '@/lib/account-deletion';
+import { sendEmail } from '@/lib/email';
+import { prisma } from '@/lib/prisma';
+import { deleteUnlockedContent } from '@/lib/see/media-lock';
+import { deleteStoredFile } from '@/lib/storage';
+import { stripe } from '@/lib/stripe';
+
+const db = prisma as any;
+const cancel = stripe.subscriptions.cancel as unknown as jest.Mock;
+const now = new Date('2027-02-01T12:00:00Z');
+
+/** What the two lookups of a run find: requests past the 30 days, and closed accounts. */
+function requests({ due = [], closed = [] }: { due?: string[]; closed?: string[] }) {
+  db.gdpr_requests.findMany.mockImplementation(async ({ where }: any) =>
+    (where.status === 'PENDING' ? due : closed).map(userId => ({ id: `r-${userId}`, userId }))
+  );
+}
+
+function membership(stripeSubscriptionId: string) {
+  db.subscriptions.findMany.mockResolvedValue([{ id: 's1', artistId: 'a1', stripeSubscriptionId }]);
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  for (const name of ['company_people', 'live_streams', 'events', 'content', 'messages']) {
+    db[name].findMany.mockResolvedValue([]);
+  }
+  for (const name of [
+    'company_people',
+    'see_artists',
+    'see_releases',
+    'purchases',
+    'subscriptions',
+    'board_replies',
+  ]) {
+    db[name].count.mockResolvedValue(0);
+  }
+  db.board_replies.findMany.mockResolvedValue([]);
+  db.subscriptions.findMany.mockResolvedValue([]);
+  db.gdpr_requests.updateMany.mockResolvedValue({ count: 1 });
+  db.users.findUnique.mockResolvedValue({ role: 'FAN' });
+  db.users.findUniqueOrThrow.mockResolvedValue({ email: 'fan@example.test', avatar: 'me.png' });
+  db.artists.findUnique.mockResolvedValue({ stripeAccountId: 'acct_1' });
+  (sendEmail as jest.Mock).mockResolvedValue(undefined);
+  (deleteStoredFile as jest.Mock).mockResolvedValue(undefined);
+  (deleteUnlockedContent as jest.Mock).mockResolvedValue('deleted');
+  cancel.mockResolvedValue({});
+  requests({});
+});
+
+it('gives people 30 days', () => {
+  expect(deletionDate(new Date('2027-01-01T00:00:00Z')).toISOString()).toBe(
+    '2027-01-31T00:00:00.000Z'
+  );
+});
+
+describe('what holds a deletion up', () => {
+  it('is nothing for an ordinary account', async () => {
+    expect(await deletionBlocker('u1')).toBeNull();
+  });
+
+  it('is being an admin', async () => {
+    db.users.findUnique.mockResolvedValue({ role: 'ADMIN' });
+    expect(await deletionBlocker('u1')).toMatch(/admin/);
+  });
+
+  it('is being the only owner of a company, not one of two', async () => {
+    db.company_people.findMany.mockResolvedValue([{ companyId: 'c1' }]);
+    expect(await deletionBlocker('u1')).toMatch(/another owner/);
+    db.company_people.count.mockResolvedValue(1);
+    expect(await deletionBlocker('u1')).toBeNull();
+  });
+
+  it('is a release managed with Streetlight', async () => {
+    db.see_releases.count.mockResolvedValue(1);
+    expect(await deletionBlocker('u1')).toMatch(/Streetlight/);
+  });
+
+  it('is tickets that fans still hold', async () => {
+    db.purchases.count.mockResolvedValue(2);
+    expect(await deletionBlocker('u1')).toMatch(/tickets/);
+  });
+});
+
+describe('a run', () => {
+  it('looks only at requests older than 30 days, and closes before it erases', async () => {
+    requests({ due: ['u1'] });
+    expect(await runAccountDeletions(now)).toEqual({ closed: 1, erased: 0, blocked: 0, failed: 0 });
+
+    const [due, closed] = db.gdpr_requests.findMany.mock.calls.map(([query]: any) => query.where);
+    expect(due.requestDate.lte.toISOString()).toBe('2027-01-02T12:00:00.000Z');
+    expect(closed.updatedAt.lte.toISOString()).toBe('2027-02-01T11:00:00.000Z');
+    expect(db.users.update).toHaveBeenCalledTimes(1);
+    expect(db.users.update.mock.calls[0][0].data.status).toBe('DELETED');
+    expect(db.users.update.mock.calls[0][0].data.email).toBeUndefined();
+  });
+
+  it('leaves the account alone when the person canceled a moment earlier', async () => {
+    requests({ due: ['u1'] });
+    db.gdpr_requests.updateMany.mockResolvedValue({ count: 0 });
+    expect((await runAccountDeletions(now)).closed).toBe(0);
+    expect(db.users.update).not.toHaveBeenCalled();
+  });
+
+  it('counts a blocked request and leaves it waiting', async () => {
+    requests({ due: ['u1'] });
+    db.purchases.count.mockResolvedValue(1);
+    expect(await runAccountDeletions(now)).toMatchObject({ closed: 0, blocked: 1, failed: 0 });
+    expect(db.gdpr_requests.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('cancels memberships on the account of the artist who bills them', async () => {
+    membership('sub_1');
+    expect((await runAccountDeletions(now)).failed).toBe(0);
+    expect(cancel).toHaveBeenCalledWith('sub_1', { stripeAccount: 'acct_1' });
+    expect(db.subscriptions.update.mock.calls[0][0].data.status).toBe('CANCELED');
+  });
+
+  it('never calls Stripe for a simulated membership', async () => {
+    membership('sim_1');
+    await runAccountDeletions(now);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(db.subscriptions.update).toHaveBeenCalled();
+  });
+
+  it('accepts a membership that Stripe no longer has', async () => {
+    membership('sub_1');
+    cancel.mockRejectedValue(Object.assign(new Error('gone'), { code: 'resource_missing' }));
+    expect((await runAccountDeletions(now)).failed).toBe(0);
+    expect(db.subscriptions.update).toHaveBeenCalled();
+  });
+
+  it('erases nothing while Stripe could still charge', async () => {
+    membership('sub_1');
+    cancel.mockRejectedValue(new Error('Stripe is down'));
+    requests({ closed: ['u1'] });
+    db.subscriptions.count.mockResolvedValue(1);
+    expect(await runAccountDeletions(now)).toMatchObject({ erased: 0, failed: 2 });
+    expect(db.subscriptions.update).not.toHaveBeenCalled();
+    expect(db.users.update).not.toHaveBeenCalled();
+    expect(deleteStoredFile).not.toHaveBeenCalled();
+  });
+
+  it('erases the person, finishes the request and tells them at their old address', async () => {
+    requests({ closed: ['u1'] });
+    expect((await runAccountDeletions(now)).erased).toBe(1);
+    expect(db.users.update.mock.calls[0][0].data).toMatchObject({
+      email: 'deleted-u1@deleted.invalid',
+      displayName: 'Deleted user',
+      password: null,
+      avatar: null,
+      bio: null,
+    });
+    expect(deleteStoredFile).toHaveBeenCalledWith('me.png', 'u1');
+    expect(db.gdpr_requests.updateMany.mock.calls.at(-1)[0].data.status).toBe('COMPLETED');
+    expect((sendEmail as jest.Mock).mock.calls[0][0].to).toBe('fan@example.test');
+  });
+
+  it('keeps the files of uploads that fans bought', async () => {
+    requests({ closed: ['a1'] });
+    db.content.findMany.mockResolvedValue([
+      { id: 'sold', fileUrl: 'sold.mp3', thumbnailUrl: null },
+      { id: 'unsold', fileUrl: 'unsold.mp3', thumbnailUrl: null },
+    ]);
+    (deleteUnlockedContent as jest.Mock).mockImplementation(async (id: string) =>
+      id === 'sold' ? 'sold' : 'deleted'
+    );
+    await runAccountDeletions(now);
+    expect(deleteUnlockedContent).toHaveBeenCalledWith('sold', { keepSold: true });
+    const files = (deleteStoredFile as jest.Mock).mock.calls.map(([file]) => file);
+    expect(files).toContain('unsold.mp3');
+    expect(files).not.toContain('sold.mp3');
+  });
+
+  it('keeps the row for the next run when a file cannot be deleted', async () => {
+    requests({ closed: ['u1'] });
+    (deleteStoredFile as jest.Mock).mockRejectedValue(new Error('storage down'));
+    expect(await runAccountDeletions(now)).toMatchObject({ erased: 0, failed: 1 });
+    expect(db.users.update).not.toHaveBeenCalled();
+  });
+
+  it('carries on with other accounts after one fails', async () => {
+    requests({ due: ['u1', 'u2'] });
+    db.users.findUnique.mockRejectedValueOnce(new Error('timeout'));
+    expect(await runAccountDeletions(now)).toMatchObject({ closed: 1, failed: 1 });
+  });
+});
