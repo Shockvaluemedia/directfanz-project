@@ -10,9 +10,11 @@ import {
   ScarcityMeter,
   StagePill,
 } from './primitives';
+import type { LibraryItem } from '@/lib/fan-library';
 import { formatRuntime } from './media';
 import { MediaStage } from './media-stage';
 import { Countdown, LocalTime } from './time';
+import { OwnedItems } from './library-view';
 import { isPayWhatYouWant, type StageDrop, type StageTier, type StageViewer } from './types';
 
 export interface DropViewProps {
@@ -20,6 +22,8 @@ export interface DropViewProps {
   artistAvatar: string | null;
   viewer: StageViewer & { isMember: boolean };
   owned: boolean;
+  /** What the fan can open, once they own the drop. */
+  items?: LibraryItem[];
   /** The artist's membership, offered when it unlocks this drop early or cheaper. */
   tier: StageTier | null;
 }
@@ -60,7 +64,7 @@ function MemberStrip({
 }
 
 /** Everything in the buy column, by state. */
-function BuyArea({ drop, viewer, owned, tier }: Omit<DropViewProps, 'artistAvatar'>) {
+function BuyArea({ drop, viewer, owned, items = [], tier }: Omit<DropViewProps, 'artistAvatar'>) {
   const minimum = viewer.isMember && drop.memberPrice !== null ? drop.memberPrice : drop.price;
 
   if (owned) {
@@ -70,8 +74,11 @@ function BuyArea({ drop, viewer, owned, tier }: Omit<DropViewProps, 'artistAvata
           <Check aria-hidden className='h-5 w-5' /> It&apos;s yours
         </p>
         <p className='mt-2 text-sm text-stage-muted'>
-          Everything in this drop is unlocked on your account.
+          {items.length > 0
+            ? 'Everything in this drop is unlocked on your account.'
+            : 'There is nothing to open in this drop right now.'}
         </p>
+        <OwnedItems items={items} className='mt-4' />
         <Link
           href='/dashboard/fan'
           className='mt-4 inline-block text-sm font-semibold text-stage-text underline-offset-4 hover:underline'
@@ -188,7 +195,7 @@ function playerNote(drop: StageDrop, owned: boolean): string {
  * A single drop: the media on the left, the decision on the right. Music
  * shows square artwork; video shows a 16:9 player slot with its poster.
  */
-export function DropView({ drop, artistAvatar, viewer, owned, tier }: DropViewProps) {
+export function DropView({ drop, artistAvatar, viewer, owned, items = [], tier }: DropViewProps) {
   const status = AVAILABILITY[drop.availability];
   const video = drop.media.kind === 'video';
   const runtime = formatRuntime(drop.media.runtimeSeconds);
@@ -261,7 +268,7 @@ export function DropView({ drop, artistAvatar, viewer, owned, tier }: DropViewPr
               )}
 
             <div id='buy' className='mt-10 max-w-md scroll-mt-24'>
-              <BuyArea drop={drop} viewer={viewer} owned={owned} tier={tier} />
+              <BuyArea drop={drop} viewer={viewer} owned={owned} items={items} tier={tier} />
             </div>
 
             <dl className='mt-12 grid max-w-md grid-cols-2 gap-px overflow-hidden rounded-media border border-stage-line bg-stage-line text-sm'>

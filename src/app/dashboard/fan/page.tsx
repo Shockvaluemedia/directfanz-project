@@ -1,43 +1,49 @@
-'use client';
+import type { Metadata } from 'next';
+import { getServerSession } from 'next-auth';
+import { redirect } from 'next/navigation';
+import { LibraryView, type LibraryLink } from '@/components/stage/library-view';
+import { authOptions } from '@/lib/auth';
+import { getCheckoutResult, getFanLibrary } from '@/lib/fan-library';
+import { isFeatureParked } from '@/lib/parked-features';
 
-import { useSession } from 'next-auth/react';
-import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
-import SimpleFanDashboard from '@/components/dashboard/simple-fan-dashboard';
-import { LoadingSpinner } from '@/components/ui/loading';
+export const dynamic = 'force-dynamic';
+export const metadata: Metadata = { title: 'Your library | DirectFanz' };
 
-export default function FanDashboardPage() {
-  const { data: session, status } = useSession();
-  const router = useRouter();
+const LINKS: LibraryLink[] = [
+  { href: '/feed', label: 'Feed' },
+  { href: '/discover', label: 'Find artists' },
+  { href: '/messages', label: 'Messages' },
+  { href: '/dashboard/fan/subscriptions', label: 'Memberships' },
+  { href: '/settings', label: 'Settings' },
+];
 
-  useEffect(() => {
-    if (status === 'loading') return; // Still loading
+interface FanHomeProps {
+  searchParams: Promise<{ session_id?: string | string[] }>;
+}
 
-    if (!session) {
-      router.push('/auth/signin');
-      return;
-    }
+// A fan's home: everything they bought, their tickets and their memberships.
+// Checkout returns here, so it also says how the payment went.
+export default async function FanHomePage({ searchParams }: FanHomeProps) {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) redirect('/auth/signin?callbackUrl=/dashboard/fan');
+  if (session.user.role !== 'FAN') redirect('/dashboard');
 
-    if (session.user.role !== 'FAN') {
-      router.push('/dashboard/artist');
-      return;
-    }
-  }, [session, status, router]);
+  const { session_id: checkoutId } = await searchParams;
+  const [library, notice] = await Promise.all([
+    getFanLibrary(session.user.id),
+    typeof checkoutId === 'string' ? getCheckoutResult(session.user.id, checkoutId) : null,
+  ]);
 
-  if (status === 'loading') {
-    return (
-      <div className='min-h-screen flex items-center justify-center'>
-        <div className='flex flex-col items-center'>
-          <LoadingSpinner size='lg' />
-          <p className='mt-3 text-sm text-gray-600'>Loading dashboard...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!session || session.user.role !== 'FAN') {
-    return null; // Router will redirect
-  }
-
-  return <SimpleFanDashboard />;
+  return (
+    <LibraryView
+      name={session.user.name ?? 'Welcome back'}
+      library={library}
+      links={
+        isFeatureParked('campaigns')
+          ? LINKS
+          : [...LINKS, { href: '/dashboard/fan/campaigns', label: 'Campaigns' }]
+      }
+      notice={notice}
+    />
+  );
 }
