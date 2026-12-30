@@ -88,12 +88,20 @@ export async function POST(request: NextRequest) {
   }
 }
 
+/** When Stripe created the event, not when this process handled the delivery. */
+function stripeEventTime(event: Stripe.Event): Date {
+  if (!Number.isInteger(event.created) || event.created <= 0) {
+    throw new Error('Stripe event is missing its created timestamp');
+  }
+  return new Date(event.created * 1000);
+}
+
 async function dispatchEvent(event: Stripe.Event, connectedAccountId: string | null) {
   switch (event.type) {
     case 'checkout.session.completed': {
       const session = event.data.object as Stripe.Checkout.Session;
       if (isPurchaseCheckoutSession(session)) {
-        await handlePurchaseCheckoutPaid(session, connectedAccountId);
+        await handlePurchaseCheckoutPaid(session, connectedAccountId, stripeEventTime(event));
       } else if (session.mode !== 'payment') {
         // Subscription checkout. A payment-mode session that isn't one of our
         // purchases must never create a subscription.
@@ -105,7 +113,7 @@ async function dispatchEvent(event: Stripe.Event, connectedAccountId: string | n
     case 'checkout.session.async_payment_succeeded': {
       const session = event.data.object as Stripe.Checkout.Session;
       if (isPurchaseCheckoutSession(session)) {
-        await handlePurchaseCheckoutPaid(session, connectedAccountId);
+        await handlePurchaseCheckoutPaid(session, connectedAccountId, stripeEventTime(event));
       }
       break;
     }

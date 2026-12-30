@@ -91,6 +91,7 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
     };
     signedWith(CONNECT_SECRET, {
       type: 'checkout.session.completed',
+      created: 1764547800,
       account: 'acct_nahvee',
       data: { object: session },
     });
@@ -98,7 +99,11 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
     const res = await post();
 
     expect(res.status).toBe(200);
-    expect(handlePurchaseCheckoutPaid).toHaveBeenCalledWith(session, 'acct_nahvee');
+    expect(handlePurchaseCheckoutPaid).toHaveBeenCalledWith(
+      session,
+      'acct_nahvee',
+      new Date(1764547800 * 1000)
+    );
   });
 
   it('passes the account on for refunds', async () => {
@@ -117,6 +122,7 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
     delete process.env.STRIPE_WEBHOOK_SECRET;
     signedWith(CONNECT_SECRET, {
       type: 'checkout.session.completed',
+      created: 1764547800,
       account: 'acct_nahvee',
       data: { object: { id: 'cs_1', mode: 'payment', metadata: { purchaseId: 'pur_1' } } },
     });

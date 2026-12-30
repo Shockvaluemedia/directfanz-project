@@ -14,7 +14,7 @@ const createSubmissionSchema = z.object({
   contentType: z.nativeEnum(SubmissionContentType),
   contentUrl: fileUrlField(),
   thumbnailUrl: fileUrlField().optional(),
-  metadata: z.record(z.any()).optional(),
+  metadata: z.record(z.string(), z.any()).optional(),
 });
 
 // GET /api/challenges/[challengeId]/submissions - List submissions for challenge
@@ -291,7 +291,7 @@ export async function POST(request: NextRequest, props: { params: Promise<{ chal
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { error: 'Validation error', details: error.errors },
+        { error: 'Validation error', details: error.issues },
         { status: 400 }
       );
     }

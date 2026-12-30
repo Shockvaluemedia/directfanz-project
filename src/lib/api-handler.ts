@@ -254,7 +254,7 @@ export function createApiHandler<TQuery = any, TBody = any, TResponse = any>(
         errorResponse = {
           code: 'VALIDATION_ERROR',
           message: 'Validation failed',
-          details: error.errors.map(err => ({
+          details: error.issues.map(err => ({
             field: err.path.join('.'),
             message: err.message,
             value: (err as any).input,

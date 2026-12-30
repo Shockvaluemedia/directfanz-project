@@ -36,7 +36,7 @@ export async function POST(request: NextRequest) {
         {
           success: false,
           error: 'Validation failed',
-          details: parsed.error.errors.map(e => ({
+          details: parsed.error.issues.map(e => ({
             field: e.path.join('.'),
             message: e.message,
           })),

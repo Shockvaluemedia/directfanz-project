@@ -8,6 +8,7 @@ import { checkContentAccess, withClientMediaUrls } from '@/lib/content-access';
 import { isStorageRef } from '@/lib/storage/refs';
 import { parseStoredTags } from '@/lib/content-tags';
 import { kindFromMetadata } from '@/lib/media-kinds';
+import { deleteUnlockedContent, isReleaseMediaLockError } from '@/lib/see/media-lock';
 
 const updateSchema = z.object({
   title: z.string().min(1).max(200).optional(),
@@ -260,11 +261,17 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
         },
       });
     } catch (error) {
+      if (isReleaseMediaLockError(error)) {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
       if (error instanceof z.ZodError) {
         return NextResponse.json(
           {
             error: 'Invalid update data',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );
@@ -309,10 +316,13 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ id
         );
       }
 
-      // Delete from database first (this will cascade delete comments, etc.)
-      await prisma.content.delete({
-        where: { id: contentId },
-      });
+      // Delete the row first, unless a release order holds the media (409, file kept).
+      if ((await deleteUnlockedContent(contentId)) === 'locked') {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
 
       // Delete the stored files (only those in the owner's own prefix)
       try {

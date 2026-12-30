@@ -157,7 +157,7 @@ export async function PUT(request: NextRequest) {
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { success: false, error: { message: 'Invalid request data', details: error.errors } },
+        { success: false, error: { message: 'Invalid request data', details: error.issues } },
         { status: 400 }
       );
     }

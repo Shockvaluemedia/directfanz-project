@@ -155,7 +155,7 @@ export function withErrorHandling<T extends any[]>(
 
       // Handle different types of errors
       if (error.name === 'ZodError') {
-        return APIErrors.validation('Invalid request data', error.errors, requestId);
+        return APIErrors.validation('Invalid request data', error.issues, requestId);
       }
 
       if (error.code === 'P2002') {

@@ -14,7 +14,7 @@ const smsOptInSchema = z
 function errorResponse(error: unknown, fallback: string) {
   if (error instanceof z.ZodError) {
     return NextResponse.json(
-      { success: false, error: 'A mobile number and consent are required', details: error.errors },
+      { success: false, error: 'A mobile number and consent are required', details: error.issues },
       { status: 400 }
     );
   }

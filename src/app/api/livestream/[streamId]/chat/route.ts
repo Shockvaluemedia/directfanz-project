@@ -269,7 +269,7 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { success: false, error: { message: 'Invalid message data', details: error.errors } },
+        { success: false, error: { message: 'Invalid message data', details: error.issues } },
         { status: 400 }
       );
     }

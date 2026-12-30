@@ -859,6 +859,13 @@ function createPrismaMock() {
     marketing_events: createMockModel(),
     communities: createMockModel(),
     artist_invites: createMockModel(),
+    see_markets: createMockModel(),
+    see_artists: createMockModel(),
+    see_releases: createMockModel(),
+    see_event_inbox: createMockModel(),
+    see_sales_ledger: createMockModel(),
+    see_sales_periods: createMockModel(),
+    see_early_refunds: createMockModel(),
     verificationtokens: createMockModel(),
     refresh_tokens: createMockModel(),
     // Singular aliases (for tests that use singular names)

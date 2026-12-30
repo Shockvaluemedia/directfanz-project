@@ -236,6 +236,7 @@ export async function createCheckoutSession(
 }
 
 export interface OneTimeCheckoutParams {
+  requireBillingAddress?: boolean;
   /** Our purchases.id; also used as the Stripe idempotency key. */
   purchaseId: string;
   /** Shown on the Stripe Checkout page. */
@@ -285,6 +286,7 @@ export async function createOneTimeCheckoutSession(
         ],
         customer: params.customerId,
         client_reference_id: params.purchaseId,
+        ...(params.requireBillingAddress ? { billing_address_collection: 'required' as const } : {}),
         success_url: params.successUrl,
         cancel_url: params.cancelUrl,
         ...(params.expiresAt ? { expires_at: Math.floor(params.expiresAt.getTime() / 1000) } : {}),

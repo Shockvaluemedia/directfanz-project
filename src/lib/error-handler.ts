@@ -111,14 +111,14 @@ export const normalizeError = (error: unknown, context: RequestContext): AppErro
 
   if (error instanceof ZodError) {
     const details = {
-      validationErrors: error.errors.map(err => ({
+      validationErrors: error.issues.map(err => ({
         path: err.path.join('.'),
         message: err.message,
         code: err.code,
       })),
     };
 
-    logger.warn('Validation error occurred', logContext, { zodError: error.errors });
+    logger.warn('Validation error occurred', logContext, { zodError: error.issues });
 
     return createValidationError('Validation failed', details, context.requestId, context.userId);
   }

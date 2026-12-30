@@ -38,7 +38,7 @@ export const userProfileSchema = z.object({
   displayName: z.string().min(1, 'Display name is required').max(100, 'Display name too long'),
   bio: z.string().max(500, 'Bio too long').optional(),
   avatar: fileUrlField('Invalid avatar URL').optional(),
-  socialLinks: z.record(z.string().url('Invalid social link URL')).optional(),
+  socialLinks: z.record(z.string(), z.string().url('Invalid social link URL')).optional(),
 });
 
 export const createUserSchema = z.object({
@@ -48,7 +48,7 @@ export const createUserSchema = z.object({
   displayName: z.string().min(1, 'Display name is required').max(100, 'Display name too long'),
   bio: z.string().max(500, 'Bio too long').optional(),
   avatar: fileUrlField('Invalid avatar URL').optional(),
-  socialLinks: z.record(z.string().url('Invalid social link URL')).optional(),
+  socialLinks: z.record(z.string(), z.string().url('Invalid social link URL')).optional(),
 });
 
 // Tier validation schemas
@@ -80,7 +80,10 @@ export const createContentSchema = z.object({
   tierIds: z.array(z.string().cuid('Invalid tier ID')),
 });
 
-export const updateContentSchema = createContentSchema.partial();
+// Creation defaults must never change visibility on an unrelated PATCH.
+export const updateContentSchema = createContentSchema.partial().extend({
+  isPublic: z.boolean().optional(),
+});
 
 // Subscription validation schemas
 export const createSubscriptionSchema = z.object({
