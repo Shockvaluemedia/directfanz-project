@@ -101,7 +101,7 @@ export async function POST(request: NextRequest) {
     // Create checkout session
     const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
     const successUrl = `${baseUrl}/dashboard/fan/subscriptions?success=true&session_id={CHECKOUT_SESSION_ID}`;
-    const cancelUrl = `${baseUrl}/artist/${tier.artistId}?canceled=true`;
+    const cancelUrl = `${baseUrl}/membership/${tier.artistId}?tier=${tier.id}&canceled=true`;
 
     const metadata = {
       fanId: user.id,

@@ -1,29 +1,16 @@
 'use client';
 
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { ManagedDrop, SellableItem } from '@/lib/artist-drops';
+import { Field, fieldClass, fromLocalInput, smallButton, toLocalInput } from './content-fields';
 import { AVAILABILITY, formatMoney, primaryButton, secondaryButton, StagePill } from './primitives';
 import { LocalTime } from './time';
 
 /** Where an artist makes a drop, edits it, and puts it on or takes it off sale. */
 
-const input =
-  'mt-1.5 min-h-11 w-full rounded-control border border-stage-line-strong bg-stage-ink px-3 py-2 text-stage-text placeholder:text-stage-subtle focus:border-stage-pulse focus:outline-none disabled:opacity-60 [color-scheme:dark]';
-const smallButton =
-  'inline-flex min-h-11 items-center rounded-control border border-stage-line-strong px-4 text-sm font-semibold text-stage-text transition-colors hover:border-white/30 disabled:opacity-50';
-
 type DropStatus = ManagedDrop['status'];
-
-/** An instant as the value of a datetime-local field, on this device's clock. */
-function toLocalInput(iso: string | null): string {
-  if (!iso) return '';
-  const date = new Date(iso);
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-}
-
-const toInstant = (local: string) => (local ? new Date(local).toISOString() : null);
 
 async function send(url: string, method: 'POST' | 'PATCH', body: unknown): Promise<void> {
   const response = await fetch(url, {
@@ -35,16 +22,6 @@ async function send(url: string, method: 'POST' | 'PATCH', body: unknown): Promi
   const result = await response.json().catch(() => ({}));
   throw new Error(
     result.details?.[0]?.message ?? result.error ?? 'That did not save. Please try again.'
-  );
-}
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return (
-    <label className='block text-sm font-medium text-stage-text'>
-      {label}
-      {children}
-      {hint && <span className='mt-1.5 block font-normal text-stage-muted'>{hint}</span>}
-    </label>
   );
 }
 
@@ -93,13 +70,13 @@ function DropForm({
     setSaving(true);
     setError(null);
     try {
-      const startsAt = toInstant(form.startsAt);
+      const startsAt = fromLocalInput(form.startsAt);
       const body = {
         title: form.title,
         description: form.description || null,
         ...(startsAt ? { startsAt } : drop ? {} : { startsAt: new Date().toISOString() }),
-        presaleStartsAt: toInstant(form.presaleStartsAt),
-        endsAt: toInstant(form.endsAt),
+        presaleStartsAt: fromLocalInput(form.presaleStartsAt),
+        endsAt: fromLocalInput(form.endsAt),
         quantityLimit: form.quantityLimit ? Number(form.quantityLimit) : null,
         // The price and the content are fixed once someone has bought it.
         ...(locked
@@ -132,7 +109,7 @@ function DropForm({
       className='space-y-6 rounded-media border border-stage-line bg-stage-surface p-5 sm:p-6'
     >
       <Field label='Name'>
-        <input required maxLength={200} value={form.title} onChange={set('title')} className={input} />
+        <input required maxLength={200} value={form.title} onChange={set('title')} className={fieldClass} />
       </Field>
 
       <fieldset disabled={locked}>
@@ -171,7 +148,7 @@ function DropForm({
             value={form.priceType}
             onChange={set('priceType')}
             disabled={locked}
-            className={input}
+            className={fieldClass}
           >
             <option value='FIXED'>One set price</option>
             <option value='PAY_WHAT_YOU_WANT'>Pay what you want</option>
@@ -187,7 +164,7 @@ function DropForm({
             value={form.price}
             onChange={set('price')}
             disabled={locked}
-            className={input}
+            className={fieldClass}
           />
         </Field>
       </div>
@@ -203,7 +180,7 @@ function DropForm({
           maxLength={2000}
           value={form.description}
           onChange={set('description')}
-          className={input}
+          className={fieldClass}
         />
       </Field>
 
@@ -217,7 +194,7 @@ function DropForm({
               type='datetime-local'
               value={form.startsAt}
               onChange={set('startsAt')}
-              className={input}
+              className={fieldClass}
             />
           </Field>
           <Field label='Off sale after' hint='Leave empty to keep selling.'>
@@ -225,7 +202,7 @@ function DropForm({
               type='datetime-local'
               value={form.endsAt}
               onChange={set('endsAt')}
-              className={input}
+              className={fieldClass}
             />
           </Field>
           <Field label='Copies to sell' hint='Leave empty for no limit.'>
@@ -235,7 +212,7 @@ function DropForm({
               step={1}
               value={form.quantityLimit}
               onChange={set('quantityLimit')}
-              className={input}
+              className={fieldClass}
             />
           </Field>
           <Field label='Member discount (%)' hint='For fans with an active membership.'>
@@ -247,7 +224,7 @@ function DropForm({
               value={form.memberDiscountPercent}
               onChange={set('memberDiscountPercent')}
               disabled={locked}
-              className={input}
+              className={fieldClass}
             />
           </Field>
           <Field label='Members can buy early from' hint='Must be before the date it goes on sale.'>
@@ -255,7 +232,7 @@ function DropForm({
               type='datetime-local'
               value={form.presaleStartsAt}
               onChange={set('presaleStartsAt')}
-              className={input}
+              className={fieldClass}
             />
           </Field>
         </div>

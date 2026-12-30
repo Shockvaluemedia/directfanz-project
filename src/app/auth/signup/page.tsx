@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { EyeIcon, EyeSlashIcon, CheckCircleIcon, XCircleIcon } from '@heroicons/react/24/outline';
 import { UserIcon, MicrophoneIcon, HeartIcon, CameraIcon } from '@heroicons/react/24/solid';
+import { getSafeCallbackUrl } from '@/lib/callback-url';
 import { readInviteFromHash } from '@/lib/invite-link';
 
 // Password validation helpers
@@ -149,7 +150,9 @@ export default function SignUpPage() {
         if (formData.role === 'ARTIST') {
           router.push('/dashboard/artist?onboarding=true');
         } else {
-          router.push('/dashboard/fan?onboarding=true');
+          // Back to what they were about to buy, when that is where they came from.
+          const callback = new URLSearchParams(window.location.search).get('callbackUrl');
+          router.push(getSafeCallbackUrl(callback, '/dashboard/fan?onboarding=true'));
         }
       }
     } catch (error) {
