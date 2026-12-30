@@ -75,7 +75,8 @@ export default function PrivacyPage() {
         <p>These companies work for us or for the artist and get only what their job needs:</p>
         <ul>
           <li>Stripe, for payments</li>
-          <li>Amazon Web Services, for hosting, storage and live video</li>
+          <li>The company that hosts the site and its database</li>
+          <li>Amazon Web Services, for storing files and showing live video</li>
           <li>SendGrid, for email, and Twilio, for texts</li>
           <li>Sentry, for problem reports</li>
         </ul>
@@ -103,8 +104,8 @@ export default function PrivacyPage() {
             .
           </li>
           <li>
-            After you ask us to delete your account, you have 30 days to change your mind. Then we
-            delete or anonymize your information.
+            After you ask us to delete your account, you have 30 days to change your mind before we
+            act on it.
           </li>
           <li>
             Depending on where you live, you may have more rights, such as objecting to how we use
