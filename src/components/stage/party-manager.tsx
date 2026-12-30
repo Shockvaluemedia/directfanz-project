@@ -250,7 +250,7 @@ export function PartyManager({ parties, tiers }: { parties: ManagedParty[]; tier
     setError(null);
     try {
       const url = `/api/livestream/${party.id}`;
-      if (party.ticketsSold > 0) {
+      if (party.hasHeldTickets) {
         await call(url, 'PUT', { status: 'CANCELLED' });
         done(`${party.title} is canceled.`);
       } else {
@@ -316,7 +316,7 @@ export function PartyManager({ parties, tiers }: { parties: ManagedParty[]; tier
                 </li>
               );
             const upcoming = party.status === 'SCHEDULED';
-            const cancels = party.ticketsSold > 0;
+            const cancels = party.hasHeldTickets;
             return (
               <li
                 key={party.id}
@@ -339,7 +339,7 @@ export function PartyManager({ parties, tiers }: { parties: ManagedParty[]; tier
                 <p className='mt-1 text-sm text-stage-muted'>{describe(party)}</p>
                 {party.status === 'CANCELLED' && cancels && (
                   <p className='mt-3 text-sm text-stage-ember'>
-                    Refund these tickets from your Stripe dashboard.
+                    Refund any paid tickets from your Stripe dashboard.
                   </p>
                 )}
 
@@ -347,7 +347,7 @@ export function PartyManager({ parties, tiers }: { parties: ManagedParty[]; tier
                   <div className='mt-5'>
                     <p className='text-sm text-stage-text'>
                       {cancels
-                        ? 'Cancel this party? You will need to refund its tickets from your Stripe dashboard.'
+                        ? 'Cancel this party? You will need to refund any paid tickets from your Stripe dashboard.'
                         : "Delete this party? It can't be brought back."}
                     </p>
                     <div className='mt-3 flex flex-wrap gap-3'>

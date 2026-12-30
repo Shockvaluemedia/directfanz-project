@@ -17,6 +17,8 @@ export const dynamic = 'force-dynamic';
 
 interface MembershipPageProps {
   params: Promise<{ artistId: string }>;
+  /** `tier`: the membership a members-only party asks for, when it isn't the usual one. */
+  searchParams: Promise<{ tier?: string | string[] }>;
 }
 
 async function loadArtist(artistId: string) {
@@ -37,15 +39,17 @@ export async function generateMetadata({ params }: MembershipPageProps): Promise
 
 // An artist's membership (one monthly tier) with their open drops and parties.
 // Joining goes through the existing subscription checkout route.
-export default async function MembershipPage({ params }: MembershipPageProps) {
+export default async function MembershipPage({ params, searchParams }: MembershipPageProps) {
   const artist = await loadArtist((await params).artistId);
   if (!artist) notFound();
 
   const viewer = await getViewer();
+  const { tier: wanted } = await searchParams;
+  const asked = typeof wanted === 'string' ? await getActiveTier(artist.id, [wanted]) : null;
   const now = new Date();
   const [tier, isMember, dropRows, parties] = await Promise.all([
-    getActiveTier(artist.id),
-    viewerIsMember(viewer.userId, artist.id),
+    asked ?? getActiveTier(artist.id),
+    viewerIsMember(viewer.userId, artist.id, asked?.id),
     prisma.drops.findMany({
       where: {
         artistId: artist.id,

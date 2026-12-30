@@ -5,10 +5,10 @@ import { ArrowLeft } from 'lucide-react';
 import IvsPlayer from '@/components/livestream/ivs-player';
 import { PartyChat } from '@/components/stage/party-chat';
 import { Eyebrow, primaryButton, StagePill } from '@/components/stage/primitives';
-import { getViewer } from '@/components/stage/server';
+import { getActiveTier, getViewer } from '@/components/stage/server';
 import { LocalTime } from '@/components/stage/time';
 import { prisma } from '@/lib/prisma';
-import { canViewStream, isTicketed, STREAM_ACCESS_SELECT } from '@/lib/stream-access';
+import { canViewStream, isTicketed, parseTierIds, STREAM_ACCESS_SELECT } from '@/lib/stream-access';
 
 export const dynamic = 'force-dynamic';
 
@@ -48,6 +48,12 @@ export default async function StreamPage({ params }: StreamPageProps) {
 
   const canView = await canViewStream(viewer.userId, stream);
   if (!canView && isTicketed(stream)) redirect(`/parties/${stream.id}`);
+
+  // The membership that lets this viewer in, which may not be the artist's usual one.
+  const tierIds = parseTierIds(stream.tierIds);
+  const tier = canView
+    ? null
+    : await getActiveTier(stream.artistId, tierIds.length > 0 ? tierIds : undefined);
 
   const live = stream.status === 'LIVE';
   const ended = stream.status === 'ENDED';
@@ -113,14 +119,18 @@ export default async function StreamPage({ params }: StreamPageProps) {
           <div className='mt-8 max-w-xl rounded-media border border-stage-line bg-stage-surface p-6'>
             <p className='text-lg font-semibold text-stage-text'>This party is for members</p>
             <p className='mt-2 text-stage-muted'>
-              {viewer.signedIn
-                ? `Join ${artist.displayName}'s membership to come in.`
-                : 'Sign in with your member account, or join to come in.'}
+              {!tier
+                ? `${artist.displayName} is not taking new members for it right now.`
+                : viewer.signedIn
+                  ? `Join ${artist.displayName}'s ${tier.name} membership to come in.`
+                  : `Sign in with your member account, or join ${tier.name} to come in.`}
             </p>
             <div className='mt-6 flex flex-wrap items-center gap-5'>
-              <Link href={`/membership/${artist.id}`} className={primaryButton}>
-                See the membership
-              </Link>
+              {tier && (
+                <Link href={`/membership/${artist.id}?tier=${tier.id}`} className={primaryButton}>
+                  See the membership
+                </Link>
+              )}
               {!viewer.signedIn && (
                 <Link
                   href={`/auth/signin?callbackUrl=/stream/${stream.id}`}

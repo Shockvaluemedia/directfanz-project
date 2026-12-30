@@ -15,7 +15,10 @@ export interface ManagedParty {
   access: PartyAccess;
   price: number | null;
   tierIds: string[];
+  /** Paid tickets. */
   ticketsSold: number;
+  /** Someone holds a ticket or is paying for one, so it is canceled, not deleted. */
+  hasHeldTickets: boolean;
   viewers: number;
 }
 
@@ -35,12 +38,17 @@ export async function getArtistParties(artistId: string): Promise<ManagedParty[]
   });
   const tickets = rows.length
     ? await prisma.purchases.groupBy({
-        by: ['itemId'],
-        where: { ...heldTickets(rows.map(row => row.id)), status: 'PAID' },
+        by: ['itemId', 'status'],
+        where: heldTickets(rows.map(row => row.id)),
         _count: { _all: true },
       })
     : [];
-  const sold = new Map(tickets.map(ticket => [ticket.itemId, ticket._count._all]));
+  const held = new Set(tickets.map(ticket => ticket.itemId));
+  const sold = new Map(
+    tickets
+      .filter(ticket => ticket.status === 'PAID')
+      .map(ticket => [ticket.itemId, ticket._count._all])
+  );
 
   return rows.map(row => ({
     id: row.id,
@@ -52,6 +60,7 @@ export async function getArtistParties(artistId: string): Promise<ManagedParty[]
     price: isTicketed(row) ? Number(row.paymentAmount) : null,
     tierIds: parseTierIds(row.tierIds),
     ticketsSold: sold.get(row.id) ?? 0,
+    hasHeldTickets: held.has(row.id),
     viewers: row._count.stream_viewers,
   }));
 }
