@@ -32,7 +32,7 @@ export async function POST(request: NextRequest) {
   if (!isStripeWebhookConfigured()) {
     return NextResponse.json({ error: 'Stripe webhook not configured' }, { status: 500 });
   }
-  
+
   try {
     const body = await request.text();
     const headersList = await headers();
@@ -318,7 +318,6 @@ async function handleCheckoutSessionCompleted(
         text: `Thank you for subscribing!\n\nYou are now subscribed to ${artist.displayName}'s ${tier.name} tier.\n\nYou now have access to exclusive content from ${artist.displayName}.\n\nVisit ${artist.displayName}'s page: ${process.env.NEXT_PUBLIC_APP_URL}/artist/${artistId}`,
       });
     }
-
   } catch (error) {
     // Re-throw so POST returns a non-2xx and Stripe retries the delivery.
     console.error('checkout.session.completed handler failed:', error);
@@ -385,7 +384,12 @@ async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
 
       // Update artist earnings
       const amount = invoice.amount_paid / 100; // Convert from cents
-      const platformFee = amount * PLATFORM_FEE_RATE;
+      // The fee Stripe took. A subscription keeps the rate it was started with, which can
+      // differ from the artist's plan today.
+      const platformFee =
+        invoice.application_fee_amount != null
+          ? invoice.application_fee_amount / 100
+          : amount * PLATFORM_FEE_RATE;
       const artistEarnings = amount - platformFee;
 
       await prisma.artists.update({
@@ -396,7 +400,6 @@ async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
           },
         },
       });
-
     }
   } catch (error) {
     console.error('invoice.payment_succeeded handler failed:', error);
@@ -475,7 +478,6 @@ async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
             `Manage your subscriptions: ${process.env.NEXT_PUBLIC_APP_URL}/dashboard/fan/subscriptions`,
         });
       }
-
     }
   } catch (error) {
     console.error('invoice.payment_failed handler failed:', error);
@@ -499,7 +501,6 @@ async function handleSubscriptionUpdated(subscription: Stripe.Subscription) {
           updatedAt: new Date(),
         },
       });
-
     }
   } catch (error) {
     console.error('customer.subscription.updated handler failed:', error);
