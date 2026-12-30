@@ -811,12 +811,13 @@ export async function handlePurchaseChargeRefunded(
     : null);
   if (!purchase || !belongsToAccount(purchase, connectedAccountId)) return;
   if (purchase.seeReleaseId) {
-    // A review order (for example PAYMENT_MISMATCH) may have charged a different amount
-    // than the purchase; refunds are checked against the actual charge.
+    // An order routed to review (for example PAYMENT_MISMATCH) may have charged a
+    // different amount than the purchase, also after it moved on to REFUNDED; refunds
+    // are checked against the actual charge. Paid orders never carry a reviewReason.
     checkRefundAmount(
       charge.amount_refunded,
       charge.refunded,
-      purchase.status === PURCHASE_STATUS.REVIEW ? charge.amount : decimalToCents(purchase.amount)
+      purchase.reviewReason ? charge.amount : decimalToCents(purchase.amount)
     );
   }
 

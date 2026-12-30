@@ -437,6 +437,22 @@ export async function reserveDropUnit(
   expectedOffer?: DropOffer,
   db: Pick<typeof prisma, '$executeRaw'> = prisma
 ): Promise<boolean> {
+  if (expectedOffer) {
+    // Lock the drop first, then read its media in a later statement. Under READ
+    // COMMITTED a subquery in the UPDATE would keep the statement's original
+    // snapshot and could approve media an artist replaced while we waited.
+    return prisma.$transaction(async tx => {
+      const locked = await tx.$queryRaw<{ price: unknown }[]>`
+        SELECT ROUND("price" * 100)::int AS price FROM "drops" WHERE "id" = ${dropId} FOR UPDATE`;
+      if (!locked.length || Number(locked[0].price) !== expectedOffer.priceCents) return false;
+      const media = await tx.drop_content.findMany({
+        where: { dropId },
+        select: { contentId: true },
+      });
+      if (dropContentKey(media.map(row => row.contentId)) !== expectedOffer.contentKey) return false;
+      return reserveDropUnit(dropId, presale, undefined, tx);
+    });
+  }
   // Prisma stores UTC wall times in TIMESTAMP(3) columns but binds Date as
   // timestamptz. Normalize both inputs explicitly, including across DST.
   // Advance the version even for two changes within the same millisecond.
@@ -449,11 +465,6 @@ export async function reserveDropUnit(
       AND "status" = 'PUBLISHED'
       AND ("startsAt" <= clock.utc_now
         OR (${presale} AND "presaleStartsAt" IS NOT NULL AND "presaleStartsAt" <= clock.utc_now))
-      AND (${expectedOffer === undefined}
-        OR (ROUND("price" * 100) = ${expectedOffer?.priceCents ?? 0}
-          AND COALESCE((SELECT string_agg(dc."contentId", ',' ORDER BY dc."contentId")
-                        FROM "drop_content" dc WHERE dc."dropId" = "drops"."id"), '')
-            = ${expectedOffer?.contentKey ?? ''}))
       AND ("endsAt" IS NULL OR "endsAt" > clock.utc_now)
       AND ("quantityLimit" IS NULL OR "soldCount" + "reservedCount" < "quantityLimit")
   `;

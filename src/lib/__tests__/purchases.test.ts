@@ -406,6 +406,7 @@ describe('purchase webhook handlers on a Connect account', () => {
       seeReleaseId: 'rel_synthetic',
       amount: 10,
       status: 'REVIEW',
+      reviewReason: 'PAYMENT_MISMATCH',
     });
 
     await handlePurchaseChargeRefunded(
@@ -417,6 +418,23 @@ describe('purchase webhook handlers on a Connect account', () => {
       where: { id: 'pur_1', status: 'REVIEW' },
       data: expect.objectContaining({ status: 'REFUNDED' }),
     });
+  });
+
+  it('accepts a redelivered refund for a mismatched order that is already refunded', async () => {
+    db.purchases.findUnique.mockResolvedValue({
+      ...onArtistAccount,
+      seeReleaseId: 'rel_synthetic',
+      amount: 10,
+      status: 'REFUNDED',
+      reviewReason: 'PAYMENT_MISMATCH',
+    });
+
+    await expect(
+      handlePurchaseChargeRefunded(
+        { refunded: true, amount: 1500, amount_refunded: 1500, payment_intent: 'pi_test_1' } as any,
+        'acct_artist'
+      )
+    ).resolves.toBeUndefined();
   });
 
   it('refunds a purchase when the event comes from its own account', async () => {
