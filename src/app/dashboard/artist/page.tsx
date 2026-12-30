@@ -1,57 +1,48 @@
-'use client';
+import type { Metadata } from 'next';
+import { getServerSession } from 'next-auth';
+import { redirect } from 'next/navigation';
+import { ArtistHome, type ArtistTool } from '@/components/stage/artist-home';
+import { getArtistOverview } from '@/lib/artist-overview';
+import { authOptions } from '@/lib/auth';
+import { isFeatureParked } from '@/lib/parked-features';
 
-import { useSession } from 'next-auth/react';
-import { useRouter } from 'next/navigation';
-import { useEffect } from 'react';
-import ArtistDashboard from "@/components/dashboard/artist-dashboard";
-import { LoadingSpinner } from '@/components/ui/loading';
-import { ClientOnly } from '@/components/ui/ClientOnly';
+export const dynamic = 'force-dynamic';
+export const metadata: Metadata = { title: 'Artist dashboard | DirectFanz' };
 
-export default function ArtistDashboardPage() {
-  const { data: session, status } = useSession();
-  const router = useRouter();
+function toolsFor(artistId: string): ArtistTool[] {
+  const tool = (href: string, label: string, note: string) => ({ href, label, note });
+  return [
+    tool('/dashboard/artist/content', 'Content', 'Edit, hide or remove what you uploaded'),
+    tool('/dashboard/artist/drops', 'Drops', 'Sell a single, an EP or a bundle'),
+    tool('/dashboard/artist/tiers', 'Memberships', 'Set your prices and what members get'),
+    tool('/dashboard/artist/livestreams', 'Listening parties', 'Schedule a live stream'),
+    ...(isFeatureParked('events')
+      ? []
+      : [tool('/dashboard/artist/events', 'Live shows', 'Sell tickets and check fans in')]),
+    ...(isFeatureParked('discussions')
+      ? []
+      : [tool(`/board/${artistId}`, 'Fan board', 'Talk with your members')]),
+    ...(isFeatureParked('campaigns')
+      ? []
+      : [tool('/dashboard/artist/campaigns', 'Campaigns', 'Run a fan challenge')]),
+    tool('/messages', 'Messages', 'Chat with your fans'),
+    tool('/dashboard/artist/analytics', 'Analytics', 'Members, sales and views over time'),
+    tool('/dashboard/artist/reports', 'Release report', 'Sales, costs and profit for each drop'),
+    tool('/settings', 'Settings', 'Your profile, password and notifications'),
+  ];
+}
 
-  useEffect(() => {
-    if (status === 'loading') return; // Still loading
-
-    if (!session) {
-      router.push('/auth/signin');
-      return;
-    }
-
-    if (session.user.role !== 'ARTIST') {
-      router.push('/dashboard/fan');
-      return;
-    }
-  }, [session, status, router]);
-
-  if (status === 'loading') {
-    return (
-      <div className='min-h-screen flex items-center justify-center'>
-        <div className='flex flex-col items-center'>
-          <LoadingSpinner size='lg' />
-          <p className='mt-3 text-sm text-gray-600'>Loading dashboard...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!session || session.user.role !== 'ARTIST') {
-    return null; // Router will redirect
-  }
+export default async function ArtistDashboardPage() {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) redirect('/auth/signin?callbackUrl=/dashboard/artist');
+  if (session.user.role !== 'ARTIST') redirect('/dashboard');
 
   return (
-    <ClientOnly
-      fallback={
-        <div className='min-h-screen flex items-center justify-center'>
-          <div className='flex flex-col items-center'>
-            <LoadingSpinner size='lg' />
-            <p className='mt-3 text-sm text-gray-600'>Loading dashboard...</p>
-          </div>
-        </div>
-      }
-    >
-      <ArtistDashboard />
-    </ClientOnly>
+    <ArtistHome
+      artistId={session.user.id}
+      name={session.user.name ?? 'Welcome back'}
+      overview={await getArtistOverview(session.user.id)}
+      tools={toolsFor(session.user.id)}
+    />
   );
 }

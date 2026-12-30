@@ -12,8 +12,9 @@ const updateContentSchema = z.object({
   title: z.string().min(1, 'Title is required').max(200, 'Title too long').optional(),
   description: z.string().optional(),
   tags: z.array(z.string()).optional(),
+  // Who can open it. Members-only content names the memberships that unlock it.
+  visibility: z.enum(['PUBLIC', 'PRIVATE', 'SUBSCRIBERS_ONLY']).optional(),
   tierIds: z.array(z.string()).optional(),
-  isPublic: z.boolean().optional(),
   thumbnailUrl: fileUrlField().optional(),
 });
 
@@ -94,6 +95,18 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
       );
     }
 
+    if (validatedData.visibility === 'SUBSCRIBERS_ONLY' && !validatedData.tierIds?.length) {
+      return NextResponse.json(
+        {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Choose at least one membership that unlocks this',
+          },
+        },
+        { status: 400 }
+      );
+    }
+
     // Verify that specified tiers belong to the artist
     if (validatedData.tierIds && validatedData.tierIds.length > 0) {
       const tierCount = await prisma.tiers.count({
@@ -117,12 +130,12 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
     }
 
     // Update content
-    const updateData: any = {};
+    const updateData: any = { updatedAt: new Date() };
 
     if (validatedData.title !== undefined) updateData.title = validatedData.title;
     if (validatedData.description !== undefined) updateData.description = validatedData.description;
-    if (validatedData.tags !== undefined) updateData.tags = validatedData.tags;
-    if (validatedData.isPublic !== undefined) updateData.isPublic = validatedData.isPublic;
+    if (validatedData.tags !== undefined) updateData.tags = JSON.stringify(validatedData.tags);
+    if (validatedData.visibility !== undefined) updateData.visibility = validatedData.visibility;
     if (validatedData.thumbnailUrl !== undefined) {
       const refError = storageRefOwnershipError(validatedData.thumbnailUrl, session.user.id);
       if (refError) {
@@ -135,9 +148,13 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
     }
 
     // Handle tier updates
-    if (validatedData.tierIds !== undefined) {
+    const tierIds =
+      validatedData.visibility && validatedData.visibility !== 'SUBSCRIBERS_ONLY'
+        ? [] // A membership must not keep unlocking something made private.
+        : validatedData.tierIds;
+    if (tierIds !== undefined) {
       updateData.tiers = {
-        set: validatedData.tierIds.map(id => ({ id })),
+        set: tierIds.map(id => ({ id })),
       };
     }
 
@@ -210,13 +227,24 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ id
 
     // The pilot media trigger rejects the row after the fact. Refuse, and keep the object,
     // while a checkout can still insert an order against this drop.
-    const removed = await deleteUnlockedContent(params.id);
+    const removed = await deleteUnlockedContent(params.id, { keepSold: true });
     if (removed === 'locked') {
       return NextResponse.json(
         {
           error: {
             code: 'CONFLICT',
             message: 'This recording is locked by a release order',
+          },
+        },
+        { status: 409 }
+      );
+    }
+    if (removed === 'sold') {
+      return NextResponse.json(
+        {
+          error: {
+            code: 'CONFLICT',
+            message: 'Fans have bought a drop with this in it, so it has to stay available to them',
           },
         },
         { status: 409 }
