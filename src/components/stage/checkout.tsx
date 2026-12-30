@@ -68,10 +68,19 @@ function useCheckout(request: CheckoutRequest) {
 }
 
 /** What a visitor who can't buy yet sees in place of the button. */
-function ViewerGate({ viewer, verb }: { viewer: StageViewer; verb: string }) {
+function ViewerGate({
+  viewer,
+  verb,
+  query = '',
+}: {
+  viewer: StageViewer;
+  verb: string;
+  /** What the page needs to show the same thing after signing in. */
+  query?: string;
+}) {
   const pathname = usePathname();
   if (!viewer.signedIn) {
-    const callback = encodeURIComponent(pathname ?? '/community');
+    const callback = encodeURIComponent(`${pathname ?? '/community'}${query}`);
     return (
       <div className='grid gap-2 sm:grid-cols-2'>
         <Link href={`/auth/signin?callbackUrl=${callback}`} className={primaryButton}>
@@ -294,7 +303,8 @@ export function MembershipJoinButton({
   className?: string;
 }) {
   const { pending, error, go } = useCheckout({ kind: 'membership', tierId });
-  if (!viewer.signedIn || !viewer.isFan) return <ViewerGate viewer={viewer} verb='join' />;
+  if (!viewer.signedIn || !viewer.isFan)
+    return <ViewerGate viewer={viewer} verb='join' query={`?tier=${tierId}`} />;
   return (
     <div className={clsx('space-y-3', className)}>
       <button

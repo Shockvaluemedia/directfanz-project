@@ -5,7 +5,14 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { TierOption } from '@/lib/artist-content';
 import type { ManagedParty, PartyAccess } from '@/lib/artist-parties';
-import { Field, fieldClass, fromLocalInput, readError, smallButton, toLocalInput } from './content-fields';
+import {
+  Field,
+  fieldClass,
+  fromLocalInput,
+  readError,
+  smallButton,
+  toLocalInput,
+} from './content-fields';
 import { formatMoney, primaryButton, StagePill } from './primitives';
 import { LocalTime } from './time';
 
@@ -23,7 +30,8 @@ async function call(url: string, method: 'POST' | 'PUT' | 'DELETE', body?: unkno
     headers: { 'Content-Type': 'application/json' },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  if (!response.ok) throw new Error(await readError(response, 'That did not save. Please try again.'));
+  if (!response.ok)
+    throw new Error(await readError(response, 'That did not save. Please try again.'));
   return response.json();
 }
 
@@ -115,9 +123,7 @@ function PartyForm({
                 checked={access === option.value}
                 onChange={() => {
                   setAccess(option.value);
-                  setTierIds(
-                    option.value === 'MEMBERS' && tiers.length === 1 ? [tiers[0].id] : []
-                  );
+                  setTierIds(option.value === 'MEMBERS' && tiers.length === 1 ? [tiers[0].id] : []);
                 }}
                 className='mt-0.5 h-4 w-4 accent-stage-pulse'
               />
@@ -160,7 +166,10 @@ function PartyForm({
           </legend>
           <div className='mt-1 flex flex-wrap gap-x-6'>
             {tiers.map(tier => (
-              <label key={tier.id} className='flex min-h-11 items-center gap-2 text-sm text-stage-text'>
+              <label
+                key={tier.id}
+                className='flex min-h-11 items-center gap-2 text-sm text-stage-text'
+              >
                 <input
                   type='checkbox'
                   checked={tierIds.includes(tier.id)}
@@ -243,14 +252,18 @@ export function PartyManager({ parties, tiers }: { parties: ManagedParty[]; tier
     if (message) router.refresh();
   };
 
-  // A party with tickets is canceled, so its fans can still see what happened.
+  // A live party is ended, for when its broadcast page was closed first. One with
+  // tickets is canceled, so its fans can still see what happened.
   const stop = async (party: ManagedParty) => {
     setBusy(true);
     setNotice(null);
     setError(null);
     try {
       const url = `/api/livestream/${party.id}`;
-      if (party.hasHeldTickets) {
+      if (party.status === 'LIVE') {
+        await call(url, 'PUT', { status: 'ENDED' });
+        done(`${party.title} is over.`);
+      } else if (party.hasHeldTickets) {
         await call(url, 'PUT', { status: 'CANCELLED' });
         done(`${party.title} is canceled.`);
       } else {
@@ -316,6 +329,7 @@ export function PartyManager({ parties, tiers }: { parties: ManagedParty[]; tier
                 </li>
               );
             const upcoming = party.status === 'SCHEDULED';
+            const live = party.status === 'LIVE';
             const cancels = party.hasHeldTickets;
             return (
               <li
@@ -346,9 +360,11 @@ export function PartyManager({ parties, tiers }: { parties: ManagedParty[]; tier
                 {asking === party.id ? (
                   <div className='mt-5'>
                     <p className='text-sm text-stage-text'>
-                      {cancels
-                        ? 'Cancel this party? You will need to refund any paid tickets from your Stripe dashboard.'
-                        : "Delete this party? It can't be brought back."}
+                      {live
+                        ? 'End this party? Stop your broadcast first if it is still running.'
+                        : cancels
+                          ? 'Cancel this party? You will need to refund any paid tickets from your Stripe dashboard.'
+                          : "Delete this party? It can't be brought back."}
                     </p>
                     <div className='mt-3 flex flex-wrap gap-3'>
                       <button
@@ -357,7 +373,7 @@ export function PartyManager({ parties, tiers }: { parties: ManagedParty[]; tier
                         onClick={() => void stop(party)}
                         className='inline-flex min-h-11 items-center rounded-control border border-stage-ember/50 px-4 text-sm font-semibold text-stage-ember disabled:opacity-50'
                       >
-                        {cancels ? 'Cancel the party' : 'Delete it'}
+                        {live ? 'End the party' : cancels ? 'Cancel the party' : 'Delete it'}
                       </button>
                       <button type='button' onClick={() => setAsking(null)} className={smallButton}>
                         Keep it
@@ -376,19 +392,29 @@ export function PartyManager({ parties, tiers }: { parties: ManagedParty[]; tier
                       </a>
                     )}
                     <Link
-                      href={party.access === 'TICKET' ? `/parties/${party.id}` : `/stream/${party.id}`}
+                      href={
+                        party.access === 'TICKET' ? `/parties/${party.id}` : `/stream/${party.id}`
+                      }
                       className={smallButton}
                     >
                       See its page
                     </Link>
                     {upcoming && (
-                      <button type='button' onClick={() => setOpen(party.id)} className={smallButton}>
+                      <button
+                        type='button'
+                        onClick={() => setOpen(party.id)}
+                        className={smallButton}
+                      >
                         Edit
                       </button>
                     )}
-                    {(upcoming || (party.status !== 'LIVE' && !cancels)) && (
-                      <button type='button' onClick={() => setAsking(party.id)} className={smallButton}>
-                        {cancels ? 'Cancel party' : 'Delete'}
+                    {(upcoming || live || !cancels) && (
+                      <button
+                        type='button'
+                        onClick={() => setAsking(party.id)}
+                        className={smallButton}
+                      >
+                        {live ? 'End party' : cancels ? 'Cancel party' : 'Delete'}
                       </button>
                     )}
                   </div>

@@ -32,7 +32,8 @@ export function PartyChat({ streamId, signedIn, status: initialStatus }: PartyCh
   const list = useRef<HTMLOListElement>(null);
   // New messages are taken only while the party is live.
   const live = status === 'LIVE';
-  const over = status === 'ENDED' || status === 'CANCELLED';
+  const canceled = status === 'CANCELLED';
+  const over = status === 'ENDED' || canceled;
   const url = `/api/livestream/${streamId}/chat`;
 
   const load = useCallback(async () => {
@@ -49,7 +50,8 @@ export function PartyChat({ streamId, signedIn, status: initialStatus }: PartyCh
 
   useEffect(() => {
     void load();
-    if (over) return;
+    // An ended party is still checked: a broadcast that dropped can come back.
+    if (canceled) return;
     const timer = setInterval(
       () => {
         if (!document.hidden) void load();
@@ -57,7 +59,7 @@ export function PartyChat({ streamId, signedIn, status: initialStatus }: PartyCh
       live ? LIVE_POLL_MS : WAITING_POLL_MS
     );
     return () => clearInterval(timer);
-  }, [load, live, over]);
+  }, [load, live, canceled]);
 
   // Keep the newest message in view, moving only the chat and not the page.
   const newest = messages?.at(-1)?.id;
