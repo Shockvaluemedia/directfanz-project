@@ -33,6 +33,17 @@ export default async function ArtistContentPage({ searchParams }: ArtistContentP
     getArtistTiers(session.user.id),
   ]);
 
+  const pageCount = Math.ceil(total / CONTENT_PAGE_SIZE);
+  // Deleting the last item on a page leaves its address past the end.
+  if (page > 1 && page > pageCount) {
+    const params = new URLSearchParams({
+      ...(search ? { q: search } : {}),
+      ...(type ? { type } : {}),
+      page: String(Math.max(1, pageCount)),
+    });
+    redirect(`/dashboard/artist/content?${params}`);
+  }
+
   return (
     <ContentManager
       items={items}
@@ -41,7 +52,7 @@ export default async function ArtistContentPage({ searchParams }: ArtistContentP
       search={search}
       type={type ?? ''}
       page={page}
-      pageCount={Math.ceil(total / CONTENT_PAGE_SIZE)}
+      pageCount={pageCount}
     />
   );
 }

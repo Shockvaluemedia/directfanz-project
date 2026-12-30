@@ -72,6 +72,12 @@ function DropForm({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const locked = drop?.locked ?? false;
+  // Something already in the drop can have been made free or taken down since.
+  // It stays listed so the artist can take it out.
+  const unsellable = locked
+    ? []
+    : (drop?.items ?? []).filter(item => !sellable.some(option => option.id === item.id));
+  const unsellableIds = unsellable.map(item => item.id);
   const set = (key: keyof typeof form) => (event: { target: { value: string } }) =>
     setForm(current => ({ ...current, [key]: event.target.value }));
 
@@ -132,7 +138,7 @@ function DropForm({
       <fieldset disabled={locked}>
         <legend className='text-sm font-medium text-stage-text'>What fans get</legend>
         <ul className='mt-1.5 max-h-72 divide-y divide-stage-line overflow-y-auto rounded-control border border-stage-line-strong'>
-          {(locked && drop ? drop.items : sellable).map(item => (
+          {(locked && drop ? drop.items : [...unsellable, ...sellable]).map(item => (
             <li key={item.id}>
               <label className='flex min-h-11 items-center gap-3 px-3 py-2 text-sm text-stage-text'>
                 <input
@@ -148,7 +154,11 @@ function DropForm({
                   className='h-4 w-4 accent-stage-pulse'
                 />
                 <span className='min-w-0 flex-1 truncate'>{item.title}</span>
-                <span className='text-stage-subtle'>{item.type.toLowerCase()}</span>
+                {unsellableIds.includes(item.id) ? (
+                  <span className='text-stage-ember'>free or removed, take it out</span>
+                ) : (
+                  <span className='text-stage-subtle'>{item.type.toLowerCase()}</span>
+                )}
               </label>
             </li>
           ))}
