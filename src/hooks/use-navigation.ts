@@ -149,7 +149,7 @@ export function useNavigationItems() {
     return [
       {
         name: 'Profile Settings',
-        href: '/profile/settings',
+        href: '/settings',
         icon: 'UserIcon',
       },
       {

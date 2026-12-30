@@ -41,7 +41,7 @@ export async function POST(request: NextRequest) {
       // Check if recipient exists and has appropriate role
       const recipient = await prisma.users.findUnique({
         where: { id: recipientId },
-        select: { id: true, displayName: true, role: true, notificationPreferences: true },
+        select: { id: true, displayName: true, role: true },
       });
 
       if (!recipient) {
@@ -76,23 +76,15 @@ export async function POST(request: NextRequest) {
       });
 
       // Send notification to recipient
-      if (recipient.notificationPreferences) {
-        const prefs = recipient.notificationPreferences as any;
-        if (prefs.messages !== false) {
-          await sendNotification({
-            userId: recipientId,
-            type: 'new_message',
-            title: 'New message',
-            message: `You have a new message from ${req.user.name || 'someone you know'}`,
-            data: {
-              senderId: req.user.id,
-              messageId: message.id,
-            },
-            channels: ['in_app'],
-            priority: 'medium',
-          });
-        }
-      }
+      await sendNotification({
+        userId: recipientId,
+        type: 'new_message',
+        title: 'New message',
+        message: `You have a new message from ${req.user.name || 'someone you know'}`,
+        data: { senderId: req.user.id, messageId: message.id },
+        channels: ['in_app'],
+        priority: 'medium',
+      });
 
       logger.info('Message sent', {
         senderId: req.user.id,

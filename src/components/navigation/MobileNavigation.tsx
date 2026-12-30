@@ -133,7 +133,7 @@ export function MobileNavigation({ isOpen, onClose }: MobileNavProps) {
     },
     {
       name: 'Settings',
-      href: '/profile/settings',
+      href: '/settings',
       icon: Settings,
       show: !!session,
     },

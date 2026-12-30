@@ -911,7 +911,7 @@ jest.mock('@/lib/notifications', () => ({
   DEFAULT_NOTIFICATION_PREFERENCES: {
     newContent: true,
     comments: true,
-    subscriptionUpdates: true,
+    billing: true,
   },
 }));
 

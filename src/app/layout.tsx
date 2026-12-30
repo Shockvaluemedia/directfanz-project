@@ -8,7 +8,7 @@ import { WebSocketClientProvider } from '@/components/providers/WebSocketClientP
 import { ToastProvider } from '@/components/ui/toast';
 // Temporarily disabled for debugging
 // import { generateCSP } from '@/lib/security'
-import GDPRConsent from '@/components/ui/gdpr-consent';
+import CookieNotice from '@/components/ui/cookie-notice';
 import StaticHeader from '@/components/navigation/StaticHeader';
 import StaticBreadcrumbs from '@/components/navigation/StaticBreadcrumbs';
 import ErrorBoundary from '@/components/ErrorBoundary';
@@ -57,7 +57,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 </div>
               </ErrorBoundary>
             </WebSocketClientProvider>
-            <GDPRConsent />
+            <CookieNotice />
           </ToastProvider>
         </AuthSessionProvider>
       </body>
