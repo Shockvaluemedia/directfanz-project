@@ -12,6 +12,7 @@ import {
   calculatePlatformFeeCents,
   createOneTimeCheckoutSession,
   createOrRetrieveCustomer,
+  stripe,
 } from '@/lib/stripe';
 import {
   confirmDropUnit,
@@ -828,7 +829,7 @@ export async function handlePurchaseChargeRefunded(
   }
 }
 
-/** A sale of ours on this account, or a refund kept until its checkout arrives. */
+/** A single purchase of ours on this account, whether or not its checkout has arrived yet. */
 async function isOurCharge(
   charge: Stripe.Charge,
   connectedAccountId?: string | null
@@ -841,12 +842,13 @@ async function isOurCharge(
   });
   if (purchase) return belongsToAccount(purchase, connectedAccountId);
   if (!connectedAccountId) return false;
-  const early = await prisma.see_early_refunds.findUnique({
-    where: {
-      stripeAccountId_paymentIntentId: { stripeAccountId: connectedAccountId, paymentIntentId },
-    },
-  });
-  return Boolean(early);
+  // The refund came before its checkout. Memberships on the same account carry a platform
+  // fee too, so only a checkout that names one of our purchases counts.
+  const { data } = await stripe.checkout.sessions.list(
+    { payment_intent: paymentIntentId, limit: 1 },
+    { stripeAccount: connectedAccountId }
+  );
+  return Boolean(data[0] && (await findPurchaseForSession(data[0], connectedAccountId)));
 }
 
 async function applyChargeRefund(

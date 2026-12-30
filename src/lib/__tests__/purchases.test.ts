@@ -3,6 +3,7 @@ jest.mock('@/lib/stripe', () => ({
   calculatePlatformFeeCents: (cents: number, rate = 0.1) => Math.round(cents * rate),
   createOrRetrieveCustomer: jest.fn(),
   createOneTimeCheckoutSession: jest.fn(),
+  stripe: { checkout: { sessions: { list: jest.fn() } } },
 }));
 
 jest.mock('@/lib/platform-fee-return', () => ({ returnPlatformFee: jest.fn() }));
@@ -13,7 +14,7 @@ import { prisma } from '@/lib/prisma';
 import { joinFanList } from '@/lib/fan-list';
 import { emitMarketingEvent } from '@/lib/marketing-events';
 import { returnPlatformFee } from '@/lib/platform-fee-return';
-import { createOneTimeCheckoutSession, createOrRetrieveCustomer } from '@/lib/stripe';
+import { createOneTimeCheckoutSession, createOrRetrieveCustomer, stripe } from '@/lib/stripe';
 import {
   createPurchaseCheckout,
   handlePurchaseChargeRefunded,
@@ -471,6 +472,37 @@ describe('purchase webhook handlers on a Connect account', () => {
       data: expect.objectContaining({ status: 'REFUNDED' }),
     });
     expect(db.artists.update).toHaveBeenCalled();
+  });
+
+  it('returns the fee on a refund that beats its checkout, but never a membership fee', async () => {
+    const refund = {
+      refunded: true,
+      amount: 1250,
+      amount_refunded: 1250,
+      payment_intent: 'pi_test_1',
+      application_fee: 'fee_1',
+    } as any;
+    const list = stripe.checkout.sessions.list as jest.Mock;
+    db.$transaction.mockResolvedValue(null);
+    db.purchases.findUnique.mockImplementation(async ({ where }: any) =>
+      where.id === 'pur_1' ? onArtistAccount : null
+    );
+
+    // A renewal has no checkout; a first membership payment has one without a purchase.
+    for (const data of [[], [session({ metadata: { tierId: 'tier_1' } })]]) {
+      list.mockResolvedValueOnce({ data });
+      await handlePurchaseChargeRefunded(refund, 'acct_artist');
+    }
+    list.mockResolvedValue({ data: [session()] });
+    await handlePurchaseChargeRefunded(refund, 'acct_someone_else');
+    expect(returnPlatformFee).not.toHaveBeenCalled();
+
+    await handlePurchaseChargeRefunded(refund, 'acct_artist');
+    expect(list).toHaveBeenLastCalledWith(
+      { payment_intent: 'pi_test_1', limit: 1 },
+      { stripeAccount: 'acct_artist' }
+    );
+    expect(returnPlatformFee).toHaveBeenCalledWith(refund);
   });
 
   it('refunds a mismatched pilot order in review against the amount actually charged', async () => {
