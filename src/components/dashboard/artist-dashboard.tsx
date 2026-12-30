@@ -231,7 +231,7 @@ export default function ArtistDashboard() {
       {
         title: 'Profile Settings',
         description: 'Update your profile',
-        href: '/profile/settings',
+        href: '/settings',
         icon: CogIcon,
         color: 'bg-gray-500',
         stats: 'Manage account',
@@ -590,7 +590,7 @@ export default function ArtistDashboard() {
             <span className='text-sm font-medium text-gray-900'>Subscription Tiers</span>
           </Link>
           <Link
-            href='/profile/settings'
+            href='/settings'
             className='flex items-center p-4 bg-gray-50 rounded-lg hover:bg-gray-100 transition-colors'
           >
             <CogIcon className='w-5 h-5 text-gray-600 mr-3' />

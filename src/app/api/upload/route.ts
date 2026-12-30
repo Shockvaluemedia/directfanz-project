@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import path from 'path';
 import fs from 'fs/promises';
 import { randomUUID } from 'crypto';
+import sharp from 'sharp';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
-import { processFile } from '@/lib/file-upload';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -74,55 +74,23 @@ export async function POST(request: NextRequest) {
           continue;
         }
 
-        // Create temp file with a server-generated name (no client input in path)
-        const tempDir = path.join(process.cwd(), 'uploads', 'temp');
-        await fs.mkdir(tempDir, { recursive: true });
-
-        const tempFileName = `${randomUUID()}${safeExt}`;
-        const tempFilePath = path.join(tempDir, tempFileName);
-
-        // Save file to temp location
-        const arrayBuffer = await file.arrayBuffer();
-        const buffer = Buffer.from(arrayBuffer);
-        await fs.writeFile(tempFilePath, buffer);
-
-        // Process the file
-        const processedFile = await processFile(tempFilePath, {
-          generateThumbnail: true,
-          optimizeImage: true,
-          extractMetadata: true
-        });
-
-        // Move to permanent storage
+        // Server-generated name: no client input in the path.
         const permanentDir = path.join(process.cwd(), 'uploads', 'content');
         await fs.mkdir(permanentDir, { recursive: true });
-
         const finalFileName = `${randomUUID()}${safeExt}`;
-        const finalFilePath = path.join(permanentDir, finalFileName);
+        const buffer = Buffer.from(await file.arrayBuffer());
 
-        if (processedFile.processedPath && processedFile.processedPath !== tempFilePath) {
-          // File was processed, move the processed version
-          await fs.rename(processedFile.processedPath, finalFilePath);
-        } else {
-          // File wasn't processed, move the original
-          await fs.rename(tempFilePath, finalFilePath);
-        }
-
-        // Handle thumbnail
-        let thumbnailUrl = null;
-        if (processedFile.thumbnailPath) {
+        // An image must decode as one; its small copy is made from it.
+        let thumbnailUrl: string | null = null;
+        if (file.type.startsWith('image/')) {
           const thumbnailFileName = `thumb-${finalFileName}`;
-          const thumbnailFinalPath = path.join(permanentDir, thumbnailFileName);
-          await fs.rename(processedFile.thumbnailPath, thumbnailFinalPath);
+          await sharp(buffer)
+            .rotate()
+            .resize(600, 600, { fit: 'inside', withoutEnlargement: true })
+            .toFile(path.join(permanentDir, thumbnailFileName));
           thumbnailUrl = `/api/files/content/${thumbnailFileName}`;
         }
-
-        // Clean up temp files
-        try {
-          await fs.unlink(tempFilePath);
-        } catch (error) {
-          // File might have been moved, ignore
-        }
+        await fs.writeFile(path.join(permanentDir, finalFileName), buffer);
 
         uploadResults.push({
           id: Math.random().toString(36).substring(2),
@@ -132,7 +100,6 @@ export async function POST(request: NextRequest) {
           size: file.size,
           url: `/api/files/content/${finalFileName}`,
           thumbnailUrl,
-          metadata: processedFile.metadata,
           success: true
         });
 

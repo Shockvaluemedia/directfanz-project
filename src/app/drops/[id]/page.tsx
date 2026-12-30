@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
 import { DROP_STATUS, toPublicDrop } from '@/lib/drops';
 import { hasPaidPurchase } from '@/lib/purchases';
+import { getDropItems } from '@/lib/fan-library';
 import { DropView } from '@/components/stage/drop-view';
 import {
   getActiveTier,
@@ -56,6 +57,8 @@ export default async function DropPage({ params }: DropPageProps) {
     getDropMedia([drop.id]),
   ]);
 
+  const items = owned ? await getDropItems(drop.id) : [];
+
   return (
     <DropView
       drop={toStageDrop(
@@ -68,6 +71,7 @@ export default async function DropPage({ params }: DropPageProps) {
       artistAvatar={artist?.avatar ?? null}
       viewer={{ signedIn: viewer.signedIn, isFan: viewer.isFan, isMember }}
       owned={owned}
+      items={items}
       tier={tier}
     />
   );

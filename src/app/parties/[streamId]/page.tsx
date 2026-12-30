@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
 import { getParty } from '@/lib/parties';
 import { PartyView } from '@/components/stage/party-view';
@@ -26,7 +26,15 @@ export default async function PartyPage({ params }: PartyPageProps) {
   const { streamId } = await params;
   const viewer = await getViewer();
   const party = await getParty(streamId, viewer.userId);
-  if (!party) notFound();
+  if (!party) {
+    // One that was made free has only its room, which checks who may enter.
+    const free = await prisma.live_streams.findUnique({
+      where: { id: streamId },
+      select: { id: true },
+    });
+    if (free) redirect(`/stream/${free.id}`);
+    notFound();
+  }
 
   const artist = await prisma.users.findUnique({
     where: { id: party.artist.id },

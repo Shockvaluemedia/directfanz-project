@@ -11,14 +11,18 @@ export const STAGE_PREFIXES = [
   '/board',
   '/events',
   '/pricing',
+  '/settings',
   '/admin/dashboard',
   '/admin/moderation',
   '/admin/analytics',
   '/design-preview',
 ];
 
+/** Stage pages whose sub-pages are still light. */
+const STAGE_PAGES = ['/', '/dashboard/fan', '/discover', '/streams'];
+
 export function isStagePath(pathname: string | null | undefined): boolean {
   if (!pathname) return false;
-  if (pathname === '/') return true;
+  if (STAGE_PAGES.includes(pathname)) return true;
   return STAGE_PREFIXES.some(prefix => pathname === prefix || pathname.startsWith(prefix + '/'));
 }

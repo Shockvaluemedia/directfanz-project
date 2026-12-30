@@ -1,23 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { z } from 'zod';
+import { authOptions } from '@/lib/auth';
 
 import {
   getUserNotificationPreferences,
   updateUserNotificationPreferences,
-  NotificationPreferences,
 } from '@/lib/notifications';
 
 // Validation schema for notification preferences
-const notificationPreferencesSchema = z.object({
-  newContent: z.boolean().optional(),
-  comments: z.boolean().optional(),
-  subscriptionUpdates: z.boolean().optional(),
-});
+const notificationPreferencesSchema = z
+  .object({
+    newContent: z.boolean().optional(),
+    comments: z.boolean().optional(),
+    billing: z.boolean().optional(),
+  })
+  .strict();
 
 // GET /api/user/notifications/preferences
 export async function GET(request: NextRequest) {
-  const session = await getServerSession();
+  const session = await getServerSession(authOptions);
 
   if (!session?.user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -37,7 +39,7 @@ export async function GET(request: NextRequest) {
 
 // PUT /api/user/notifications/preferences
 export async function PUT(request: NextRequest) {
-  const session = await getServerSession();
+  const session = await getServerSession(authOptions);
 
   if (!session?.user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -52,7 +54,7 @@ export async function PUT(request: NextRequest) {
     // Update preferences
     const updatedPreferences = await updateUserNotificationPreferences(
       session.user.id,
-      validatedData as Partial<NotificationPreferences>
+      validatedData
     );
 
     return NextResponse.json({ preferences: updatedPreferences });

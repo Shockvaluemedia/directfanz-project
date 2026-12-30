@@ -371,7 +371,7 @@ export async function sendBillingReminders(): Promise<number> {
       try {
         const reminderFan = (subscription as any).users;
         const reminderTier = (subscription as any).tiers;
-        if (reminderFan?.email && reminderFan?.notificationPreferences) {
+        if (reminderFan?.email) {
           const prefs = reminderFan.notificationPreferences as any;
           if (prefs?.billing !== false) {
             await sendEmail({
@@ -534,7 +534,7 @@ export async function processScheduledTierChanges(): Promise<BillingCycleEvent[]
         });
 
         // Send notification to fan
-        if (subscription.users.email && subscription.users.notificationPreferences) {
+        if (subscription.users.email) {
           const prefs = subscription.users.notificationPreferences as any;
           if (prefs?.billing !== false) {
             await sendEmail({

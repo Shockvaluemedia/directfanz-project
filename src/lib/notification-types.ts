@@ -1,62 +1,29 @@
 // Shared notification types - safe for client and server imports
+
+/** The emails a member can turn off. Each one is checked where it is sent. */
 export interface NotificationPreferences {
-  email: {
-    enabled: boolean;
-    subscriptions: boolean;
-    payments: boolean;
-    messages: boolean;
-    content: boolean;
-    comments: boolean;
-    marketing: boolean;
-    security: boolean;
-  };
-  push: {
-    enabled: boolean;
-    subscriptions: boolean;
-    payments: boolean;
-    messages: boolean;
-    content: boolean;
-    comments: boolean;
-    system: boolean;
-  };
-  inApp: {
-    enabled: boolean;
-    all: boolean;
-  };
-  sms: {
-    enabled: boolean;
-    security: boolean;
-    payments: boolean;
-  };
+  /** An artist they support posted something new. */
+  newContent: boolean;
+  /** Someone commented on their content. */
+  comments: boolean;
+  /** Renewals, receipts and failed payments. */
+  billing: boolean;
 }
 
 export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
-  email: {
-    enabled: true,
-    subscriptions: true,
-    payments: true,
-    messages: true,
-    content: false,
-    comments: true,
-    marketing: false,
-    security: true,
-  },
-  push: {
-    enabled: true,
-    subscriptions: true,
-    payments: true,
-    messages: true,
-    content: false,
-    comments: true,
-    system: true,
-  },
-  inApp: {
-    enabled: true,
-    all: true,
-  },
-  sms: {
-    enabled: false,
-    security: true,
-    payments: false,
-  },
+  newContent: false,
+  comments: true,
+  billing: true,
 };
+
+/** Reads the stored JSON, filling in the default for anything missing or odd. */
+export function readNotificationPreferences(stored: unknown): NotificationPreferences {
+  const saved = (stored && typeof stored === 'object' ? stored : {}) as Record<string, unknown>;
+  const pick = (key: keyof NotificationPreferences) =>
+    typeof saved[key] === 'boolean' ? saved[key] : DEFAULT_NOTIFICATION_PREFERENCES[key];
+  return {
+    newContent: pick('newContent'),
+    comments: pick('comments'),
+    billing: pick('billing'),
+  };
+}

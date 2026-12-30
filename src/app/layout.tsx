@@ -8,7 +8,7 @@ import { WebSocketClientProvider } from '@/components/providers/WebSocketClientP
 import { ToastProvider } from '@/components/ui/toast';
 // Temporarily disabled for debugging
 // import { generateCSP } from '@/lib/security'
-import GDPRConsent from '@/components/ui/gdpr-consent';
+import CookieNotice from '@/components/ui/cookie-notice';
 import StaticHeader from '@/components/navigation/StaticHeader';
 import StaticBreadcrumbs from '@/components/navigation/StaticBreadcrumbs';
 import ErrorBoundary from '@/components/ErrorBoundary';
@@ -17,8 +17,9 @@ import ErrorBoundary from '@/components/ErrorBoundary';
 // const csp = generateCSP();
 
 export const metadata: Metadata = {
-  title: 'DirectFanz - Empower Your Creative Journey',
-  description: 'The ultimate creator platform for building meaningful fan connections and monetizing your content. Join thousands of creators earning directly from their audience.',
+  title: 'DirectFanz: music and film, straight from the artist',
+  description:
+    'Buy drops, join listening parties and support artists directly with a monthly membership.',
   // Temporarily disabled security headers for debugging
   // other: {
   //   'Content-Security-Policy': csp,
@@ -57,7 +58,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
                 </div>
               </ErrorBoundary>
             </WebSocketClientProvider>
-            <GDPRConsent />
+            <CookieNotice />
           </ToastProvider>
         </AuthSessionProvider>
       </body>

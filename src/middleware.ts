@@ -104,10 +104,7 @@ export async function middleware(request: NextRequest) {
     // full role authorization still happens in the pages and API routes.
     const PROTECTED_PAGE_PREFIXES = [
       '/dashboard',
-      '/profile',
       '/messages',
-      '/studio',
-      '/upload',
       '/settings',
       '/admin',
     ];
