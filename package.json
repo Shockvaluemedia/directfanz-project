@@ -119,6 +119,8 @@
     },
     "@typescript-eslint/typescript-estree": {
       "minimatch": "^9.0.9"
-    }
+    },
+    "es-toolkit": "^1.54.0",
+    "parse5": "^8.1.1"
   }
 }
