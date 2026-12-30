@@ -25,7 +25,10 @@ jest.mock('@/lib/prisma', () => {
 jest.mock('@/lib/stripe', () => ({ stripe: { subscriptions: { cancel: jest.fn() } } }));
 jest.mock('@/lib/email', () => ({ sendEmail: jest.fn() }));
 jest.mock('@/lib/ivs', () => ({ removeChannel: jest.fn() }));
-jest.mock('@/lib/storage', () => ({ deleteStoredFile: jest.fn() }));
+jest.mock('@/lib/storage', () => ({
+  ...jest.requireActual('@/lib/storage/refs'),
+  deleteStoredFile: jest.fn(),
+}));
 jest.mock('@/lib/companies', () => ({
   eraseCompanyPlaces: jest.fn(),
   lockCompany: jest.fn(),
@@ -78,7 +81,10 @@ beforeEach(() => {
   db.subscriptions.findMany.mockResolvedValue([]);
   db.gdpr_requests.updateMany.mockResolvedValue({ count: 1 });
   db.users.findUnique.mockResolvedValue({ role: 'FAN' });
-  db.users.findUniqueOrThrow.mockResolvedValue({ email: 'fan@example.test', avatar: 'me.png' });
+  db.users.findUniqueOrThrow.mockResolvedValue({
+    email: 'fan@example.test',
+    avatar: '/api/media/content/x/me.png',
+  });
   db.artists.findUnique.mockResolvedValue({ stripeAccountId: 'acct_1' });
   (sendEmail as jest.Mock).mockResolvedValue(undefined);
   (deleteStoredFile as jest.Mock).mockResolvedValue(undefined);
@@ -191,7 +197,7 @@ describe('a run', () => {
       avatar: null,
       bio: null,
     });
-    expect(deleteStoredFile).toHaveBeenCalledWith('me.png', 'u1');
+    expect(deleteStoredFile).toHaveBeenCalledWith('/api/media/content/x/me.png', 'u1');
     expect(db.gdpr_requests.updateMany.mock.calls.at(-1)[0].data.status).toBe('COMPLETED');
     expect((sendEmail as jest.Mock).mock.calls[0][0].to).toBe('fan@example.test');
   });
@@ -199,8 +205,8 @@ describe('a run', () => {
   it('keeps uploads that fans bought, and removes the files of the rest with their row', async () => {
     requests({ closed: ['a1'] });
     db.content.findMany.mockResolvedValue([
-      { id: 'sold', fileUrl: 'sold.mp3', thumbnailUrl: null },
-      { id: 'unsold', fileUrl: 'unsold.mp3', thumbnailUrl: null },
+      { id: 'sold', fileUrl: '/api/media/content/x/sold.mp3', thumbnailUrl: null },
+      { id: 'unsold', fileUrl: '/api/media/content/x/unsold.mp3', thumbnailUrl: null },
     ]);
     (deleteUnlockedContent as jest.Mock).mockImplementation(
       async (id, { keepSold, removeFiles }) => {
@@ -211,15 +217,15 @@ describe('a run', () => {
     );
     await runAccountDeletions(now);
     const files = (deleteStoredFile as jest.Mock).mock.calls.map(([file]) => file);
-    expect(files).toContain('unsold.mp3');
-    expect(files).not.toContain('sold.mp3');
+    expect(files).toContain('/api/media/content/x/unsold.mp3');
+    expect(files).not.toContain('/api/media/content/x/sold.mp3');
   });
 
   it('removes recordings, except of a party that fans paid to see', async () => {
     requests({ closed: ['a1'] });
     const party = (id: string) => ({
       id,
-      recordingUrl: `${id}.mp4`,
+      recordingUrl: `/api/media/content/x/${id}.mp4`,
       thumbnailUrl: null,
       stream_recordings: [],
     });
@@ -231,8 +237,8 @@ describe('a run', () => {
     );
     await runAccountDeletions(now);
     const files = (deleteStoredFile as jest.Mock).mock.calls.map(([file]) => file);
-    expect(files).toContain('free.mp4');
-    expect(files).not.toContain('paid.mp4');
+    expect(files).toContain('/api/media/content/x/free.mp4');
+    expect(files).not.toContain('/api/media/content/x/paid.mp4');
     expect(db.live_streams.update).toHaveBeenCalledTimes(1);
     expect(db.live_streams.update.mock.calls[0][0]).toMatchObject({
       where: { id: 'free' },
@@ -268,20 +274,25 @@ describe('a run', () => {
   it('removes files on both sides of a conversation, each as its sender', async () => {
     requests({ closed: ['u1'] });
     db.messages.findMany.mockResolvedValue([
-      { attachmentUrl: 'mine.png', senderId: 'u1' },
-      { attachmentUrl: 'theirs.png', senderId: 'u2' },
+      { attachmentUrl: '/api/media/content/x/mine.png', senderId: 'u1' },
+      { attachmentUrl: '/api/media/content/x/theirs.png', senderId: 'u2' },
     ]);
     await runAccountDeletions(now);
-    expect(deleteStoredFile).toHaveBeenCalledWith('mine.png', 'u1');
-    expect(deleteStoredFile).toHaveBeenCalledWith('theirs.png', 'u2');
+    expect(deleteStoredFile).toHaveBeenCalledWith('/api/media/content/x/mine.png', 'u1');
+    expect(deleteStoredFile).toHaveBeenCalledWith('/api/media/content/x/theirs.png', 'u2');
   });
 
   it('keeps a file that its sender also sent to someone else', async () => {
     requests({ closed: ['u1'] });
-    db.messages.findMany.mockResolvedValue([{ attachmentUrl: 'shared.png', senderId: 'u2' }]);
+    db.messages.findMany.mockResolvedValue([
+      { attachmentUrl: '/api/media/content/x/shared.png', senderId: 'u2' },
+    ]);
     db.messages.count.mockResolvedValueOnce(1);
     expect((await runAccountDeletions(now)).erased).toBe(1);
-    expect(deleteStoredFile).not.toHaveBeenCalledWith('shared.png', expect.anything());
+    expect(deleteStoredFile).not.toHaveBeenCalledWith(
+      '/api/media/content/x/shared.png',
+      expect.anything()
+    );
   });
 
   it('tries again when a live channel cannot be removed', async () => {
@@ -311,6 +322,32 @@ describe('a run', () => {
     expect(lockCompany).toHaveBeenCalledWith(expect.anything(), 'c1');
     expect(db.company_people.count.mock.calls[0][0].where.user.status.notIn).toContain('DELETED');
     expect(db.company_people.updateMany.mock.calls[0][0].data.status).toBe('ENDED');
+  });
+
+  it('keeps a file that a sold upload shares with an unsold one, in either stored form', async () => {
+    process.env.AWS_S3_BUCKET_NAME = 'media';
+    requests({ closed: ['a1'] });
+    db.content.findMany.mockResolvedValue([
+      { id: 'unsold', fileUrl: '/api/media/content/x/same.mp3', thumbnailUrl: null },
+    ]);
+    (deleteUnlockedContent as jest.Mock).mockImplementation(async (_id, { removeFiles }) => {
+      await removeFiles();
+      return 'deleted';
+    });
+    db.content.count.mockResolvedValueOnce(1);
+    await runAccountDeletions(now);
+    delete process.env.AWS_S3_BUCKET_NAME;
+    expect(db.content.count.mock.calls[0][0].where).toMatchObject({
+      id: { not: 'unsold' },
+      OR: [
+        { fileUrl: { in: ['/api/media/content/x/same.mp3', 's3://media/content/x/same.mp3'] } },
+        {},
+      ],
+    });
+    expect(deleteStoredFile).not.toHaveBeenCalledWith(
+      '/api/media/content/x/same.mp3',
+      expect.anything()
+    );
   });
 
   it('keeps the row for the next run when a file cannot be deleted', async () => {

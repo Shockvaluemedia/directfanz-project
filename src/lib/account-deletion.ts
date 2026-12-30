@@ -10,7 +10,13 @@ import { logger } from '@/lib/logger';
 import { queueListOptOuts, UNSENT_OPT_OUT } from '@/lib/marketing-events';
 import { prisma } from '@/lib/prisma';
 import { deleteUnlockedContent } from '@/lib/see/media-lock';
-import { deleteStoredFile } from '@/lib/storage';
+import {
+  deleteStoredFile,
+  storageBucket,
+  storageKeyOf,
+  toMediaPath,
+  toStorageRef,
+} from '@/lib/storage';
 import { stripe } from '@/lib/stripe';
 
 /**
@@ -212,6 +218,36 @@ async function cancelMembershipsOfClosedAccounts(): Promise<number> {
   return failed;
 }
 
+/**
+ * Removes a person's file, unless an upload or a party that is staying still uses it.
+ * One file can sit behind several rows, written as either stored form. `except` is the
+ * row being erased. The row that keeps the file removes it later, if it goes too.
+ */
+async function removeOwnFile(
+  file: string | null,
+  userId: string,
+  except: { contentId?: string; streamId?: string } = {}
+) {
+  const key = storageKeyOf(file);
+  if (!key) return;
+  const forms = [toMediaPath(key), ...(storageBucket() ? [toStorageRef(key)] : [])];
+  const [uploads, streams] = await Promise.all([
+    prisma.content.count({
+      where: {
+        id: { not: except.contentId },
+        OR: [{ fileUrl: { in: forms } }, { thumbnailUrl: { in: forms } }],
+      },
+    }),
+    prisma.live_streams.count({
+      where: {
+        id: { not: except.streamId },
+        OR: [{ recordingUrl: { in: forms } }, { thumbnailUrl: { in: forms } }],
+      },
+    }),
+  ]);
+  if (uploads + streams === 0) await deleteStoredFile(file, userId);
+}
+
 /** An artist's uploads go, except ones that fans bought or a release order holds. */
 async function eraseContent(userId: string) {
   const uploads = await prisma.content.findMany({
@@ -223,8 +259,8 @@ async function eraseContent(userId: string) {
     await deleteUnlockedContent(upload.id, {
       keepSold: true,
       removeFiles: async () => {
-        await deleteStoredFile(upload.fileUrl, userId);
-        await deleteStoredFile(upload.thumbnailUrl, userId);
+        await removeOwnFile(upload.fileUrl, userId, { contentId: upload.id });
+        await removeOwnFile(upload.thumbnailUrl, userId, { contentId: upload.id });
       },
     });
   }
@@ -251,7 +287,7 @@ async function eraseRecordings(userId: string) {
       stream.thumbnailUrl,
       ...stream.stream_recordings.flatMap(r => [r.videoUrl, r.audioUrl, r.thumbnailUrl]),
     ]) {
-      await deleteStoredFile(file, userId);
+      await removeOwnFile(file, userId, { streamId: stream.id });
     }
     await prisma.live_streams.update({
       where: { id: stream.id },
@@ -389,17 +425,18 @@ async function eraseAccount(userId: string): Promise<void> {
     where: { OR: [{ senderId: userId }, { recipientId: userId }], attachmentUrl: { not: null } },
     select: { attachmentUrl: true, senderId: true },
   });
-  await deleteStoredFile(user.avatar, userId);
+  await removeOwnFile(user.avatar, userId);
   // Both sides of a conversation go, and a file belongs to whoever sent it.
   for (const { attachmentUrl, senderId } of attachments) {
-    if (senderId !== userId) {
+    if (senderId === userId) {
+      await removeOwnFile(attachmentUrl, userId);
+    } else {
       // They may have sent the same file to someone else, whose message keeps it.
       const elsewhere = await prisma.messages.count({
         where: { attachmentUrl, senderId, recipientId: { not: userId } },
       });
-      if (elsewhere > 0) continue;
+      if (elsewhere === 0) await removeOwnFile(attachmentUrl, senderId);
     }
-    await deleteStoredFile(attachmentUrl, senderId);
   }
   const channels = await prisma.live_streams.findMany({
     where: { artistId: userId, ivsChannelArn: { not: null } },
