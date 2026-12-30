@@ -11,7 +11,11 @@ import {
 import { addSecurityHeaders, detectSuspiciousActivity } from '@/lib/security';
 import { createRateLimitResponse } from '@/lib/error-handler';
 import { logger, generateRequestId } from '@/lib/logger';
-import { applySecurityHeaders } from '@/lib/security-headers';
+import {
+  applySecurityHeaders,
+  createCspNonce,
+  SecurityHeadersManager,
+} from '@/lib/security-headers';
 import { AdaptiveRateLimiter } from './lib/adaptive-rate-limiter';
 import { getToken } from 'next-auth/jwt';
 import { captureError } from '@/lib/sentry';
@@ -105,6 +109,7 @@ export async function middleware(request: NextRequest) {
       '/studio',
       '/upload',
       '/settings',
+      '/admin',
     ];
     const isProtectedPage = PROTECTED_PAGE_PREFIXES.some(
       p => url === p || url.startsWith(p + '/')
@@ -123,10 +128,17 @@ export async function middleware(request: NextRequest) {
       }
     }
 
-    const response = NextResponse.next();
+    // Next.js reads the nonce from the request's CSP header and stamps it on
+    // the scripts it renders; the root layout reads headers so every page
+    // renders per request with its own nonce.
+    const nonce = createCspNonce();
+    const pageHeaders = new Headers(request.headers);
+    pageHeaders.set('x-nonce', nonce);
+    pageHeaders.set('Content-Security-Policy', SecurityHeadersManager.getCSPHeader(nonce));
+    const response = NextResponse.next({ request: { headers: pageHeaders } });
     // Apply browser-specific security headers (camera and mic only on the
     // listening party broadcast page)
-    applySecurityHeaders(response, request.nextUrl.pathname);
+    applySecurityHeaders(response, request.nextUrl.pathname, nonce);
     return response;
   }
 

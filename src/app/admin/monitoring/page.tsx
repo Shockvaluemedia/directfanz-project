@@ -55,10 +55,7 @@ export default function MonitoringDashboard() {
   const { data: session, status } = useSession();
   const router = useRouter();
 
-  const isAdmin =
-    session?.user?.role === 'ADMIN' ||
-    session?.user?.role === 'admin' ||
-    session?.user?.email === 'admin@directfan.com';
+  const isAdmin = session?.user?.role === 'ADMIN';
 
   const [metrics, setMetrics] = useState<SystemMetrics>(defaultMetrics);
   const [loading, setLoading] = useState(true);

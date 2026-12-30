@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { headers } from 'next/headers';
 import { GeistSans } from 'geist/font/sans';
 import { GeistMono } from 'geist/font/mono';
 import './globals.css';
@@ -36,7 +37,10 @@ export const viewport: Viewport = {
   themeColor: '#07070A',
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // Reading request headers renders every page per request, so each response
+  // carries the CSP nonce that middleware generated (see src/middleware.ts).
+  await headers();
   return (
     <html lang='en' className={`${GeistSans.variable} ${GeistMono.variable}`}>
       <body className='font-sans antialiased'>
