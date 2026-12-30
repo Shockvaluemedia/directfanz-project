@@ -279,13 +279,14 @@ describe('Payment Flow Integration Tests', () => {
         'cus_test_123',
         'acct_test_123',
         expect.stringContaining('/dashboard/fan/subscriptions?success=true'),
-        expect.stringContaining('/artist/artist-123?canceled=true'),
+        expect.stringContaining('/membership/artist-123?tier=tier-123&canceled=true'),
         {
           fanId: mockUser.id,
           artistId: mockTier.artistId,
           tierId: mockTier.id,
           amount: '29.99',
-        }
+        },
+        0.1
       );
 
       // Business metrics tracking would be handled by the actual service layer

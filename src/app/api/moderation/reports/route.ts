@@ -2,15 +2,20 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withApi, withAdminApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
 import { logger } from '@/lib/logger';
-import { sendEmail } from '@/lib/notifications';
-
-// Note: This would require adding Report model to schema.prisma
-// This is a placeholder implementation that would require schema updates
+import { isAdminInDatabase, ModerationError } from '@/lib/admin-moderation';
+import {
+  decideReport,
+  listReports,
+  REPORT_ACTIONS,
+  REPORT_STATUSES,
+  REPORTS_PAGE_SIZE,
+} from '@/lib/reports';
 
 const reportSchema = z.object({
   targetType: z.enum(['user', 'content', 'comment']),
-  targetId: z.string().cuid(),
+  targetId: idSchema,
   reason: z.enum([
     'spam',
     'harassment',
@@ -21,17 +26,23 @@ const reportSchema = z.object({
     'violence',
     'other',
   ]),
-  description: z.string().min(10).max(1000),
+  description: z.string().trim().min(10).max(1000),
   evidence: z.array(z.string().url()).optional(), // URLs to evidence screenshots/files
 });
 
 const reportStatusSchema = z.object({
-  reportId: z.string().cuid(),
-  status: z.enum(['pending', 'reviewing', 'resolved', 'dismissed']),
+  reportId: idSchema,
+  status: z.enum(REPORT_STATUSES),
   resolution: z.string().max(500).optional(),
-  action: z
-    .enum(['none', 'warning', 'content_removal', 'temporary_suspension', 'permanent_ban'])
-    .optional(),
+  action: z.enum(REPORT_ACTIONS).optional(),
+});
+
+const listSchema = z.object({
+  status: z.enum([...REPORT_STATUSES, 'all']).default('pending'),
+  targetType: z.enum(['user', 'content', 'comment']).optional(),
+  priority: z.enum(['low', 'medium', 'high', 'all']).default('all'),
+  limit: z.coerce.number().int().min(1).max(100).default(REPORTS_PAGE_SIZE),
+  offset: z.coerce.number().int().min(0).default(0),
 });
 
 // User endpoint to submit reports
@@ -85,7 +96,7 @@ export async function POST(request: NextRequest) {
       const existingReport = await prisma.reports.findFirst({
         where: {
           reporterId: req.user.id,
-          targetType: targetType.toUpperCase() as any,
+          targetType: targetType.toUpperCase(),
           targetId,
         },
       });
@@ -107,24 +118,8 @@ export async function POST(request: NextRequest) {
           priority: getPriority(reason),
           status: 'PENDING',
           updatedAt: new Date(),
-        } as any,
-        include: {
-          users_reports_reporterIdTousers: {
-            select: {
-              id: true,
-              displayName: true,
-            },
-          },
         },
       });
-
-      // Notify moderators about new report
-      await notifyModerators(report);
-
-      // Auto-flag content for severe violations
-      if (['harassment', 'hate_speech', 'violence'].includes(reason)) {
-        await autoFlagContent(targetType, targetId);
-      }
 
       logger.warn('Content report submitted', {
         reportId: report.id,
@@ -136,11 +131,10 @@ export async function POST(request: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        message: 'Report submitted successfully. We will review it within 24 hours.',
+        message: 'Report sent. Our team will look at it.',
         data: {
           reportId: report.id,
           status: report.status,
-          estimatedReviewTime: '24 hours',
         },
       });
     } catch (error) {
@@ -164,103 +158,22 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   return withAdminApi(request, async req => {
     try {
-      const { searchParams } = new URL(request.url);
-
-      const status = searchParams.get('status') || 'pending';
-      const targetType = searchParams.get('targetType');
-      const priority = searchParams.get('priority') || 'all';
-      const limit = parseInt(searchParams.get('limit') || '20');
-      const offset = parseInt(searchParams.get('offset') || '0');
-
-      // Build filter conditions
-      const whereClause: any = {};
-
-      if (status !== 'all') {
-        whereClause.status = status.toUpperCase();
+      const params = listSchema.safeParse(
+        Object.fromEntries(new URL(request.url).searchParams.entries())
+      );
+      if (!params.success) {
+        return NextResponse.json(
+          { error: 'Invalid filter', details: params.error.issues },
+          { status: 400 }
+        );
       }
-
-      if (targetType) {
-        whereClause.targetType = targetType.toUpperCase();
-      }
-
-      if (priority !== 'all') {
-        whereClause.priority = priority.toUpperCase();
-      }
-
-      // Get reports from database
-      const [reports, totalCount] = await Promise.all([
-        prisma.reports.findMany({
-          where: whereClause,
-          include: {
-            users_reports_reporterIdTousers: {
-              select: {
-                id: true,
-                displayName: true,
-              },
-            },
-            users_reports_reviewedByTousers: {
-              select: {
-                id: true,
-                displayName: true,
-              },
-            },
-          },
-          orderBy: [{ priority: 'desc' }, { createdAt: 'desc' }],
-          take: limit,
-          skip: offset,
-        }),
-        prisma.reports.count({ where: whereClause }),
-      ]);
-
-      // Get detailed stats
-      const [pendingCount, reviewingCount, resolvedCount, dismissedCount, highPriorityCount] =
-        await Promise.all([
-          prisma.reports.count({ where: { status: 'PENDING' } }),
-          prisma.reports.count({ where: { status: 'REVIEWING' } }),
-          prisma.reports.count({ where: { status: 'RESOLVED' } }),
-          prisma.reports.count({ where: { status: 'DISMISSED' } }),
-          prisma.reports.count({ where: { priority: 'HIGH' } }),
-        ]);
-
-      // Format reports for response
-      const formattedReports = reports.map(report => ({
-        id: report.id,
-        reporterId: report.reporterId,
-        targetType: report.targetType.toLowerCase(),
-        targetId: report.targetId,
-        reason: report.reason.toLowerCase(),
-        description: report.description,
-        evidence: JSON.parse(report.evidence),
-        status: report.status.toLowerCase(),
-        priority: report.priority.toLowerCase(),
-        resolution: report.resolution,
-        action: report.action?.toLowerCase(),
-        createdAt: report.createdAt,
-        updatedAt: report.updatedAt,
-        reviewedAt: report.reviewedAt,
-        reporter: report.users_reports_reporterIdTousers,
-        reviewer: report.users_reports_reviewedByTousers,
-      }));
+      const { limit, offset } = params.data;
+      const { reports, stats, total } = await listReports(params.data);
 
       return NextResponse.json({
         success: true,
-        data: {
-          reports: formattedReports,
-          stats: {
-            total: totalCount,
-            pending: pendingCount,
-            reviewing: reviewingCount,
-            resolved: resolvedCount,
-            dismissed: dismissedCount,
-            highPriority: highPriorityCount,
-          },
-        },
-        pagination: {
-          limit,
-          offset,
-          total: totalCount,
-          hasNext: offset + limit < totalCount,
-        },
+        data: { reports, stats },
+        pagination: { limit, offset, total, hasNext: offset + limit < total },
       });
     } catch (error) {
       logger.error('Get reports error', { adminId: req.user?.id }, error as Error);
@@ -269,130 +182,32 @@ export async function GET(request: NextRequest) {
   });
 }
 
-// Admin endpoint to update report status
+// Admin endpoint to decide on a report. The action is carried out, not just noted.
 export async function PUT(request: NextRequest) {
   return withAdminApi(request, async req => {
     try {
-      const body = await request.json();
-      const validatedData = reportStatusSchema.parse(body);
-
-      const { reportId, status, resolution, action } = validatedData;
-
-      // Update the report in the database
-      const report = await prisma.reports.update({
-        where: { id: reportId },
-        data: {
-          status: status.toUpperCase() as any,
-          resolution,
-          action: action ? (action.toUpperCase() as any) : undefined,
-          reviewedBy: req.user.id,
-          reviewedAt: new Date(),
-        },
-        include: {
-          users_reports_reporterIdTousers: {
-            select: {
-              id: true,
-              displayName: true,
-            },
-          },
-        },
-      });
-
-      // Execute moderation action
-      if (action && action !== 'none') {
-        await executeModerationAction(report, action);
+      if (!(await isAdminInDatabase(req.user.id))) {
+        return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 });
       }
 
-      // Notify reporter of resolution (placeholder)
-      console.log('Would send notification to:', report.users_reports_reporterIdTousers.id, `Report ${status}`);
-
-      logger.info('Report updated', {
-        reportId,
-        adminId: req.user.id,
-        status,
-        action,
-      });
-
-      return NextResponse.json({
-        success: true,
-        message: 'Report updated successfully',
-        data: report,
-      });
-    } catch (error) {
-      if (error instanceof z.ZodError) {
+      const parsed = reportStatusSchema.safeParse(await request.json().catch(() => null));
+      if (!parsed.success) {
         return NextResponse.json(
-          {
-            error: 'Invalid update data',
-            details: error.issues,
-          },
+          { error: 'Invalid update data', details: parsed.error.issues },
           { status: 400 }
         );
       }
 
+      await decideReport({ ...parsed.data, adminId: req.user.id });
+      logger.info('Report updated', { ...parsed.data, adminId: req.user.id });
+      return NextResponse.json({ success: true });
+    } catch (error) {
+      if (error instanceof ModerationError) {
+        return NextResponse.json({ error: error.message }, { status: error.status });
+      }
       logger.error('Update report error', { adminId: req.user?.id }, error as Error);
       return NextResponse.json({ error: 'Failed to update report' }, { status: 500 });
     }
-  });
-}
-
-async function notifyModerators(report: any) {
-  // Find all admin users and notify them
-  const admins = await prisma.users.findMany({
-    where: { role: 'ADMIN' }, // Use the actual ADMIN role from schema
-    select: { id: true },
-    take: 10, // Limit notifications
-  });
-
-  for (const admin of admins) {
-    // Placeholder notification - would send email/push notification
-    console.log('Would notify admin:', admin.id, 'New report:', report.id);
-  }
-}
-
-async function autoFlagContent(targetType: string, targetId: string) {
-  // Auto-hide content for severe violations
-  if (targetType === 'content') {
-    // In real implementation:
-    // await prisma.content.update({
-    //   where: { id: targetId },
-    //   data: { isPublic: false },
-    // });
-
-    logger.warn('Content auto-flagged', { contentId: targetId });
-  }
-}
-
-async function executeModerationAction(report: any, action: string) {
-  switch (action) {
-    case 'warning':
-      // Send warning to user
-      // await sendWarning(report.targetId);
-      break;
-
-    case 'content_removal':
-      if (report.targetType === 'content') {
-        // await prisma.content.update({
-        //   where: { id: report.targetId },
-        //   data: { isPublic: false },
-        // });
-      }
-      break;
-
-    case 'temporary_suspension':
-      // Implement user suspension logic
-      // This would require adding suspension fields to User model
-      break;
-
-    case 'permanent_ban':
-      // Implement permanent ban logic
-      // This would require adding ban fields to User model
-      break;
-  }
-
-  logger.info('Moderation action executed', {
-    action,
-    targetType: report.targetType,
-    targetId: report.targetId,
   });
 }
 

@@ -55,28 +55,65 @@ export async function readReleaseClearance(
   }
 }
 
-// Media players send many requests at once. Delivery checks for the same release share the one
-// already running, so a busy player costs Rights one call at a time. Answers are never kept.
-const deliveryChecks = new Map<string, Promise<boolean>>();
+// Delivery checks normally ask Rights every time, so a hold applies at once. To stop a buyer from
+// flooding Rights through playback or the drop page, each release gets a budget of fresh checks.
+// Past it, the last answer is reused for a few seconds, so a hold waits at most that long.
+const CHECK_WINDOW_MS = 10_000;
+const CHECKS_PER_WINDOW = 30;
+const REUSE_MS = 5_000;
+const MAX_TRACKED = 1_000;
+
+interface DeliveryChecks {
+  windowStart: number;
+  count: number;
+  running?: Promise<boolean>;
+  last?: { onHold: boolean; at: number };
+}
+const deliveryChecks = new Map<string, DeliveryChecks>();
+
+function checksFor(key: string, now: number): DeliveryChecks {
+  let checks = deliveryChecks.get(key);
+  if (!checks) {
+    if (deliveryChecks.size >= MAX_TRACKED) {
+      for (const [k, c] of deliveryChecks) {
+        if (!c.running && now - c.windowStart >= CHECK_WINDOW_MS) deliveryChecks.delete(k);
+      }
+    }
+    checks = { windowStart: now, count: 0 };
+    deliveryChecks.set(key, checks);
+  } else if (now - checks.windowStart >= CHECK_WINDOW_MS) {
+    checks.windowStart = now;
+    checks.count = 0;
+  }
+  return checks;
+}
 
 /**
  * Whether delivery of an already sold release is paused. Only a current cleared decision
- * delivers, so an unreadable decision also pauses. Nothing is stored: access returns as soon
- * as Rights reports the founder's reinstatement.
+ * delivers, so an unreadable decision also pauses. Nothing is stored in the database: access
+ * returns as soon as Rights reports the founder's reinstatement.
  */
 export async function releaseOnHold(
   release: { releaseId: string; tenantRef: string } | null | undefined
 ): Promise<boolean> {
   if (!release) return false;
-  const key = `${release.tenantRef}:${release.releaseId}`;
-  let check = deliveryChecks.get(key);
-  if (!check) {
-    check = releaseCleared(release.releaseId, release.tenantRef).finally(() =>
-      deliveryChecks.delete(key)
-    );
-    deliveryChecks.set(key, check);
+  const now = Date.now();
+  const checks = checksFor(`${release.tenantRef}:${release.releaseId}`, now);
+  if (checks.running) return checks.running;
+  if (checks.count >= CHECKS_PER_WINDOW && checks.last && now - checks.last.at < REUSE_MS) {
+    return checks.last.onHold;
   }
-  return !(await check);
+  checks.count++;
+  checks.running = releaseCleared(release.releaseId, release.tenantRef)
+    .then(cleared => {
+      // Aged from when the check began, since that is the latest moment it can vouch for.
+      checks.last = { onHold: !cleared, at: now };
+      return !cleared;
+    })
+    .finally(() => {
+      checks.running = undefined;
+    });
+  return checks.running;
 }
 
 export const RIGHTS_HOLD_MESSAGE =

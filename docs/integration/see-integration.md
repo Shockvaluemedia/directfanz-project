@@ -83,7 +83,9 @@ and its authorized tenant before routing an event.
    release as not cleared, or its decision cannot be read, playback and downloads pause for
    everyone except the artist, and the drop page says so. Access returns with the founder's
    reinstatement. Purchases stay `PAID`, and a full refund still ends access. A signed media
-   link issued before the hold works until it expires. The first order locks its price and media association.
+   link issued before the hold works until it expires. DirectFanz normally asks Rights on
+   every delivery check. After 30 checks for one release in ten seconds, a server process reuses
+   the last answer for up to five seconds, so a hold can lag by that long during a flood. The first order locks its price and media association.
    The media trigger protects the stored asset reference. Use immutable storage objects
    so an upload cannot replace bytes at the original key.
 

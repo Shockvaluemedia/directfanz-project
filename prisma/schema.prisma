@@ -33,6 +33,9 @@ model artists {
   isStripeOnboarded Boolean      @default(false)
   totalEarnings     Decimal      @default(0)
   totalSubscribers  Int          @default(0)
+  /// DirectFanz plan: free or plus (see src/lib/artist-plan.ts).
+  plan              String       @default("free")
+  planEndsAt        DateTime?
   /// The community the artist belongs to (see src/lib/community.ts).
   communityId       String?
   /// Place on the community home; 1 headlines. Null sorts last.
@@ -1063,6 +1066,7 @@ model users {
   board_threads_hosted                 board_threads[]            @relation("board_threads_artist")
   board_threads_authored               board_threads[]            @relation("board_threads_author")
   board_replies                        board_replies[]
+  companyPlaces                        company_people[]
   fanListMemberships                   fan_list_members[]         @relation("FanListFan")
   fanListMembers                       fan_list_members[]         @relation("FanListArtist")
   fanListAnnouncements                 fan_list_announcements[]
@@ -1317,4 +1321,43 @@ model see_early_refunds {
   matchedAt       DateTime?
 
   @@id([stripeAccountId, paymentIntentId])
+}
+
+/// A label or manager with its own staff and artist roster (src/lib/companies.ts).
+/// internal marks Streetlight's own company; no screen or route changes it.
+model companies {
+  id        String           @id
+  name      String
+  internal  Boolean          @default(false)
+  /// The admin who opened it. Not a foreign key, so the record outlives the account.
+  createdBy String?
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+  people    company_people[]
+}
+
+/// One row per invite. Ended rows stay as the record of who was on the roster and when.
+/// role: OWNER | MANAGER | VIEWER | ARTIST
+/// status: PENDING | ACCEPTED | CANCELLED | ENDED
+model company_people {
+  id         String    @id
+  companyId  String
+  email      String
+  userId     String?
+  role       String
+  status     String    @default("PENDING")
+  /// SHA-256 of the invite link's code. Cleared once the invite is used or cancelled.
+  codeHash   String?   @unique
+  expiresAt  DateTime
+  invitedBy  String?
+  acceptedAt DateTime?
+  endedAt    DateTime?
+  endedBy    String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  company    companies @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user       users?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, status])
+  @@index([userId, status])
 }

@@ -55,7 +55,8 @@ export async function hasStreamTicket(fanId: string, streamId: string): Promise<
   return Boolean(ticket);
 }
 
-async function isMemberOf(fanId: string, tierIds: string[]): Promise<boolean> {
+/** Whether a fan has an active membership of one of these tiers. */
+export async function isMemberOf(fanId: string, tierIds: string[]): Promise<boolean> {
   if (tierIds.length === 0) return false;
   const subscription = await prisma.subscriptions.findFirst({
     where: { fanId, tierId: { in: tierIds }, status: 'ACTIVE' },

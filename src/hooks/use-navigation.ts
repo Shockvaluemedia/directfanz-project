@@ -87,9 +87,9 @@ export function useNavigationItems() {
     const baseItems = [
       {
         name: 'Discover',
-        href: '/search',
+        href: '/discover',
         icon: 'MagnifyingGlassIcon',
-        active: isActive('/search'),
+        active: isActive('/discover'),
         description: 'Find new artists and content',
       },
     ];
@@ -149,7 +149,7 @@ export function useNavigationItems() {
     return [
       {
         name: 'Profile Settings',
-        href: '/profile/settings',
+        href: '/settings',
         icon: 'UserIcon',
       },
       {

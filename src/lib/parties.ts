@@ -37,6 +37,7 @@ type PartyRow = {
   status: string;
   scheduledAt: Date | null;
   thumbnailUrl: string | null;
+  requiresPayment: boolean;
   paymentAmount: { toString(): string } | number | null;
   users: { id: string; displayName: string };
 };
@@ -62,7 +63,8 @@ export function toPublicParty(row: PartyRow): PublicParty {
     status: row.status,
     scheduledAt: row.scheduledAt ? row.scheduledAt.toISOString() : null,
     thumbnailUrl: row.thumbnailUrl,
-    price: Number(row.paymentAmount?.toString() ?? 0).toFixed(2),
+    // A party made free again can keep its old amount, which nobody is asked to pay.
+    price: (isTicketed(row) ? Number(row.paymentAmount) : 0).toFixed(2),
     currency: 'usd',
     artist: { id: row.users.id, displayName: row.users.displayName },
   };
@@ -78,6 +80,28 @@ export async function listUpcomingParties(artistId: string | string[]): Promise<
       status: { in: UPCOMING_STATUSES },
     },
     orderBy: { scheduledAt: 'asc' },
+    take: 50,
+    select: partySelect,
+  });
+  return rows.map(toPublicParty);
+}
+
+/**
+ * Every party an active artist has announced to everyone: ticketed ones, and
+ * free public ones (price 0). Live ones first, then soonest.
+ */
+export async function listAllUpcomingParties(): Promise<PublicParty[]> {
+  const rows = await prisma.live_streams.findMany({
+    where: {
+      users: { role: 'ARTIST', status: 'ACTIVE' },
+      status: { in: UPCOMING_STATUSES },
+      OR: [
+        { requiresPayment: true, paymentAmount: { gt: 0 } },
+        { requiresPayment: false, isPublic: true },
+      ],
+    },
+    // LIVE sorts before SCHEDULED, so the limit never drops one that is on now.
+    orderBy: [{ status: 'asc' }, { scheduledAt: 'asc' }],
     take: 50,
     select: partySelect,
   });

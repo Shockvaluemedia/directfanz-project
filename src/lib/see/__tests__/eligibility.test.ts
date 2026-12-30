@@ -180,7 +180,7 @@ it('pauses delivery of a sold release unless Rights reports it cleared', async (
   expect(await releaseOnHold(sold)).toBe(true);
 });
 
-it('shares one running delivery check per tenant and release, and never keeps the answer', async () => {
+it('shares one running delivery check per tenant and release, and asks again next time', async () => {
   const sold = { releaseId: release, tenantRef: tenant };
   const other = { releaseId: release, tenantRef: 'ten_01ARZ3NDEKTSV4RRFFQ69G5FAW' };
   remote.mockResolvedValue({ ok: true, json: async () => valid });
@@ -194,4 +194,34 @@ it('shares one running delivery check per tenant and release, and never keeps th
   remote.mockResolvedValue({ ok: true, json: async () => ({ ...valid, status: 'pending' }) });
   expect(await releaseOnHold(sold)).toBe(true);
   expect(remote).toHaveBeenCalledTimes(3);
+});
+
+it('limits a flood of delivery checks per release and applies a hold within five seconds', async () => {
+  const flooded = { releaseId: newSeeId('release'), tenantRef: tenant };
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+  try {
+    const answer = (status: string) => ({
+      ok: true,
+      json: async () => ({ ...valid, see_asset_id: flooded.releaseId, status }),
+    });
+    remote.mockResolvedValue(answer('cleared'));
+    for (let i = 0; i < 200; i++) expect(await releaseOnHold(flooded)).toBe(false);
+    expect(remote).toHaveBeenCalledTimes(30);
+
+    remote.mockResolvedValue(answer('blocked'));
+    clock.mockReturnValue(1_800_000_004_999);
+    expect(await releaseOnHold(flooded)).toBe(false);
+    clock.mockReturnValue(1_800_000_005_000);
+    for (let i = 0; i < 200; i++) expect(await releaseOnHold(flooded)).toBe(true);
+    expect(remote).toHaveBeenCalledTimes(31);
+
+    // Other releases keep their own budget, and a new window starts fresh.
+    await releaseOnHold({ ...flooded, releaseId: release });
+    expect(remote).toHaveBeenCalledTimes(32);
+    clock.mockReturnValue(1_800_000_010_000);
+    await releaseOnHold(flooded);
+    expect(remote).toHaveBeenCalledTimes(33);
+  } finally {
+    clock.mockRestore();
+  }
 });

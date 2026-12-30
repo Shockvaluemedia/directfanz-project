@@ -2,6 +2,7 @@ import sgMail from '@sendgrid/mail';
 import { content, subscriptions, tiers, users } from '@prisma/client';
 import { prisma } from './prisma';
 import { logger } from './logger';
+import { escapeHtml } from './email';
 
 // Initialize SendGrid with API key
 if (process.env.SENDGRID_API_KEY) {
@@ -44,7 +45,48 @@ export interface NotificationData {
 export type { NotificationPreferences } from './notification-types';
 export { DEFAULT_NOTIFICATION_PREFERENCES } from './notification-types';
 import type { NotificationPreferences } from './notification-types';
-import { DEFAULT_NOTIFICATION_PREFERENCES } from './notification-types';
+import { readNotificationPreferences } from './notification-types';
+
+/** Which kinds of notice each channel of NotificationService may carry. */
+interface ChannelPreferences {
+  email: {
+    enabled: boolean;
+    subscriptions: boolean;
+    payments: boolean;
+    messages: boolean;
+    content: boolean;
+    comments: boolean;
+    security: boolean;
+  };
+  push: {
+    enabled: boolean;
+    subscriptions: boolean;
+    payments: boolean;
+    messages: boolean;
+    content: boolean;
+    comments: boolean;
+    system: boolean;
+  };
+  inApp: { enabled: boolean };
+  sms: { enabled: boolean; security: boolean; payments: boolean };
+}
+
+function channelPreferences(preferences: NotificationPreferences): ChannelPreferences {
+  const kinds = {
+    enabled: true,
+    subscriptions: preferences.billing,
+    payments: preferences.billing,
+    messages: true,
+    content: preferences.newContent,
+    comments: preferences.comments,
+  };
+  return {
+    email: { ...kinds, security: true },
+    push: { ...kinds, system: true },
+    inApp: { enabled: true },
+    sms: { enabled: false, security: true, payments: false },
+  };
+}
 
 /**
  * Send an email notification
@@ -108,9 +150,7 @@ export async function notifyNewContent(content: content, artistName: string) {
 
   // Send email to each subscriber with notification preferences enabled
   for (const subscription of subscribers) {
-    const preferences = getUserNotificationPreferences(subscription.users.id);
-
-    if ((await preferences).email.content) {
+    if (readNotificationPreferences(subscription.users.notificationPreferences).newContent) {
       await sendEmail({
         to: subscription.users.email,
         subject: `New content from ${artistName}: ${content.title}`,
@@ -132,25 +172,29 @@ export async function notifyNewContent(content: content, artistName: string) {
 export async function notifyContentComment(
   contentId: string,
   commentText: string,
-  fanName: string
+  authorId: string,
+  authorName: string
 ) {
   const content = await prisma.content.findUnique({
     where: { id: contentId },
     include: { users: true },
   });
 
-  if (!content) return;
+  // Artists don't need an email about their own reply.
+  if (!content || content.artistId === authorId) return;
+  if (!readNotificationPreferences(content.users.notificationPreferences).comments) return;
 
+  const link = `${process.env.NEXT_PUBLIC_APP_URL}/content/${content.id}`;
   await sendEmail({
     to: content.users.email,
     subject: `New comment on your content: ${content.title}`,
     html: `
       <h1>New comment on your content</h1>
-      <p>${fanName} commented on your content <strong>${content.title}</strong>:</p>
-      <blockquote>${commentText}</blockquote>
-      <p><a href="${process.env.NEXT_PUBLIC_APP_URL}/dashboard/artist/content/${content.id}">View content</a></p>
+      <p>${escapeHtml(authorName)} commented on your content <strong>${escapeHtml(content.title)}</strong>:</p>
+      <blockquote>${escapeHtml(commentText)}</blockquote>
+      <p><a href="${link}">View content</a></p>
     `,
-    text: `New comment on your content: ${content.title}\n\n${fanName} commented: ${commentText}\n\nView at: ${process.env.NEXT_PUBLIC_APP_URL}/dashboard/artist/content/${content.id}`,
+    text: `New comment on your content: ${content.title}\n\n${authorName} commented: ${commentText}\n\nView at: ${link}`,
   });
 }
 
@@ -164,13 +208,7 @@ export async function getUserNotificationPreferences(
     where: { id: userId },
     select: { notificationPreferences: true },
   });
-
-  // If user has no preferences set, return defaults
-  if (!user?.notificationPreferences) {
-    return DEFAULT_NOTIFICATION_PREFERENCES;
-  }
-
-  return user.notificationPreferences as unknown as NotificationPreferences;
+  return readNotificationPreferences(user?.notificationPreferences);
 }
 
 /**
@@ -186,7 +224,7 @@ export async function updateUserNotificationPreferences(
   await prisma.users.update({
     where: { id: userId },
     data: {
-      notificationPreferences: updatedPreferences,
+      notificationPreferences: { ...updatedPreferences },
     },
   });
 
@@ -204,7 +242,9 @@ class NotificationService {
       const notification = await this.storeNotification(notificationData);
 
       // Get user preferences
-      const preferences = await this.getEnhancedUserPreferences(notificationData.userId);
+      const preferences = channelPreferences(
+        await getUserNotificationPreferences(notificationData.userId)
+      );
 
       // Send through each requested channel
       const sendPromises = notificationData.channels.map(async channel => {
@@ -308,28 +348,7 @@ class NotificationService {
     }
   }
 
-  private async getEnhancedUserPreferences(userId: string): Promise<NotificationPreferences> {
-    try {
-      const user = await prisma.users.findUnique({
-        where: { id: userId },
-        select: { notificationPreferences: true },
-      });
-
-      if (user?.notificationPreferences) {
-        // Try to parse as enhanced preferences
-        const prefs = user.notificationPreferences as any;
-        if (prefs.email && typeof prefs.email === 'object') {
-          return prefs as NotificationPreferences;
-        }
-      }
-    } catch (error) {
-      logger.warn('Failed to get user preferences, using defaults', { userId });
-    }
-
-    return DEFAULT_NOTIFICATION_PREFERENCES;
-  }
-
-  private shouldSendEmail(type: NotificationType, preferences: NotificationPreferences): boolean {
+  private shouldSendEmail(type: NotificationType, preferences: ChannelPreferences): boolean {
     if (!preferences.email.enabled) return false;
 
     switch (type) {
@@ -354,7 +373,7 @@ class NotificationService {
     }
   }
 
-  private shouldSendPush(type: NotificationType, preferences: NotificationPreferences): boolean {
+  private shouldSendPush(type: NotificationType, preferences: ChannelPreferences): boolean {
     if (!preferences.push.enabled) return false;
 
     switch (type) {
@@ -378,7 +397,7 @@ class NotificationService {
     }
   }
 
-  private shouldSendSMS(type: NotificationType, preferences: NotificationPreferences): boolean {
+  private shouldSendSMS(type: NotificationType, preferences: ChannelPreferences): boolean {
     if (!preferences.sms.enabled) return false;
 
     switch (type) {

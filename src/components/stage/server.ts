@@ -2,6 +2,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { isActiveMember, toPublicDrop } from '@/lib/drops';
+import { isMemberOf } from '@/lib/stream-access';
 import { describeMedia } from './media';
 import type { StageDrop, StageMedia, StageTier, StageViewer } from './types';
 
@@ -65,9 +66,10 @@ export async function getDropMedia(dropIds: string[]): Promise<Map<string, Stage
 }
 
 /** The artist's active membership tier (the first, if more than one is active). */
-export async function getActiveTier(artistId: string): Promise<StageTier | null> {
+/** The membership an artist sells: their oldest active tier, or the oldest of `among`. */
+export async function getActiveTier(artistId: string, among?: string[]): Promise<StageTier | null> {
   const tier = await prisma.tiers.findFirst({
-    where: { artistId, isActive: true },
+    where: { artistId, isActive: true, ...(among ? { id: { in: among } } : {}) },
     orderBy: { createdAt: 'asc' },
     select: { id: true, name: true, description: true, minimumPrice: true },
   });
@@ -90,6 +92,12 @@ export async function getViewer(): Promise<StageViewer & { userId: string | null
   };
 }
 
-export async function viewerIsMember(userId: string | null, artistId: string): Promise<boolean> {
-  return userId ? isActiveMember(userId, artistId) : false;
+/** Whether the viewer is a member of this artist, or of one tier when it is named. */
+export async function viewerIsMember(
+  userId: string | null,
+  artistId: string,
+  tierId?: string
+): Promise<boolean> {
+  if (!userId) return false;
+  return tierId ? isMemberOf(userId, [tierId]) : isActiveMember(userId, artistId);
 }

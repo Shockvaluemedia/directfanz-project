@@ -119,9 +119,11 @@ function DateBlock({ iso }: { iso: string | null }) {
 /** A listening party: when, who, how much, and whether it's live right now. */
 export function PartyCard({ party }: { party: StageParty }) {
   const live = party.status === 'LIVE';
+  // A free party has no ticket page: its link goes straight to the room.
+  const free = Number(party.price) === 0;
   return (
     <Link
-      href={`/parties/${party.id}`}
+      href={free ? `/stream/${party.id}` : `/parties/${party.id}`}
       className='group flex items-center gap-4 rounded-media border border-stage-line bg-stage-surface p-4 transition-colors duration-300 ease-stage hover:border-stage-line-strong sm:p-5'
     >
       {live ? (
@@ -155,9 +157,9 @@ export function PartyCard({ party }: { party: StageParty }) {
       </div>
       <div className='text-right'>
         <p className='stage-figures text-base font-semibold text-stage-text'>
-          {formatMoney(party.price)}
+          {free ? 'Free' : formatMoney(party.price)}
         </p>
-        <p className='text-xs text-stage-subtle'>ticket</p>
+        {!free && <p className='text-xs text-stage-subtle'>ticket</p>}
       </div>
     </Link>
   );

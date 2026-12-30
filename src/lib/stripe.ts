@@ -49,8 +49,11 @@ export function platformFeePercentForStripe(rate: number = PLATFORM_FEE_RATE): n
   return Math.round(rate * 10_000) / 100;
 }
 
-export function calculatePlatformFeeCents(amountCents: number): number {
-  return Math.round(amountCents * PLATFORM_FEE_RATE);
+export function calculatePlatformFeeCents(
+  amountCents: number,
+  rate: number = PLATFORM_FEE_RATE
+): number {
+  return Math.round(amountCents * rate);
 }
 
 /**
@@ -199,7 +202,8 @@ export async function createCheckoutSession(
   stripeAccountId: string,
   successUrl: string,
   cancelUrl: string,
-  metadata: Record<string, string>
+  metadata: Record<string, string>,
+  feeRate: number = PLATFORM_FEE_RATE
 ): Promise<string> {
   try {
     const session = await stripe.checkout.sessions.create(
@@ -220,7 +224,7 @@ export async function createCheckoutSession(
         // Stripe refuses payment_intent_data in subscription mode.
         subscription_data: {
           metadata,
-          application_fee_percent: platformFeePercentForStripe(),
+          application_fee_percent: platformFeePercentForStripe(feeRate),
         },
       },
       {
@@ -244,6 +248,8 @@ export interface OneTimeCheckoutParams {
   description?: string;
   /** Total in the smallest currency unit (cents). */
   amountCents: number;
+  /** The platform's share, as recorded on the purchase. */
+  platformFeeCents: number;
   currency: string;
   customerId: string;
   /** The artist's Stripe Connect account; the charge is made on it. */
@@ -286,13 +292,15 @@ export async function createOneTimeCheckoutSession(
         ],
         customer: params.customerId,
         client_reference_id: params.purchaseId,
-        ...(params.requireBillingAddress ? { billing_address_collection: 'required' as const } : {}),
+        ...(params.requireBillingAddress
+          ? { billing_address_collection: 'required' as const }
+          : {}),
         success_url: params.successUrl,
         cancel_url: params.cancelUrl,
         ...(params.expiresAt ? { expires_at: Math.floor(params.expiresAt.getTime() / 1000) } : {}),
         metadata: params.metadata,
         payment_intent_data: {
-          application_fee_amount: calculatePlatformFeeCents(params.amountCents),
+          application_fee_amount: params.platformFeeCents,
           metadata: params.metadata,
         },
       },

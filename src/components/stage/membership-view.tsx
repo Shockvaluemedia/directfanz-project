@@ -1,7 +1,9 @@
 import Link from 'next/link';
 import { ArrowLeft, Check } from 'lucide-react';
+import type { ContentListing } from '@/lib/content-listing';
 import { PartyCard, ReleaseGrid } from './cards';
 import { MembershipJoinButton } from './checkout';
+import { ContentGrid } from './content-grid';
 import { Artwork, Eyebrow, formatMoney, secondaryButton, StagePill } from './primitives';
 import type { StageArtist, StageDrop, StageParty, StageTier, StageViewer } from './types';
 
@@ -11,6 +13,8 @@ export interface MembershipViewProps {
   viewer: StageViewer & { isMember: boolean };
   drops: StageDrop[];
   parties: StageParty[];
+  /** Uploads for everyone and for members, newest first. */
+  content?: ContentListing[];
   /** The artist's fan board, when boards are switched on. */
   boardHref?: string | null;
 }
@@ -75,11 +79,18 @@ function Pass({
               <p className='flex items-center gap-2 font-semibold text-stage-pulse'>
                 <Check aria-hidden className='h-5 w-5' /> You&apos;re a member
               </p>
-              {boardHref && (
-                <Link href={boardHref} className={secondaryButton}>
-                  Go to the fan board
-                </Link>
-              )}
+              <div className='flex flex-wrap gap-3'>
+                {boardHref && (
+                  <Link href={boardHref} className={secondaryButton}>
+                    Go to the fan board
+                  </Link>
+                )}
+                {viewer.isFan && (
+                  <Link href={`/messages?with=${artist.id}`} className={secondaryButton}>
+                    Message {artist.displayName}
+                  </Link>
+                )}
+              </div>
             </div>
           ) : (
             <MembershipJoinButton tierId={tier.id} price={tier.price} viewer={viewer} />
@@ -96,6 +107,7 @@ export function MembershipView({
   viewer,
   drops,
   parties,
+  content = [],
   boardHref = null,
 }: MembershipViewProps) {
   return (
@@ -158,6 +170,15 @@ export function MembershipView({
                 </li>
               ))}
             </ul>
+          </section>
+        )}
+
+        {content.length > 0 && (
+          <section className='mt-16'>
+            <Eyebrow>Shared by {artist.displayName}</Eyebrow>
+            <div className='mt-6'>
+              <ContentGrid items={content} showArtist={false} />
+            </div>
           </section>
         )}
       </div>

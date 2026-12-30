@@ -322,7 +322,7 @@ export function NotificationCenter({ isOpen, onClose }: NotificationCenterProps)
             size='sm'
             fullWidth
             leftIcon={<Settings size={16} />}
-            onClick={() => window.open('/settings/notifications', '_blank')}
+            onClick={() => window.open('/settings', '_blank')}
           >
             Notification Settings
           </TouchButton>

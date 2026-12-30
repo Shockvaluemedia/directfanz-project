@@ -401,7 +401,7 @@ export const mockNotifications = {
   getUserNotificationPreferences: (jest.fn() as any).mockResolvedValue({
     newContent: true,
     comments: true,
-    subscriptionUpdates: true,
+    billing: true,
   }),
 };
 

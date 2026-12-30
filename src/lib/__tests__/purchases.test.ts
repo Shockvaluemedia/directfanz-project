@@ -1,6 +1,6 @@
 jest.mock('@/lib/stripe', () => ({
   PLATFORM_FEE_RATE: 0.1,
-  calculatePlatformFeeCents: (cents: number) => Math.round(cents * 0.1),
+  calculatePlatformFeeCents: (cents: number, rate = 0.1) => Math.round(cents * rate),
   createOrRetrieveCustomer: jest.fn(),
   createOneTimeCheckoutSession: jest.fn(),
 }));
@@ -107,6 +107,7 @@ describe('createPurchaseCheckout', () => {
     expect(params).toMatchObject({
       purchaseId: created.id,
       amountCents: 1250,
+      platformFeeCents: 125,
       currency: 'usd',
       customerId: 'cus_1',
       stripeAccountId: 'acct_artist',
@@ -125,6 +126,26 @@ describe('createPurchaseCheckout', () => {
       where: { id: created.id },
       data: { stripeCheckoutSessionId: 'cs_test_1' },
     });
+  });
+
+  it('takes the lower share from an artist on Plus', async () => {
+    db.artists.findUnique.mockResolvedValue({
+      userId: 'artist_1',
+      stripeAccountId: 'acct_artist',
+      isStripeOnboarded: true,
+      plan: 'plus',
+      planEndsAt: new Date(Date.now() + 86_400_000),
+    });
+
+    await createPurchaseCheckout({
+      fan,
+      itemType: 'LIVE_STREAM_TICKET',
+      itemId: 'stream_1',
+      baseUrl: 'https://app.test',
+    });
+
+    expect(db.purchases.create.mock.calls[0][0].data.platformFee).toBe(0.63);
+    expect(mockCreateSession.mock.calls[0][0].platformFeeCents).toBe(63);
   });
 
   it('refuses an item the fan already owns', async () => {
@@ -484,6 +505,25 @@ describe('drop purchases', () => {
     db.purchases.update.mockResolvedValue({});
     mockCustomer.mockResolvedValue('cus_1');
     mockCreateSession.mockResolvedValue({ id: 'cs_drop', url: 'https://checkout.test/cs_drop' });
+  });
+
+  it('refuses a drop holding content an admin took down', async () => {
+    db.content.findFirst.mockResolvedValueOnce({ id: 'content_1' });
+
+    await expect(
+      createPurchaseCheckout({
+        fan,
+        itemType: 'DROP',
+        itemId: 'drop_1',
+        amountCents: 1000,
+        baseUrl: 'https://app.test',
+      })
+    ).rejects.toMatchObject({ status: 409 });
+    expect(db.content.findFirst.mock.calls[0][0].where).toEqual({
+      status: 'REJECTED',
+      drop_content: { some: { dropId: 'drop_1' } },
+    });
+    expect(mockCreateSession).not.toHaveBeenCalled();
   });
 
   it('charges the amount the fan chose above the minimum', async () => {

@@ -1,3 +1,4 @@
+import { eraseCompanyPlaces } from '@/lib/companies';
 import { randomBytes, randomUUID } from 'crypto';
 import { logger } from './logger';
 import { Prisma } from '@prisma/client';
@@ -675,6 +676,7 @@ export class GDPRComplianceService {
   }
 
   private static async anonymizeAccount(userId: string): Promise<void> {
+    await eraseCompanyPlaces(userId);
     // Cancel active subscriptions
     await prisma.subscriptions.updateMany({
       where: { fanId: userId, status: 'ACTIVE' },

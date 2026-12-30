@@ -1,218 +1,111 @@
-import { jest } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { getServerSession } from 'next-auth';
-import { GET, POST } from '../route';
+import { checkContentAccess } from '@/lib/content-access';
 import { createComment, getCommentsByContentId } from '@/lib/database';
-import { checkPermission } from '@/lib/rbac';
 import { notifyContentComment } from '@/lib/notifications';
+import { prisma } from '@/lib/prisma';
+import { GET, POST } from '../route';
+import { DELETE, PUT } from '../[id]/route';
 
-// Mock dependencies
-jest.mock('next-auth', () => ({
-  getServerSession: jest.fn(),
-}));
-
+jest.mock('next-auth', () => ({ getServerSession: jest.fn() }));
+jest.mock('@/lib/auth', () => ({ authOptions: { secret: 'test' } }));
+jest.mock('@/lib/content-access', () => ({ checkContentAccess: jest.fn() }));
 jest.mock('@/lib/database', () => ({
   createComment: jest.fn(),
   getCommentsByContentId: jest.fn(),
 }));
+jest.mock('@/lib/notifications', () => ({ notifyContentComment: jest.fn() }));
+jest.mock('@/lib/validations', () => jest.requireActual('@/lib/validations'));
 
-jest.mock('@/lib/rbac', () => ({
-  checkPermission: jest.fn(),
-}));
+const session = getServerSession as jest.Mock;
+const access = checkContentAccess as jest.Mock;
+const db = prisma as any;
+const CONTENT = '3f2b8c1e-8a55-4d0e-9d38-0c3f5b1a7e42';
+const url = 'http://localhost/api/fan/comments';
+const props = { params: Promise.resolve({ id: 'c_1' }) };
 
-jest.mock('@/lib/notifications', () => ({
-  notifyContentComment: jest.fn(),
-}));
+const as = (id: string, role = 'FAN') =>
+  session.mockResolvedValue({ user: { id, role, name: 'Fan', email: 'fan@test.local' } });
+const post = (body: unknown) =>
+  POST(new NextRequest(url, { method: 'POST', body: JSON.stringify(body) }));
 
-const mockGetServerSession = getServerSession as jest.MockedFunction<typeof getServerSession>;
-const mockCreateComment = createComment as jest.MockedFunction<typeof createComment>;
-const mockGetCommentsByContentId = getCommentsByContentId as jest.MockedFunction<
-  typeof getCommentsByContentId
->;
-const mockCheckPermission = checkPermission as jest.MockedFunction<typeof checkPermission>;
-const mockNotifyContentComment = notifyContentComment as jest.MockedFunction<
-  typeof notifyContentComment
->;
+beforeEach(() => {
+  jest.clearAllMocks();
+  as('fan_1');
+  access.mockResolvedValue({ hasAccess: true, reason: 'subscription' });
+  (notifyContentComment as jest.Mock).mockResolvedValue(undefined);
+  db.comments = { findUnique: jest.fn(), update: jest.fn(), delete: jest.fn() };
+  db.comments.findUnique.mockResolvedValue({ fanId: 'fan_1', content: { artistId: 'artist_1' } });
+});
 
-describe('/api/fan/comments', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
+describe('reading and adding comments', () => {
+  it('reads the session with the app options, which carry the user id', async () => {
+    (getCommentsByContentId as jest.Mock).mockResolvedValue([{ id: 'c_1' }]);
+    const response = await GET(new NextRequest(`${url}?contentId=${CONTENT}`));
+    expect(response.status).toBe(200);
+    expect(session).toHaveBeenCalledWith({ secret: 'test' });
   });
 
-  describe('GET', () => {
-    it('should return comments for valid content ID', async () => {
-      const mockComments = [
-        {
-          id: 'comment-1',
-          contentId: 'content-1',
-          fanId: 'fan-1',
-          text: 'Great content!',
-          createdAt: new Date(),
-          updatedAt: new Date(),
-          fan: {
-            id: 'fan-1',
-            displayName: 'Fan User',
-            avatar: null,
-          },
-        },
-      ];
-
-      mockGetServerSession.mockResolvedValue({
-        user: { id: 'user-1', role: 'FAN' },
-      } as any);
-      mockCheckPermission.mockResolvedValue(true);
-      mockGetCommentsByContentId.mockResolvedValue(mockComments as any);
-
-      const request = new NextRequest('http://localhost/api/fan/comments?contentId=content-1');
-      const response = await GET(request);
-      const data = await response.json();
-
-      expect(response.status).toBe(200);
-      // Dates get serialized to strings in JSON response
-      expect(data.comments).toHaveLength(1);
-      expect(data.comments[0].id).toBe('comment-1');
-      expect(data.comments[0].text).toBe('Great content!');
-      expect(data.comments[0].createdAt).toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
-      expect(data.comments[0].updatedAt).toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
-      expect(mockGetCommentsByContentId).toHaveBeenCalledWith('content-1');
-    });
-
-    it('should return 401 for unauthenticated user', async () => {
-      mockGetServerSession.mockResolvedValue(null);
-
-      const request = new NextRequest('http://localhost/api/fan/comments?contentId=content-1');
-      const response = await GET(request);
-
-      expect(response.status).toBe(401);
-    });
-
-    it('should return 400 for missing content ID', async () => {
-      mockGetServerSession.mockResolvedValue({
-        user: { id: 'user-1', role: 'FAN' },
-      } as any);
-
-      const request = new NextRequest('http://localhost/api/fan/comments');
-      const response = await GET(request);
-
-      expect(response.status).toBe(400);
-    });
-
-    it('should return 403 for insufficient permissions', async () => {
-      mockGetServerSession.mockResolvedValue({
-        user: { id: 'user-1', role: 'FAN' },
-      } as any);
-      mockCheckPermission.mockResolvedValue(false);
-
-      const request = new NextRequest('http://localhost/api/fan/comments?contentId=content-1');
-      const response = await GET(request);
-
-      expect(response.status).toBe(403);
-    });
+  it('refuses a signed-out visitor and a missing content id', async () => {
+    expect((await GET(new NextRequest(url))).status).toBe(400);
+    session.mockResolvedValue(null);
+    expect((await GET(new NextRequest(`${url}?contentId=${CONTENT}`))).status).toBe(401);
   });
 
-  describe('POST', () => {
-    it('should create comment successfully', async () => {
-      const mockComment = {
-        id: 'comment-1',
-        contentId: 'content-1',
-        fanId: 'user-1',
-        text: 'Great content!',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
+  it('hides comments from someone who cannot open the content', async () => {
+    access.mockResolvedValue({ hasAccess: false, reason: 'no_subscription' });
+    expect((await GET(new NextRequest(`${url}?contentId=${CONTENT}`))).status).toBe(403);
+    expect((await post({ contentId: CONTENT, text: 'Hi' })).status).toBe(403);
+    expect(getCommentsByContentId).not.toHaveBeenCalled();
+    expect(createComment).not.toHaveBeenCalled();
+  });
 
-      mockGetServerSession.mockResolvedValue({
-        user: { id: 'user-1', name: 'Test User', role: 'FAN' },
-      } as any);
-      mockCheckPermission.mockResolvedValue(true);
-      mockCreateComment.mockResolvedValue(mockComment as any);
-      mockNotifyContentComment.mockResolvedValue();
-
-      const request = new NextRequest('http://localhost/api/fan/comments', {
-        method: 'POST',
-        body: JSON.stringify({
-          contentId: 'content-1',
-          text: 'Great content!',
-        }),
-      });
-
-      const response = await POST(request);
-      const data = await response.json();
-
-      expect(response.status).toBe(201);
-      // Dates get serialized to strings in JSON response
-      expect(data.comment.id).toBe('comment-1');
-      expect(data.comment.text).toBe('Great content!');
-      expect(data.comment.createdAt).toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
-      expect(data.comment.updatedAt).toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
-      expect(mockCreateComment).toHaveBeenCalledWith({
-        contentId: 'content-1',
-        fanId: 'user-1',
-        text: 'Great content!',
-      });
-      expect(mockNotifyContentComment).toHaveBeenCalledWith(
-        'content-1',
-        'Great content!',
-        'Test User'
-      );
+  it('saves a comment on content with a UUID', async () => {
+    (createComment as jest.Mock).mockResolvedValue({ id: 'c_1' });
+    expect((await post({ contentId: CONTENT, text: 'Great' })).status).toBe(201);
+    expect(createComment).toHaveBeenCalledWith({
+      contentId: CONTENT,
+      fanId: 'fan_1',
+      text: 'Great',
     });
+    expect(notifyContentComment).toHaveBeenCalledWith(CONTENT, 'Great', 'fan_1', 'Fan');
+  });
 
-    it('should return 401 for unauthenticated user', async () => {
-      mockGetServerSession.mockResolvedValue(null);
+  it('reports a saved comment as saved when the email fails', async () => {
+    (createComment as jest.Mock).mockResolvedValue({ id: 'c_1' });
+    (notifyContentComment as jest.Mock).mockRejectedValue(new Error('mail down'));
+    expect((await post({ contentId: CONTENT, text: 'Great' })).status).toBe(201);
+  });
 
-      const request = new NextRequest('http://localhost/api/fan/comments', {
-        method: 'POST',
-        body: JSON.stringify({
-          contentId: 'content-1',
-          text: 'Great content!',
-        }),
-      });
+  it('refuses an empty comment', async () => {
+    const response = await post({ contentId: CONTENT, text: '' });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe('Comment cannot be empty');
+  });
+});
 
-      const response = await POST(request);
+describe('changing and removing comments', () => {
+  const remove = () => DELETE(new NextRequest(`${url}/c_1`, { method: 'DELETE' }), props);
+  const edit = () =>
+    PUT(new NextRequest(`${url}/c_1`, { method: 'PUT', body: '{"text":"New"}' }), props);
 
-      expect(response.status).toBe(401);
-    });
+  it.each([
+    ['the author', 'fan_1', 'FAN', 200],
+    ['the artist whose content it is on', 'artist_1', 'ARTIST', 200],
+    ['an admin', 'admin_1', 'ADMIN', 200],
+    ['another fan', 'fan_2', 'FAN', 403],
+    ['another artist', 'artist_2', 'ARTIST', 403],
+  ])('removal by %s', async (_who, id, role, status) => {
+    as(id, role);
+    expect((await remove()).status).toBe(status);
+    expect(db.comments.delete).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
 
-    it('should return 403 for insufficient permissions', async () => {
-      mockGetServerSession.mockResolvedValue({
-        user: { id: 'user-1', role: 'FAN' },
-      } as any);
-      mockCheckPermission.mockResolvedValue(false);
-
-      const request = new NextRequest('http://localhost/api/fan/comments', {
-        method: 'POST',
-        body: JSON.stringify({
-          contentId: 'content-1',
-          text: 'Great content!',
-        }),
-      });
-
-      const response = await POST(request);
-
-      expect(response.status).toBe(403);
-    });
-
-    it('should return 400 for invalid request data', async () => {
-      mockGetServerSession.mockResolvedValue({
-        user: { id: 'user-1', role: 'FAN' },
-      } as any);
-      mockCheckPermission.mockResolvedValue(true);
-      // Don't call mockCreateComment since validation should fail before it's called
-
-      const request = new NextRequest('http://localhost/api/fan/comments', {
-        method: 'POST',
-        body: JSON.stringify({
-          contentId: 'content-1',
-          text: '', // Empty text should fail validation
-        }),
-      });
-
-      const response = await POST(request);
-      const data = await response.json();
-
-      expect(response.status).toBe(400);
-      expect(data.error).toBeDefined(); // Should contain validation errors
-      expect(mockCreateComment).not.toHaveBeenCalled(); // Should not reach createComment
-    });
+  it('only lets the author change the words', async () => {
+    db.comments.update.mockResolvedValue({ id: 'c_1', text: 'New' });
+    expect((await edit()).status).toBe(200);
+    as('admin_1', 'ADMIN');
+    expect((await edit()).status).toBe(403);
+    expect(db.comments.update).toHaveBeenCalledTimes(1);
   });
 });

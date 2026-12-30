@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { DROP_STATUS, toPublicDrop } from '@/lib/drops';
 import { hasPaidPurchase } from '@/lib/purchases';
 import { releaseOnHold } from '@/lib/see/eligibility';
+import { getDropItems } from '@/lib/fan-library';
 import { DropView } from '@/components/stage/drop-view';
 import {
   getActiveTier,
@@ -58,6 +59,8 @@ export default async function DropPage({ params }: DropPageProps) {
   ]);
   const paused = owned && (await releaseOnHold(drop.seeRelease));
 
+  const items = owned ? await getDropItems(drop.id) : [];
+
   return (
     <DropView
       drop={toStageDrop(
@@ -71,6 +74,7 @@ export default async function DropPage({ params }: DropPageProps) {
       viewer={{ signedIn: viewer.signedIn, isFan: viewer.isFan, isMember }}
       owned={owned}
       paused={paused}
+      items={items}
       tier={tier}
     />
   );

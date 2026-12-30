@@ -1,3 +1,4 @@
+import { feeRateFor } from '@/lib/artist-plan';
 import crypto from 'crypto';
 import { checkRefundAmount, holdEarlyRefund, matchEarlyRefund } from '@/lib/see/early-refunds';
 import { holdPeriodForReview, recordPaidDrop, recordRefund } from '@/lib/see/settlements';
@@ -140,6 +141,14 @@ const itemResolvers: Record<PurchaseItemType, ItemResolver> = {
         !(await canSellRelease(drop.seeReleaseId, drop.artistId, drop.id)))
     ) {
       throw new PurchaseError('This release is unavailable for purchase', 409);
+    }
+    // Content an admin took down can no longer be opened, so don't sell it.
+    const removed = await prisma.content.findFirst({
+      where: { status: 'REJECTED', drop_content: { some: { dropId: drop.id } } },
+      select: { id: true },
+    });
+    if (removed) {
+      throw new PurchaseError('This drop is unavailable for purchase', 409);
     }
     let resolvedCents: number;
     try {
@@ -363,7 +372,7 @@ export async function createPurchaseCheckout(
   }
 
   const purchaseId = crypto.randomUUID();
-  const platformFeeCents = calculatePlatformFeeCents(item.amountCents);
+  const platformFeeCents = calculatePlatformFeeCents(item.amountCents, feeRateFor(artist));
 
   const releaseHold = async () => {
     if (holdsEventTicket) {
@@ -425,6 +434,7 @@ export async function createPurchaseCheckout(
       title: item.title,
       description: item.description,
       amountCents: item.amountCents,
+      platformFeeCents,
       currency: item.currency,
       customerId,
       stripeAccountId: artist.stripeAccountId,

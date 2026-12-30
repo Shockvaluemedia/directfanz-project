@@ -228,8 +228,7 @@ export function CacheManager({ className }: CacheManagerProps) {
         '/',
         '/messages',
         '/dashboard',
-        '/streaming',
-        '/upload',
+        '/streams',
       ];
       
       await cacheUtils.cacheContent('essential-pages', essentialUrls);

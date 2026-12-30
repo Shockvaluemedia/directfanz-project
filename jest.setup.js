@@ -852,6 +852,8 @@ function createPrismaMock() {
     event_checkins: createMockModel(),
     board_threads: createMockModel(),
     board_replies: createMockModel(),
+    companies: createMockModel(),
+    company_people: createMockModel(),
     stripe_webhook_events: createMockModel(),
     follows: createMockModel(),
     fan_list_members: createMockModel(),
@@ -909,13 +911,12 @@ jest.mock('@/lib/notifications', () => ({
   DEFAULT_NOTIFICATION_PREFERENCES: {
     newContent: true,
     comments: true,
-    subscriptionUpdates: true,
+    billing: true,
   },
 }));
 
 // Mock RBAC functions for permission checking
 jest.mock('@/lib/rbac', () => ({
-  checkPermission: jest.fn().mockResolvedValue(true),
   hasPermission: jest.fn(),
   hasAnyPermission: jest.fn(),
   hasAllPermissions: jest.fn(),
@@ -975,6 +976,7 @@ jest.mock('@/lib/billing', () => {
 jest.mock('@/lib/validations', () => {
   const { z } = require('zod');
   return {
+    idSchema: jest.requireActual('zod').z.string().min(1),
     createCommentSchema: {
       parse: jest.fn(data => {
         // Basic validation for comments

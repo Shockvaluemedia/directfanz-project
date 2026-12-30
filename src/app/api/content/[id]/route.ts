@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
 import { logger } from '@/lib/logger';
 import { FileUploader } from '@/lib/upload';
 import { checkContentAccess, withClientMediaUrls } from '@/lib/content-access';
@@ -15,7 +16,7 @@ const updateSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'TIER_LOCKED']).optional(),
-  tierIds: z.array(z.string().cuid()).optional(),
+  tierIds: z.array(idSchema).optional(),
   tags: z.array(z.string()).optional(),
 });
 
@@ -69,6 +70,10 @@ export async function GET(request: NextRequest, props: { params: Promise<{ id: s
       const access = await checkContentAccess(req.user.id, contentId);
 
       if (!access.hasAccess) {
+        // Taken down by an admin: gone for everyone but its artist.
+        if (content.status === 'REJECTED') {
+          return NextResponse.json({ error: 'Content not found' }, { status: 404 });
+        }
         // The row was loaded above, so not_found here means the access check
         // itself failed (checkContentAccess folds its errors into that reason).
         if (access.reason === 'not_found') {
@@ -324,10 +329,17 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ id
         );
       }
 
-      // Delete the row first, unless a release order holds the media (409, file kept).
-      if ((await deleteUnlockedContent(contentId)) === 'locked') {
+      // Delete the row first, unless a release order or a sold drop holds the media
+      // (409, file kept).
+      const removed = await deleteUnlockedContent(contentId, { keepSold: true });
+      if (removed !== 'deleted') {
         return NextResponse.json(
-          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          {
+            error:
+              removed === 'locked'
+                ? 'This media is part of a release order and cannot be changed or deleted'
+                : 'Fans have bought a drop with this in it, so it has to stay available to them',
+          },
           { status: 409 }
         );
       }

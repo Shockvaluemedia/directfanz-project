@@ -82,6 +82,14 @@ export async function checkContentAccess(
       return { hasAccess: false, reason: 'not_found' };
     }
 
+    // An admin took this down: only its artist can still open it, whatever its
+    // tiers, visibility or earlier purchases say.
+    if (contentWithUserAccess.status === 'REJECTED') {
+      return contentWithUserAccess.artistId === userId
+        ? { hasAccess: true, reason: 'owner' }
+        : { hasAccess: false, reason: 'not_found' };
+    }
+
     // Public content is accessible to everyone
     if (contentWithUserAccess.visibility === 'PUBLIC') {
       return { hasAccess: true, reason: 'public' };
@@ -241,6 +249,7 @@ export async function getUserAccessibleContent(
   // Build content query
   const where: any = {
     artistId,
+    status: { not: 'REJECTED' },
     OR: [
       { visibility: 'PUBLIC' },
       {

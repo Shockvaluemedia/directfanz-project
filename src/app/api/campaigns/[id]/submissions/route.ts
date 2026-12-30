@@ -4,9 +4,10 @@ import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
 import { fileUrlField } from '@/lib/storage/validation';
 const createSubmissionSchema = z.object({
-  challengeId: z.string().cuid(),
+  challengeId: idSchema,
   title: z.string().min(1).max(200),
   description: z.string().optional(),
   contentType: z.string(),

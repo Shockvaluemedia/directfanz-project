@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
 import { logger } from '@/lib/logger';
 import { FileUploader } from '@/lib/upload';
 import { deleteStoredFile } from '@/lib/storage';
@@ -14,7 +15,7 @@ const listQuerySchema = z.object({
   limit: z.string().optional().default('20'),
   type: z.enum(['AUDIO', 'VIDEO', 'IMAGE', 'DOCUMENT']).optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'TIER_LOCKED']).optional(),
-  tierId: z.string().cuid().optional(),
+  tierId: idSchema.optional(),
   search: z.string().optional(),
   sortBy: z.enum(['createdAt', 'title', 'fileSize', 'duration']).optional().default('createdAt'),
   sortOrder: z.enum(['asc', 'desc']).optional().default('desc'),
@@ -24,7 +25,7 @@ const updateSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'TIER_LOCKED']).optional(),
-  tierIds: z.array(z.string().cuid()).optional(),
+  tierIds: z.array(idSchema).optional(),
   tags: z.array(z.string()).optional(),
 });
 
@@ -296,6 +297,14 @@ export async function PUT(request: NextRequest) {
       const body = await request.json();
       const validatedData = updateSchema.parse(body);
 
+      // An artist cannot put back what an admin took down.
+      if (existingContent.status === 'REJECTED' && validatedData.visibility !== undefined) {
+        return NextResponse.json(
+          { error: 'Our team removed this item, so its visibility cannot be changed' },
+          { status: 403 }
+        );
+      }
+
       // Validate tier ownership if specified
       if (validatedData.tierIds && validatedData.tierIds.length > 0) {
         const userTiers = await prisma.tiers.findMany({
@@ -430,10 +439,17 @@ export async function DELETE(request: NextRequest) {
         return NextResponse.json({ error: 'Content not found or access denied' }, { status: 404 });
       }
 
-      // Delete the row first, unless a release order holds the media (409, file kept).
-      if ((await deleteUnlockedContent(contentId)) === 'locked') {
+      // Delete the row first, unless a release order or a sold drop holds the media
+      // (409, file kept).
+      const removed = await deleteUnlockedContent(contentId, { keepSold: true });
+      if (removed !== 'deleted') {
         return NextResponse.json(
-          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          {
+            error:
+              removed === 'locked'
+                ? 'This media is part of a release order and cannot be changed or deleted'
+                : 'Fans have bought a drop with this in it, so it has to stay available to them',
+          },
           { status: 409 }
         );
       }
