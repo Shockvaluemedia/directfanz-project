@@ -198,8 +198,9 @@ export async function POST(request: NextRequest) {
         // Update user data
         const validatedData = userUpdateSchema.parse(updateData);
 
+        // A deleted account stays deleted.
         result = await prisma.users.update({
-          where: { id: userId },
+          where: { id: userId, status: { not: 'DELETED' } },
           data: validatedData,
           include: { artists: true },
         });

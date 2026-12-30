@@ -7,6 +7,7 @@ import { sendEmail } from '@/lib/email';
 import { EVENT_STATUS, EVENT_TICKET } from '@/lib/events';
 import { deletePartyChannel } from '@/lib/ivs';
 import { logger } from '@/lib/logger';
+import { queueListOptOuts, UNSENT_OPT_OUT } from '@/lib/marketing-events';
 import { prisma } from '@/lib/prisma';
 import { deleteUnlockedContent } from '@/lib/see/media-lock';
 import { deleteStoredFile } from '@/lib/storage';
@@ -72,11 +73,8 @@ export async function deletionBlocker(userId: string, db: Db = prisma): Promise<
     if (others === 0) return 'Your company needs an owner. Add another owner first.';
   }
 
-  const [connected, releases] = await Promise.all([
-    db.see_artists.count({ where: { artistId: userId } }),
-    db.see_releases.count({ where: { artistId: userId } }),
-  ]);
-  if (connected + releases > 0) {
+  // Every Streetlight release hangs off this link between the two artist IDs.
+  if ((await db.see_artists.count({ where: { localArtistId: userId } })) > 0) {
     return `Your releases are managed with Streetlight. Write to ${SUPPORT_EMAIL} to close your account.`;
   }
 
@@ -223,6 +221,41 @@ async function eraseContent(userId: string) {
   }
 }
 
+/** Recordings go too, except of a party that fans paid to see. */
+async function eraseRecordings(userId: string) {
+  const streams = await prisma.live_streams.findMany({
+    where: { artistId: userId },
+    select: {
+      id: true,
+      recordingUrl: true,
+      thumbnailUrl: true,
+      stream_recordings: { select: { videoUrl: true, audioUrl: true, thumbnailUrl: true } },
+    },
+  });
+  for (const stream of streams) {
+    const sold = await prisma.purchases.count({
+      where: { itemType: 'LIVE_STREAM_TICKET', itemId: stream.id, status: 'PAID' },
+    });
+    if (sold > 0) continue;
+    for (const file of [
+      stream.recordingUrl,
+      stream.thumbnailUrl,
+      ...stream.stream_recordings.flatMap(r => [r.videoUrl, r.audioUrl, r.thumbnailUrl]),
+    ]) {
+      await deleteStoredFile(file, userId);
+    }
+    await prisma.live_streams.update({
+      where: { id: stream.id },
+      data: {
+        recordingUrl: null,
+        thumbnailUrl: null,
+        stream_recordings: { deleteMany: {} },
+        updatedAt: new Date(),
+      },
+    });
+  }
+}
+
 async function erasePerson(tx: Db, userId: string, email: string) {
   const own = { userId };
 
@@ -288,13 +321,14 @@ async function erasePerson(tx: Db, userId: string, email: string) {
   }
 
   // Fan lists, theirs and the ones they joined, and feed events that carry their address.
-  await tx.fan_list_members.deleteMany({
-    where: { OR: [{ fanId: userId }, { artistId: userId }] },
-  });
-  await tx.fan_list_announcements.deleteMany({ where: { artistId: userId } });
+  // The marketing tool is told to stop messaging everyone who was on them.
   await tx.marketing_events.deleteMany({
-    where: { payload: { path: ['fan', 'id'], equals: userId } },
+    where: { payload: { path: ['fan', 'id'], equals: userId }, NOT: UNSENT_OPT_OUT },
   });
+  const lists = { OR: [{ fanId: userId }, { artistId: userId }] };
+  await queueListOptOuts(tx, await tx.fan_list_members.findMany({ where: lists }));
+  await tx.fan_list_members.deleteMany({ where: lists });
+  await tx.fan_list_announcements.deleteMany({ where: { artistId: userId } });
 
   await tx.artists.updateMany({ where: own, data: { communityId: null, featuredRank: null } });
   await tx.users.update({
@@ -338,6 +372,7 @@ async function eraseAccount(userId: string): Promise<void> {
     select: { email: true, avatar: true },
   });
   await eraseContent(userId);
+  await eraseRecordings(userId);
 
   // Files first: if one fails, the row that names it is still here for the next run.
   const attachments = await prisma.messages.findMany({

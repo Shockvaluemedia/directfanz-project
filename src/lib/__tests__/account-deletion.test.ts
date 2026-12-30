@@ -8,6 +8,7 @@ const mockTable = () => ({
   update: jest.fn().mockResolvedValue({}),
   updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+  createMany: jest.fn().mockResolvedValue({ count: 0 }),
 });
 
 jest.mock('@/lib/prisma', () => {
@@ -65,7 +66,6 @@ beforeEach(() => {
   for (const name of [
     'company_people',
     'see_artists',
-    'see_releases',
     'purchases',
     'subscriptions',
     'board_replies',
@@ -73,6 +73,7 @@ beforeEach(() => {
     db[name].count.mockResolvedValue(0);
   }
   db.board_replies.findMany.mockResolvedValue([]);
+  db.fan_list_members.findMany.mockResolvedValue([]);
   db.subscriptions.findMany.mockResolvedValue([]);
   db.gdpr_requests.updateMany.mockResolvedValue({ count: 1 });
   db.users.findUnique.mockResolvedValue({ role: 'FAN' });
@@ -109,8 +110,9 @@ describe('what holds a deletion up', () => {
   });
 
   it('is a release managed with Streetlight', async () => {
-    db.see_releases.count.mockResolvedValue(1);
+    db.see_artists.count.mockResolvedValue(1);
     expect(await deletionBlocker('u1')).toMatch(/Streetlight/);
+    expect(db.see_artists.count).toHaveBeenCalledWith({ where: { localArtistId: 'u1' } });
   });
 
   it('is tickets that fans still hold', async () => {
@@ -210,6 +212,56 @@ describe('a run', () => {
     const files = (deleteStoredFile as jest.Mock).mock.calls.map(([file]) => file);
     expect(files).toContain('unsold.mp3');
     expect(files).not.toContain('sold.mp3');
+  });
+
+  it('removes recordings, except of a party that fans paid to see', async () => {
+    requests({ closed: ['a1'] });
+    const party = (id: string) => ({
+      id,
+      recordingUrl: `${id}.mp4`,
+      thumbnailUrl: null,
+      stream_recordings: [],
+    });
+    db.live_streams.findMany.mockImplementation(async ({ select }: any) =>
+      select.recordingUrl ? [party('free'), party('paid')] : []
+    );
+    db.purchases.count.mockImplementation(async ({ where }: any) =>
+      where.itemId === 'paid' ? 1 : 0
+    );
+    await runAccountDeletions(now);
+    const files = (deleteStoredFile as jest.Mock).mock.calls.map(([file]) => file);
+    expect(files).toContain('free.mp4');
+    expect(files).not.toContain('paid.mp4');
+    expect(db.live_streams.update).toHaveBeenCalledTimes(1);
+    expect(db.live_streams.update.mock.calls[0][0]).toMatchObject({
+      where: { id: 'free' },
+      data: { recordingUrl: null },
+    });
+  });
+
+  it('tells the marketing tool to stop, by id only, and keeps opt-outs it has not taken', async () => {
+    process.env.MARKETING_WEBHOOK_URL = 'https://hooks.example.test/x';
+    process.env.MARKETING_WEBHOOK_SECRET = 'secret';
+    requests({ closed: ['u1'] });
+    db.fan_list_members.findMany.mockResolvedValue([
+      {
+        artistId: 'a1',
+        fanId: 'u1',
+        emailConsentedAt: now,
+        smsConsentedAt: now,
+        smsPhone: '+1555',
+      },
+      { artistId: 'a2', fanId: 'u1', emailConsentedAt: now, emailUnsubscribedAt: now },
+    ]);
+    await runAccountDeletions(now);
+    delete process.env.MARKETING_WEBHOOK_URL;
+    delete process.env.MARKETING_WEBHOOK_SECRET;
+
+    const rows = db.marketing_events.createMany.mock.calls[0][0].data;
+    expect(rows.map((row: any) => row.type)).toEqual(['email.opted_out', 'sms.opted_out']);
+    expect(rows[0].payload).toMatchObject({ artist: { id: 'a1' }, fan: { id: 'u1' } });
+    expect(JSON.stringify(rows)).not.toContain('+1555');
+    expect(db.marketing_events.deleteMany.mock.calls[0][0].where.NOT.status).toBe('PENDING');
   });
 
   it('ends company places when it closes, after locking the company', async () => {
