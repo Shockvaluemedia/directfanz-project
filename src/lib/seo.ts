@@ -14,7 +14,7 @@ export interface SEOConfig {
 
 const seoConfig: SEOConfig = {
   siteName: 'Direct Fan',
-  siteUrl: process.env.NEXTAUTH_URL || 'https://directfan.com',
+  siteUrl: process.env.NEXTAUTH_URL || 'https://directfanz.io',
   defaultTitle: 'Direct Fan - Connect Creators with Fans',
   defaultDescription:
     'The platform where creators connect directly with their fans through exclusive content and personalized interactions.',

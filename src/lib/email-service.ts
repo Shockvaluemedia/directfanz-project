@@ -33,7 +33,7 @@ export interface EmailOptions {
 const emailConfig: EmailConfig = {
   provider: (process.env.EMAIL_PROVIDER as any) || 'sendgrid',
   apiKey: process.env.SENDGRID_API_KEY || process.env.MAILGUN_API_KEY || '',
-  fromEmail: process.env.FROM_EMAIL || 'noreply@directfan.com',
+  fromEmail: process.env.FROM_EMAIL || 'noreply@directfanz.io',
   fromName: process.env.FROM_NAME || 'Direct Fan',
   replyTo: process.env.REPLY_TO_EMAIL,
 };
@@ -238,7 +238,7 @@ The Direct Fan Team
           </div>
           <div class="footer">
             <p>© 2024 Direct Fan. All rights reserved.</p>
-            <p>For security questions, contact: security@directfan.com</p>
+            <p>For security questions, contact: support@directfanz.io</p>
           </div>
         </div>
       </body>
@@ -255,7 +255,7 @@ ${variables.resetUrl}
 
 Security Alert: This password reset link will expire in 1 hour. If you didn't request this reset, please contact our support team immediately.
 
-For security questions, contact: security@directfan.com
+For security questions, contact: support@directfanz.io
 
 Best regards,
 The Direct Fan Team
@@ -388,7 +388,7 @@ The Direct Fan Team
           </div>
           <div class="footer">
             <p>© 2024 Direct Fan. All rights reserved.</p>
-            <p>Support: support@directfan.com</p>
+            <p>Support: support@directfanz.io</p>
           </div>
         </div>
       </body>
@@ -411,7 +411,7 @@ Common reasons for payment failures:
 
 Update your payment method: ${variables.retryUrl}
 
-If you continue to experience issues, please contact our support team at support@directfan.com.
+If you continue to experience issues, please contact our support team at support@directfanz.io.
 
 Best regards,
 The Direct Fan Team
