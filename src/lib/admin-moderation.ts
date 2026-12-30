@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma';
+import { logger } from '@/lib/logger';
 
 /**
  * Helpers shared by the /api/admin/content routes.
@@ -89,4 +90,148 @@ export function formatAdminContentItem(row: AdminContentRow) {
 export async function isAdminInDatabase(userId: string): Promise<boolean> {
   const actor = await prisma.users.findUnique({ where: { id: userId }, select: { role: true } });
   return actor?.role === 'ADMIN';
+}
+
+export type ContentDecision = 'APPROVED' | 'REJECTED';
+
+/**
+ * Approves or rejects one item and records who did it. Returns null when the
+ * item does not exist. Callers check that the admin is one in the database.
+ */
+export async function reviewContent(input: {
+  contentId: string;
+  adminId: string;
+  decision: ContentDecision;
+  reason?: string;
+}): Promise<AdminContentRow | null> {
+  const { contentId, adminId, decision, reason } = input;
+  const existing = await prisma.content.findUnique({
+    where: { id: contentId },
+    select: { id: true, status: true, visibility: true, metadata: true },
+  });
+  if (!existing) return null;
+
+  const now = new Date();
+  const newStatus = decision === 'APPROVED' ? 'PUBLISHED' : 'REJECTED';
+  const metadata = parseContentMetadata(existing.metadata);
+  let metadataChanged = false;
+
+  const data: Record<string, unknown> = {
+    status: newStatus,
+    reviewedAt: now,
+    reviewedBy: adminId,
+    reviewReason:
+      reason || (decision === 'APPROVED' ? 'Approved by admin review' : 'Rejected by admin review'),
+    updatedAt: now,
+  };
+
+  if (decision === 'REJECTED') {
+    // Fan queries filter on visibility rather than status, so a rejection
+    // has to hide the item for real. Remember what it was for approval.
+    if (existing.visibility !== 'PRIVATE') {
+      metadata[PREVIOUS_VISIBILITY_KEY] = existing.visibility;
+      metadataChanged = true;
+      data.visibility = 'PRIVATE';
+    }
+  } else if (typeof metadata[PREVIOUS_VISIBILITY_KEY] === 'string') {
+    data.visibility = metadata[PREVIOUS_VISIBILITY_KEY];
+    delete metadata[PREVIOUS_VISIBILITY_KEY];
+    metadataChanged = true;
+  }
+  if (metadataChanged) {
+    data.metadata = JSON.stringify(metadata);
+  }
+
+  const updated = await prisma.content.update({
+    where: { id: contentId },
+    data,
+    select: adminContentSelect,
+  });
+
+  // Best-effort audit row: the table's column casing has drifted in some
+  // environments, so a failure here must never undo the review itself.
+  try {
+    await prisma.moderation_logs.create({
+      data: {
+        contentId,
+        userId: adminId,
+        status: newStatus,
+        result: JSON.stringify({
+          action: decision,
+          previousStatus: existing.status,
+          newStatus,
+          reason: data.reviewReason,
+          source: 'admin',
+        }),
+      },
+    });
+  } catch (auditError) {
+    logger.warn('Moderation log write failed', {
+      contentId,
+      error: (auditError as Error)?.message,
+    });
+  }
+
+  logger.securityEvent('admin_content_reviewed', 'medium', {
+    adminUserId: adminId,
+    contentId,
+    action: decision,
+    previousStatus: existing.status,
+    newStatus,
+  });
+
+  return updated;
+}
+
+/** An admin action that cannot be done, with words and a status for the admin. */
+export class ModerationError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+    this.name = 'ModerationError';
+  }
+}
+
+export const adminUserSelect = {
+  id: true,
+  email: true,
+  displayName: true,
+  role: true,
+  status: true,
+} as const;
+
+/** Bans or unbans an account. Admins, the caller included, cannot be banned. */
+export async function setUserBanned(input: { userId: string; adminId: string; isBanned: boolean }) {
+  const { userId, adminId, isBanned } = input;
+  if (userId === adminId) throw new ModerationError('You cannot ban your own account', 400);
+
+  const target = await prisma.users.findUnique({ where: { id: userId }, select: adminUserSelect });
+  if (!target) throw new ModerationError('User not found', 404);
+  if (target.role === 'ADMIN') throw new ModerationError('Admin accounts cannot be banned', 403);
+
+  const now = new Date();
+  const updated = await prisma.$transaction(async tx => {
+    const user = await tx.users.update({
+      where: { id: userId },
+      data: { status: isBanned ? 'BANNED' : 'ACTIVE', updatedAt: now },
+      select: adminUserSelect,
+    });
+    if (isBanned) {
+      // Sessions are stateless JWTs and can't be revoked here, but refresh
+      // tokens can, so a banned account can't silently mint new sessions.
+      await tx.refresh_tokens.updateMany({
+        where: { userId, isRevoked: false },
+        data: { isRevoked: true, updatedAt: now },
+      });
+    }
+    return user;
+  });
+
+  logger.securityEvent(isBanned ? 'admin_user_banned' : 'admin_user_unbanned', 'high', {
+    adminUserId: adminId,
+    targetUserId: userId,
+  });
+  return updated;
 }

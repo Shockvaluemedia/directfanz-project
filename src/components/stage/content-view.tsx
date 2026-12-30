@@ -7,6 +7,7 @@ import { ArrowLeft, Download, Heart, Lock } from 'lucide-react';
 import { VideoPlayer } from '@/components/media/VideoPlayer';
 import { trackContentView } from '@/lib/track-content-view';
 import { Artwork, Eyebrow, primaryButton, secondaryButton, StagePill } from './primitives';
+import { ReportForm } from './report-form';
 import { LocalTime } from './time';
 
 export interface ContentComment {
@@ -309,6 +310,11 @@ function Comments({
                 Remove
               </button>
             )}
+            {viewer.id !== comment.users.id && viewer.role !== 'ADMIN' && (
+              <div className='mt-2'>
+                <ReportForm targetType='comment' targetId={comment.id} />
+              </div>
+            )}
           </li>
         ))}
       </ul>
@@ -358,6 +364,12 @@ export function ContentView({ viewer, hasAccess, liked, content, comments }: Con
           <p className='mt-4 text-sm text-stage-subtle'>
             {content.tags.map(tag => `#${tag}`).join(' ')}
           </p>
+        )}
+
+        {viewer && viewer.id !== artist.id && viewer.role !== 'ADMIN' && (
+          <div className='mt-6'>
+            <ReportForm targetType='content' targetId={content.id} />
+          </div>
         )}
 
         {hasAccess && viewer && (

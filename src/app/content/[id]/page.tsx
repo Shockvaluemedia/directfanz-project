@@ -31,7 +31,8 @@ function loadContent(id: string) {
 
 export async function generateMetadata({ params }: ContentPageProps): Promise<Metadata> {
   const content = await loadContent((await params).id);
-  if (!content || content.visibility === 'PRIVATE') return { title: 'Content | DirectFanz' };
+  if (!content || content.visibility === 'PRIVATE' || content.status === 'REJECTED')
+    return { title: 'Content | DirectFanz' };
   return { title: `${content.title} by ${content.users.displayName} | DirectFanz` };
 }
 
@@ -45,7 +46,8 @@ export default async function ContentPage({ params }: ContentPageProps) {
   const viewer = session?.user?.id ? { id: session.user.id, role: session.user.role } : null;
   // Playing needs an account, even for public content.
   const access = viewer ? await checkContentAccess(viewer.id, content.id) : { hasAccess: false };
-  if (!access.hasAccess && content.visibility === 'PRIVATE') notFound();
+  if (!access.hasAccess && (content.visibility === 'PRIVATE' || content.status === 'REJECTED'))
+    notFound();
 
   const [comments, like] = await Promise.all([
     access.hasAccess ? getCommentsByContentId(content.id) : [],

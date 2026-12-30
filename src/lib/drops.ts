@@ -476,6 +476,10 @@ export async function reserveDropUnit(
         OR (${presale} AND "presaleStartsAt" IS NOT NULL AND "presaleStartsAt" <= clock.utc_now))
       AND ("endsAt" IS NULL OR "endsAt" > clock.utc_now)
       AND ("quantityLimit" IS NULL OR "soldCount" + "reservedCount" < "quantityLimit")
+      AND NOT EXISTS (
+        SELECT 1 FROM "drop_content" dc
+        JOIN "content" c ON c."id" = dc."contentId"
+        WHERE dc."dropId" = "drops"."id" AND c."status" = 'REJECTED')
   `;
   return updated === 1;
 }

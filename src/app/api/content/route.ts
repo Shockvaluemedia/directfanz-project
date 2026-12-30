@@ -297,6 +297,14 @@ export async function PUT(request: NextRequest) {
       const body = await request.json();
       const validatedData = updateSchema.parse(body);
 
+      // An artist cannot put back what an admin took down.
+      if (existingContent.status === 'REJECTED' && validatedData.visibility !== undefined) {
+        return NextResponse.json(
+          { error: 'Our team removed this item, so its visibility cannot be changed' },
+          { status: 403 }
+        );
+      }
+
       // Validate tier ownership if specified
       if (validatedData.tierIds && validatedData.tierIds.length > 0) {
         const userTiers = await prisma.tiers.findMany({

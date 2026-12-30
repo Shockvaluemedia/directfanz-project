@@ -129,6 +129,13 @@ describe('GET /api/content/[id]', () => {
     expect(body).toEqual({ error: 'Content not found' });
   });
 
+  it('answers 404 for content an admin took down', async () => {
+    (prisma.content.findUnique as jest.Mock).mockResolvedValue(row({ status: 'REJECTED' }));
+    (checkContentAccess as jest.Mock).mockResolvedValue({ hasAccess: false, reason: 'not_found' });
+
+    expect((await get()).status).toBe(404);
+  });
+
   it('reports a failed access check as a server error, not as missing content', async () => {
     (prisma.content.findUnique as jest.Mock).mockResolvedValue(row());
     // checkContentAccess folds database errors into reason: 'not_found'.

@@ -142,6 +142,14 @@ const itemResolvers: Record<PurchaseItemType, ItemResolver> = {
     ) {
       throw new PurchaseError('This release is unavailable for purchase', 409);
     }
+    // Content an admin took down can no longer be opened, so don't sell it.
+    const removed = await prisma.content.findFirst({
+      where: { status: 'REJECTED', drop_content: { some: { dropId: drop.id } } },
+      select: { id: true },
+    });
+    if (removed) {
+      throw new PurchaseError('This drop is unavailable for purchase', 409);
+    }
     let resolvedCents: number;
     try {
       resolvedCents = resolveDropAmountCents(drop, amountCents, { member });

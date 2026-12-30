@@ -507,6 +507,25 @@ describe('drop purchases', () => {
     mockCreateSession.mockResolvedValue({ id: 'cs_drop', url: 'https://checkout.test/cs_drop' });
   });
 
+  it('refuses a drop holding content an admin took down', async () => {
+    db.content.findFirst.mockResolvedValueOnce({ id: 'content_1' });
+
+    await expect(
+      createPurchaseCheckout({
+        fan,
+        itemType: 'DROP',
+        itemId: 'drop_1',
+        amountCents: 1000,
+        baseUrl: 'https://app.test',
+      })
+    ).rejects.toMatchObject({ status: 409 });
+    expect(db.content.findFirst.mock.calls[0][0].where).toEqual({
+      status: 'REJECTED',
+      drop_content: { some: { dropId: 'drop_1' } },
+    });
+    expect(mockCreateSession).not.toHaveBeenCalled();
+  });
+
   it('charges the amount the fan chose above the minimum', async () => {
     await createPurchaseCheckout({
       fan,

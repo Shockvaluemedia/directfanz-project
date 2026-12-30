@@ -100,7 +100,6 @@
 - `GET /api/analytics` - General analytics
 - `GET /api/analytics/content` - Content analytics
 - `GET /api/artist/analytics` - Artist-specific analytics
-- `GET /api/admin/analytics` - Admin analytics
 
 ### Subscription & Billing APIs
 - `GET /api/artist/tiers` - Get subscription tiers
@@ -110,7 +109,6 @@
 
 ### Admin APIs
 - `GET /api/admin/users` - Manage users
-- `GET /api/admin/dashboard/stats` - Admin statistics
 - `GET /api/admin/metrics` - Platform metrics
 
 ## 🧪 **Testing Priority**
