@@ -455,14 +455,35 @@ describe('purchase webhook handlers on a Connect account', () => {
     expect(db.artists.update).not.toHaveBeenCalled();
   });
 
+  it('takes back a held order that an admin completed while its refund was arriving', async () => {
+    const held = { ...onArtistAccount, itemType: 'TRACK', itemId: 'item_1', status: 'REVIEW' };
+    db.$transaction.mockImplementation((callback: (tx: typeof db) => unknown) => callback(db));
+    db.purchases.findUnique.mockResolvedValue(held);
+    db.purchases.findUniqueOrThrow = jest.fn().mockResolvedValue({ ...held, status: 'PAID' });
+
+    await handlePurchaseChargeRefunded(
+      { refunded: true, payment_intent: 'pi_test_1' } as any,
+      'acct_artist'
+    );
+
+    expect(db.purchases.updateMany).toHaveBeenCalledWith({
+      where: { id: 'pur_1', status: 'PAID' },
+      data: expect.objectContaining({ status: 'REFUNDED' }),
+    });
+    expect(db.artists.update).toHaveBeenCalled();
+  });
+
   it('refunds a mismatched pilot order in review against the amount actually charged', async () => {
-    db.purchases.findUnique.mockResolvedValue({
+    const held = {
       ...onArtistAccount,
       seeReleaseId: 'rel_synthetic',
       amount: 10,
       status: 'REVIEW',
       reviewReason: 'PAYMENT_MISMATCH',
-    });
+    };
+    db.$transaction.mockImplementation((callback: (tx: typeof db) => unknown) => callback(db));
+    db.purchases.findUnique.mockResolvedValue(held);
+    db.purchases.findUniqueOrThrow = jest.fn().mockResolvedValue(held);
 
     await handlePurchaseChargeRefunded(
       { refunded: true, amount: 1500, amount_refunded: 1500, payment_intent: 'pi_test_1' } as any,
