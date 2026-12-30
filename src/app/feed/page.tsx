@@ -110,10 +110,10 @@ export default function FeedPage() {
     }
   };
 
-  const handleLike = async (contentId: string) => {
+  const handleLike = async (contentId: string, hasLiked: boolean) => {
     try {
       const response = await fetch(`/api/content/${contentId}/like`, {
-        method: 'POST',
+        method: hasLiked ? 'DELETE' : 'POST',
       });
 
       if (response.ok) {
@@ -409,7 +409,7 @@ export default function FeedPage() {
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleLike(item.id);
+                            handleLike(item.id, item.hasLiked);
                           }}
                           className="flex items-center hover:text-red-500 transition-colors"
                         >

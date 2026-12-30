@@ -4,6 +4,10 @@ export const STAGE_PREFIXES = [
   '/drops',
   '/parties',
   '/membership',
+  '/messages',
+  '/content',
+  '/board',
+  '/events',
   '/design-preview',
 ];
 

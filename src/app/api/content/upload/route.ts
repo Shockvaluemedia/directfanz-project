@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
 import { logger } from '@/lib/logger';
 import { FileUploader, ContentType } from '@/lib/upload';
 import { LocalFileUploader } from '@/lib/local-storage';
@@ -35,7 +36,7 @@ const uploadSchema = z.object({
   title: z.string().min(1, 'Title is required').max(200, 'Title too long'),
   description: z.string().optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'TIER_LOCKED']).default('PRIVATE'),
-  tierIds: z.array(z.string().cuid()).optional().default([]),
+  tierIds: z.array(idSchema).optional().default([]),
   tags: z.array(z.string()).optional().default([]),
   skipModeration: z.boolean().optional().default(false), // Allow skipping for admin users
 });

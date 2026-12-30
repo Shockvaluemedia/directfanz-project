@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withApi, withAdminApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
 import { logger } from '@/lib/logger';
 import { sendEmail } from '@/lib/notifications';
 
@@ -10,7 +11,7 @@ import { sendEmail } from '@/lib/notifications';
 
 const reportSchema = z.object({
   targetType: z.enum(['user', 'content', 'comment']),
-  targetId: z.string().cuid(),
+  targetId: idSchema,
   reason: z.enum([
     'spam',
     'harassment',
@@ -26,7 +27,7 @@ const reportSchema = z.object({
 });
 
 const reportStatusSchema = z.object({
-  reportId: z.string().cuid(),
+  reportId: idSchema,
   status: z.enum(['pending', 'reviewing', 'resolved', 'dismissed']),
   resolution: z.string().max(500).optional(),
   action: z

@@ -686,9 +686,10 @@ export async function updateSubscription(
 }
 
 // Comment operations
-export async function getCommentsByContentId(contentId: string): Promise<Comment[]> {
+export async function getCommentsByContentId(contentId: string) {
   return await prisma.comments.findMany({
     where: { contentId },
+    take: 200,
     include: {
       users: {
         select: {
@@ -706,13 +707,16 @@ export async function createComment(data: {
   contentId: string;
   fanId: string;
   text: string;
-}): Promise<Comment> {
+}) {
   return await prisma.comments.create({
     data: {
       ...data,
-      id: `comment_${Date.now()}`,
+      id: crypto.randomUUID(),
       updatedAt: new Date(),
-    } as any,
+    },
+    include: {
+      users: { select: { id: true, displayName: true, avatar: true } },
+    },
   });
 }
 

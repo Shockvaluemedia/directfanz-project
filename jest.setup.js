@@ -915,7 +915,6 @@ jest.mock('@/lib/notifications', () => ({
 
 // Mock RBAC functions for permission checking
 jest.mock('@/lib/rbac', () => ({
-  checkPermission: jest.fn().mockResolvedValue(true),
   hasPermission: jest.fn(),
   hasAnyPermission: jest.fn(),
   hasAllPermissions: jest.fn(),
@@ -975,6 +974,7 @@ jest.mock('@/lib/billing', () => {
 jest.mock('@/lib/validations', () => {
   const { z } = require('zod');
   return {
+    idSchema: jest.requireActual('zod').z.string().min(1),
     createCommentSchema: {
       parse: jest.fn(data => {
         // Basic validation for comments

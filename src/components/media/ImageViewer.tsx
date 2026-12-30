@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
+import { trackContentView } from '@/lib/track-content-view';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import {
@@ -53,24 +54,10 @@ export function ImageViewer({
   // Track view analytics when image loads
   useEffect(() => {
     if (isLoaded && !hasTrackedView) {
-      trackView();
+      trackContentView(contentId);
       setHasTrackedView(true);
     }
   }, [isLoaded, hasTrackedView, contentId]);
-
-  const trackView = async () => {
-    try {
-      await fetch('/api/content/analytics/view', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ contentId }),
-      });
-    } catch (error) {
-      console.error('Failed to track view:', error);
-    }
-  };
 
   const handleZoomIn = () => {
     setZoom(prev => Math.min(prev * 1.2, 5));

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useRef, useState, useEffect } from 'react';
+import { trackContentView } from '@/lib/track-content-view';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
@@ -77,7 +78,7 @@ export function AudioPlayer({
     const handlePlay = () => {
       setIsPlaying(true);
       onPlay?.();
-      trackView();
+      trackContentView(contentId);
       startVisualization();
     };
 
@@ -184,21 +185,6 @@ export function AudioPlayer({
     };
 
     draw();
-  };
-
-  // Track view analytics
-  const trackView = async () => {
-    try {
-      await fetch('/api/content/analytics/view', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ contentId }),
-      });
-    } catch (error) {
-      console.error('Failed to track view:', error);
-    }
   };
 
   const togglePlay = () => {

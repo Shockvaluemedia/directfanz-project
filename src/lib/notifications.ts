@@ -2,6 +2,7 @@ import sgMail from '@sendgrid/mail';
 import { content, subscriptions, tiers, users } from '@prisma/client';
 import { prisma } from './prisma';
 import { logger } from './logger';
+import { escapeHtml } from './email';
 
 // Initialize SendGrid with API key
 if (process.env.SENDGRID_API_KEY) {
@@ -132,25 +133,28 @@ export async function notifyNewContent(content: content, artistName: string) {
 export async function notifyContentComment(
   contentId: string,
   commentText: string,
-  fanName: string
+  authorId: string,
+  authorName: string
 ) {
   const content = await prisma.content.findUnique({
     where: { id: contentId },
     include: { users: true },
   });
 
-  if (!content) return;
+  // Artists don't need an email about their own reply.
+  if (!content || content.artistId === authorId) return;
 
+  const link = `${process.env.NEXT_PUBLIC_APP_URL}/content/${content.id}`;
   await sendEmail({
     to: content.users.email,
     subject: `New comment on your content: ${content.title}`,
     html: `
       <h1>New comment on your content</h1>
-      <p>${fanName} commented on your content <strong>${content.title}</strong>:</p>
-      <blockquote>${commentText}</blockquote>
-      <p><a href="${process.env.NEXT_PUBLIC_APP_URL}/dashboard/artist/content/${content.id}">View content</a></p>
+      <p>${escapeHtml(authorName)} commented on your content <strong>${escapeHtml(content.title)}</strong>:</p>
+      <blockquote>${escapeHtml(commentText)}</blockquote>
+      <p><a href="${link}">View content</a></p>
     `,
-    text: `New comment on your content: ${content.title}\n\n${fanName} commented: ${commentText}\n\nView at: ${process.env.NEXT_PUBLIC_APP_URL}/dashboard/artist/content/${content.id}`,
+    text: `New comment on your content: ${content.title}\n\n${authorName} commented: ${commentText}\n\nView at: ${link}`,
   });
 }
 

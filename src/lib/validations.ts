@@ -87,7 +87,7 @@ export const createContentSchema = z.object({
   duration: z.number().min(0, 'Duration cannot be negative').optional(),
   format: z.string().min(1, 'Format is required'),
   tags: z.array(z.string().min(1, 'Tag cannot be empty')).max(10, 'Maximum 10 tags allowed'),
-  tierIds: z.array(z.string().cuid('Invalid tier ID')),
+  tierIds: z.array(idSchema),
 });
 
 // Creation defaults must never change visibility on an unrelated PATCH.
@@ -97,7 +97,7 @@ export const updateContentSchema = createContentSchema.partial().extend({
 
 // Subscription validation schemas
 export const createSubscriptionSchema = z.object({
-  tierId: z.string().cuid('Invalid tier ID'),
+  tierId: idSchema,
   amount: z.number().min(1, 'Amount must be at least $1').max(1000, 'Maximum amount is $1000'),
 });
 
@@ -111,7 +111,7 @@ export const updateSubscriptionSchema = z.object({
 
 // Comment validation schemas
 export const createCommentSchema = z.object({
-  contentId: z.string().cuid('Invalid content ID'),
+  contentId: idSchema,
   text: z.string().min(1, 'Comment cannot be empty').max(1000, 'Comment too long'),
 });
 
@@ -143,7 +143,7 @@ export const contentSearchSchema = z.object({
 
 // Stripe validation schemas
 export const stripeCheckoutSchema = z.object({
-  tierId: z.string().cuid('Invalid tier ID'),
+  tierId: idSchema,
   amount: z.number().min(1, 'Amount must be at least $1').max(1000, 'Maximum amount is $1000'),
   successUrl: z.string().url('Invalid success URL'),
   cancelUrl: z.string().url('Invalid cancel URL'),

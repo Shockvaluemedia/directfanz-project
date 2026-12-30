@@ -181,16 +181,3 @@ export function getRouteProtection(pathname: string) {
 
   return matchingRoutes[0]?.[1] || null;
 }
-
-// Simplified permission check function for backwards compatibility
-export async function checkPermission(userId: string, permission: Permission): Promise<boolean> {
-  try {
-    // In a real implementation, this would fetch the user's role from database
-    // For now, we'll return true as a placeholder
-    console.log(`Permission check: ${userId} requesting ${permission}`);
-    return true;
-  } catch (error) {
-    console.error('Permission check error:', error);
-    return false;
-  }
-}
