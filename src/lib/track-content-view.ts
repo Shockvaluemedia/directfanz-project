@@ -8,8 +8,13 @@ export function trackContentView(contentId: string): void {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ contentId }),
-  }).catch(() => {
-    // A view that could not be counted must not disturb playback.
-    tracked.delete(contentId);
-  });
+  })
+    .then(response => {
+      // Not counted, so the next play may try again.
+      if (!response.ok) tracked.delete(contentId);
+    })
+    .catch(() => {
+      // A view that could not be counted must not disturb playback.
+      tracked.delete(contentId);
+    });
 }
