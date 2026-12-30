@@ -392,6 +392,13 @@ async function eraseAccount(userId: string): Promise<void> {
   await deleteStoredFile(user.avatar, userId);
   // Both sides of a conversation go, and a file belongs to whoever sent it.
   for (const { attachmentUrl, senderId } of attachments) {
+    if (senderId !== userId) {
+      // They may have sent the same file to someone else, whose message keeps it.
+      const elsewhere = await prisma.messages.count({
+        where: { attachmentUrl, senderId, recipientId: { not: userId } },
+      });
+      if (elsewhere > 0) continue;
+    }
     await deleteStoredFile(attachmentUrl, senderId);
   }
   const channels = await prisma.live_streams.findMany({

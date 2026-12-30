@@ -276,6 +276,14 @@ describe('a run', () => {
     expect(deleteStoredFile).toHaveBeenCalledWith('theirs.png', 'u2');
   });
 
+  it('keeps a file that its sender also sent to someone else', async () => {
+    requests({ closed: ['u1'] });
+    db.messages.findMany.mockResolvedValue([{ attachmentUrl: 'shared.png', senderId: 'u2' }]);
+    db.messages.count.mockResolvedValueOnce(1);
+    expect((await runAccountDeletions(now)).erased).toBe(1);
+    expect(deleteStoredFile).not.toHaveBeenCalledWith('shared.png', expect.anything());
+  });
+
   it('tries again when a live channel cannot be removed', async () => {
     requests({ closed: ['a1'] });
     db.live_streams.findMany.mockImplementation(async ({ select }: any) =>
