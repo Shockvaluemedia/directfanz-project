@@ -134,7 +134,10 @@ describe('/api/payments/create-checkout', () => {
       expect(data.error).toBe('Tier not found');
     });
 
-    it('should return 400 if tier is not active', async () => {
+    it.each([
+      ['the tier is not active', false, 'ACTIVE'],
+      ['the artist closed their account', true, 'DELETED'],
+    ])('should return 400 if %s', async (_why, isActive, artistStatus) => {
       mockGetServerSession.mockResolvedValue({
         user: { id: 'fan-1', email: 'fan@example.com', role: 'FAN' },
         expires: '2024-01-01',
@@ -158,7 +161,7 @@ describe('/api/payments/create-checkout', () => {
         name: 'Basic',
         description: 'Basic tier',
         minimumPrice: 5.0,
-        isActive: false,
+        isActive,
         subscriberCount: 0,
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -166,6 +169,7 @@ describe('/api/payments/create-checkout', () => {
           id: 'artist-1',
           email: 'artist@example.com',
           role: 'ARTIST',
+          status: artistStatus,
           displayName: 'Test Artist',
           bio: null,
           avatar: null,

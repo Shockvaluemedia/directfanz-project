@@ -1,3 +1,4 @@
+import { SESSION_STATUS_CHECK_MS, accountIsOpen, mayUseAccount } from '@/lib/account-status';
 import { decode as defaultDecode } from 'next-auth/jwt';
 import { authOptions } from './auth';
 import { prisma } from './prisma';
@@ -35,7 +36,10 @@ function parseCookies(header: string): Record<string, string> {
     if (index < 0) continue;
     const name = part.slice(0, index).trim();
     if (!name || name in cookies) continue;
-    const raw = part.slice(index + 1).trim().replace(/^"(.*)"$/, '$1');
+    const raw = part
+      .slice(index + 1)
+      .trim()
+      .replace(/^"(.*)"$/, '$1');
     try {
       cookies[name] = decodeURIComponent(raw);
     } catch {
@@ -64,7 +68,9 @@ function asRole(value: unknown): SocketRole {
 }
 
 /** The signed-in user behind a socket handshake, or null. Never throws. */
-export async function authenticateSocket(handshake: SocketHandshakeLike): Promise<SocketUser | null> {
+export async function authenticateSocket(
+  handshake: SocketHandshakeLike
+): Promise<SocketUser | null> {
   const token = sessionTokenFrom(handshake);
   const secret = process.env.NEXTAUTH_SECRET;
   if (!token || !secret) return null;
@@ -83,7 +89,25 @@ export async function authenticateSocket(handshake: SocketHandshakeLike): Promis
     where: { id: userId },
     select: { id: true, displayName: true, role: true, status: true },
   });
-  if (!user || user.status === 'BANNED') return null;
+  if (!user || !mayUseAccount(user.status)) return null;
 
   return { id: user.id, name: user.displayName, role: asRole(user.role) };
+}
+
+/**
+ * Ends an open connection once its account is banned or deleted. The handshake is
+ * checked only once, and a connection can stay up for hours.
+ */
+export function disconnectWhenAccountCloses(
+  socket: {
+    disconnect(close?: boolean): unknown;
+    on(event: 'disconnect', listener: () => void): unknown;
+  },
+  userId: string
+): void {
+  const timer = setInterval(async () => {
+    if (!(await accountIsOpen(userId))) socket.disconnect(true);
+  }, SESSION_STATUS_CHECK_MS);
+  timer.unref?.();
+  socket.on('disconnect', () => clearInterval(timer));
 }

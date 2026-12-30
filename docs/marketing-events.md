@@ -87,9 +87,9 @@ always sent, and carry the fan id only (`"fan": { "id": "…" }`).
 | ---------------------- | --------------------------------------------------------------------- | ------------------------------------ |
 | `fan.followed`         | A fan follows an artist for the first time (joining a list follows)   | none                                 |
 | `email.opted_in`       | A fan joins an artist's email list (`source`: `SIGNUP` or `PURCHASE`) | `source`                             |
-| `email.opted_out`      | Leaves the list, or uses the unsubscribe link                         | `reason`                             |
+| `email.opted_out`      | Leaves the list, uses the unsubscribe link, or an account is deleted  | `reason`                             |
 | `sms.opted_in`         | Opts in to an artist's texts                                          | none                                 |
-| `sms.opted_out`        | Opts out on the site, or texts STOP (one event per artist list)       | `reason`                             |
+| `sms.opted_out`        | Opts out on the site, texts STOP, or an account is deleted (per list) | `reason`                             |
 | `purchase.completed`   | Any other one-time purchase is paid                                   | purchase fields                      |
 | `drop.purchased`       | A drop is paid                                                        | purchase fields                      |
 | `ticket.purchased`     | A listening-party (live stream) ticket is paid                        | purchase fields                      |

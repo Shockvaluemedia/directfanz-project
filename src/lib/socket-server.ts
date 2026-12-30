@@ -1,5 +1,5 @@
 import { Server } from 'socket.io';
-import { authenticateSocket } from './socket-auth';
+import { authenticateSocket, disconnectWhenAccountCloses } from './socket-auth';
 import { initializeStreamingWebSocket } from './streaming-websocket';
 
 let io: Server | null = null;
@@ -36,6 +36,8 @@ export function initializeSocket(server: any) {
       next(new Error('Authentication failed'));
     }
   });
+
+  io.on('connection', (socket: any) => disconnectWhenAccountCloses(socket, socket.userId));
 
   initializeStreamingWebSocket(io);
 

@@ -233,6 +233,59 @@ export async function emitMarketingEvent(input: EmitInput): Promise<void> {
   }
 }
 
+/** Opt-outs the marketing tool has not taken yet. They carry a fan id and no address. */
+export const UNSENT_OPT_OUT = {
+  type: { in: [...OPT_OUT_TYPES] as string[] },
+  status: EVENT_STATUS.PENDING as string,
+};
+
+interface ListMember {
+  artistId: string;
+  fanId: string;
+  emailConsentedAt: Date | null;
+  emailUnsubscribedAt: Date | null;
+  smsConsentedAt: Date | null;
+  smsUnsubscribedAt: Date | null;
+}
+
+/**
+ * For account deletion: queue an opt-out for each channel these members still get,
+ * in the transaction that removes them. The scheduled delivery run sends them.
+ */
+export async function queueListOptOuts(
+  tx: Prisma.TransactionClient,
+  members: ListMember[],
+  now: Date = new Date()
+): Promise<void> {
+  if (!getMarketingConfig()) return;
+  const optOut = (type: MarketingEventType, { artistId, fanId }: ListMember) => {
+    const payload: MarketingEventPayload = {
+      id: crypto.randomUUID(),
+      type,
+      createdAt: now.toISOString(),
+      artist: { id: artistId, name: null },
+      fan: { id: fanId },
+      data: { reason: 'account_deleted' },
+    };
+    return {
+      id: payload.id,
+      type,
+      payload: payload as unknown as Prisma.InputJsonValue,
+      status: EVENT_STATUS.PENDING,
+      nextAttemptAt: now,
+    };
+  };
+  const rows = members.flatMap(member => [
+    ...(member.emailConsentedAt && !member.emailUnsubscribedAt
+      ? [optOut('email.opted_out', member)]
+      : []),
+    ...(member.smsConsentedAt && !member.smsUnsubscribedAt
+      ? [optOut('sms.opted_out', member)]
+      : []),
+  ]);
+  if (rows.length > 0) await tx.marketing_events.createMany({ data: rows });
+}
+
 /** Emit the same event for several fans (for example a STOP that left many lists). */
 export async function emitMarketingEvents(inputs: EmitInput[]): Promise<void> {
   for (const input of inputs) {

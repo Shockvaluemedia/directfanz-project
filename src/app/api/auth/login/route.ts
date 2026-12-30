@@ -1,3 +1,4 @@
+import { mayUseAccount } from '@/lib/account-status';
 import { NextRequest } from 'next/server';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -128,7 +129,7 @@ export const POST = withApiHandler(
 
     // Checked after the password so a banned account can't be told apart from
     // a wrong password by an unauthenticated caller.
-    if (user.status === 'BANNED') {
+    if (!mayUseAccount(user.status)) {
       throw new AppError(
         ErrorCode.FORBIDDEN,
         'This account has been suspended',

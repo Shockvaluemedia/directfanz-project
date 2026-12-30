@@ -212,12 +212,14 @@ export async function setUserBanned(input: { userId: string; adminId: string; is
   if (target.role === 'ADMIN') throw new ModerationError('Admin accounts cannot be banned', 403);
 
   const now = new Date();
+  const status = isBanned ? 'BANNED' : 'ACTIVE';
   const updated = await prisma.$transaction(async tx => {
-    const user = await tx.users.update({
-      where: { id: userId },
-      data: { status: isBanned ? 'BANNED' : 'ACTIVE', updatedAt: now },
-      select: adminUserSelect,
+    // In the update itself, so it can't undo a deletion that closes the account right now.
+    const changed = await tx.users.updateMany({
+      where: { id: userId, status: { not: 'DELETED' } },
+      data: { status, updatedAt: now },
     });
+    if (changed.count === 0) throw new ModerationError('That account is deleted', 409);
     if (isBanned) {
       // Sessions are stateless JWTs and can't be revoked here, but refresh
       // tokens can, so a banned account can't silently mint new sessions.
@@ -226,7 +228,7 @@ export async function setUserBanned(input: { userId: string; adminId: string; is
         data: { isRevoked: true, updatedAt: now },
       });
     }
-    return user;
+    return { ...target, status };
   });
 
   logger.securityEvent(isBanned ? 'admin_user_banned' : 'admin_user_unbanned', 'high', {

@@ -1,3 +1,4 @@
+import { mayUseAccount } from '@/lib/account-status';
 import { feeRateFor } from '@/lib/artist-plan';
 import crypto from 'crypto';
 import { checkRefundAmount, holdEarlyRefund, matchEarlyRefund } from '@/lib/see/early-refunds';
@@ -319,7 +320,13 @@ export async function createPurchaseCheckout(
     throw new PurchaseError('You cannot buy your own item', 400);
   }
 
-  const artist = await prisma.artists.findUnique({ where: { userId: item.artistId } });
+  const artist = await prisma.artists.findUnique({
+    where: { userId: item.artistId },
+    include: { users: { select: { status: true } } },
+  });
+  if (artist?.users && !mayUseAccount(artist.users.status)) {
+    throw new PurchaseError('This artist is no longer selling', 409);
+  }
   if (!artist?.stripeAccountId || !artist.isStripeOnboarded) {
     throw new PurchaseError('Artist is not set up to receive payments', 400);
   }

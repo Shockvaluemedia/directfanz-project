@@ -14,6 +14,8 @@ export interface SettingsViewProps {
   hasPassword: boolean;
   /** A request to delete the account is waiting. */
   deletionRequested: boolean;
+  /** What has to be settled before that request can go ahead. */
+  deletionBlocker: string | null;
   profile: {
     displayName: string;
     bio: string;
@@ -301,12 +303,19 @@ function PasswordForm() {
   );
 }
 
-function YourData({ deletionRequested }: Pick<SettingsViewProps, 'deletionRequested'>) {
+function YourData({
+  deletionRequested,
+  deletionBlocker,
+}: Pick<SettingsViewProps, 'deletionRequested' | 'deletionBlocker'>) {
   const { busy, run, notice } = useSave();
   const [requested, setRequested] = useState(deletionRequested);
 
   function requestDeletion() {
-    if (!window.confirm('Ask us to delete your account? You can change your mind for 30 days.')) {
+    if (
+      !window.confirm(
+        'Delete your account? After 30 days we cancel your memberships, and you lose everything you bought or posted here. You can change your mind until then.'
+      )
+    ) {
       return;
     }
     void run(async () => {
@@ -337,6 +346,9 @@ function YourData({ deletionRequested }: Pick<SettingsViewProps, 'deletionReques
         </Link>{' '}
         explains what we keep.
       </p>
+      {requested && deletionBlocker && (
+        <p className='text-stage-ember'>We cannot delete it yet. {deletionBlocker}</p>
+      )}
       {notice}
       <div className='flex flex-wrap gap-3'>
         <a href='/api/gdpr/export' download className={secondaryButton}>
@@ -357,7 +369,7 @@ function YourData({ deletionRequested }: Pick<SettingsViewProps, 'deletionReques
 
 /** Everything a person can change about their account. Every control here works. */
 export function SettingsView(props: SettingsViewProps) {
-  const { email, role, hasPassword, deletionRequested, profile, emails } = props;
+  const { email, role, hasPassword, deletionRequested, deletionBlocker, profile, emails } = props;
   return (
     <div className='stage min-h-screen'>
       <div className='mx-auto max-w-4xl px-4 pb-20 pt-10 sm:px-6 lg:px-8'>
@@ -384,7 +396,7 @@ export function SettingsView(props: SettingsViewProps) {
           </Section>
         )}
         <Section title='Your data'>
-          <YourData deletionRequested={deletionRequested} />
+          <YourData deletionRequested={deletionRequested} deletionBlocker={deletionBlocker} />
         </Section>
       </div>
     </div>

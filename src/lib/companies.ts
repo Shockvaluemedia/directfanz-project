@@ -58,7 +58,7 @@ const openPlace = (now: Date) => ({
   OR: [{ status: 'ACCEPTED' }, { status: 'PENDING', expiresAt: { gt: now } }],
 });
 
-async function lockCompany(tx: Tx, companyId: string): Promise<void> {
+export async function lockCompany(tx: Tx, companyId: string): Promise<void> {
   const rows = await tx.$queryRaw<{ id: string }[]>`
     SELECT "id" FROM "companies" WHERE "id" = ${companyId} FOR UPDATE`;
   if (rows.length === 0) throw new CompanyError('Company not found', 404);
