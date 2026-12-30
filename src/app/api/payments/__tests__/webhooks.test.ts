@@ -195,6 +195,42 @@ describe('/api/payments/webhooks', () => {
       });
     });
 
+    it('credits the artist using the fee Stripe actually took', async () => {
+      mockStripe.webhooks.constructEvent.mockReturnValue({
+        type: 'invoice.payment_succeeded',
+        data: {
+          object: {
+            id: 'in_plus',
+            subscription: 'sub_test123',
+            amount_paid: 1000,
+            application_fee_amount: 50,
+            period_start: 1640995200,
+            period_end: 1643673600,
+            status_transitions: { paid_at: 1641000000 },
+          },
+        },
+      } as any);
+      mockPrisma.subscriptions.findUnique.mockResolvedValue({
+        id: 'subscription123',
+        artistId: 'artist123',
+      } as any);
+      mockPrisma.subscriptions.update.mockResolvedValue({} as any);
+      mockPrisma.artists.update.mockResolvedValue({} as any);
+
+      const response = await POST(
+        createMockRequest('http://localhost:3000/api/payments/webhooks', {
+          method: 'POST',
+          body: JSON.stringify({ test: 'data' }),
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockPrisma.artists.update).toHaveBeenCalledWith({
+        where: { userId: 'artist123' },
+        data: { totalEarnings: { increment: 9.5 } },
+      });
+    });
+
     it('should handle invoice.payment_failed event', async () => {
       const mockEvent = {
         type: 'invoice.payment_failed',

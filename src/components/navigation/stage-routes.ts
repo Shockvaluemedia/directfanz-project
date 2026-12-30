@@ -8,6 +8,7 @@ export const STAGE_PREFIXES = [
   '/content',
   '/board',
   '/events',
+  '/pricing',
   '/design-preview',
 ];
 

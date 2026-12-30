@@ -33,6 +33,9 @@ model artists {
   isStripeOnboarded Boolean      @default(false)
   totalEarnings     Decimal      @default(0)
   totalSubscribers  Int          @default(0)
+  /// DirectFanz plan: free or plus (see src/lib/artist-plan.ts).
+  plan              String       @default("free")
+  planEndsAt        DateTime?
   /// The community the artist belongs to (see src/lib/community.ts).
   communityId       String?
   /// Place on the community home; 1 headlines. Null sorts last.

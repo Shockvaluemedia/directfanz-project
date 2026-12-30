@@ -1,3 +1,4 @@
+import { feeRateFor } from '@/lib/artist-plan';
 import crypto from 'crypto';
 import { checkRefundAmount, holdEarlyRefund, matchEarlyRefund } from '@/lib/see/early-refunds';
 import { holdPeriodForReview, recordPaidDrop, recordRefund } from '@/lib/see/settlements';
@@ -363,7 +364,7 @@ export async function createPurchaseCheckout(
   }
 
   const purchaseId = crypto.randomUUID();
-  const platformFeeCents = calculatePlatformFeeCents(item.amountCents);
+  const platformFeeCents = calculatePlatformFeeCents(item.amountCents, feeRateFor(artist));
 
   const releaseHold = async () => {
     if (holdsEventTicket) {
@@ -425,6 +426,7 @@ export async function createPurchaseCheckout(
       title: item.title,
       description: item.description,
       amountCents: item.amountCents,
+      platformFeeCents,
       currency: item.currency,
       customerId,
       stripeAccountId: artist.stripeAccountId,
