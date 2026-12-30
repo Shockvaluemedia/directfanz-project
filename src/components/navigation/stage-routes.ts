@@ -11,6 +11,7 @@ export const STAGE_PREFIXES = [
   '/board',
   '/events',
   '/pricing',
+  '/dashboard/artist/drops',
   '/settings',
   '/admin/dashboard',
   '/admin/moderation',
