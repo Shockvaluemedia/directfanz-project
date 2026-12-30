@@ -55,6 +55,10 @@ export async function readReleaseClearance(
   }
 }
 
+// Media players send many requests at once. Delivery checks for the same release share the one
+// already running, so a busy player costs Rights one call at a time. Answers are never kept.
+const deliveryChecks = new Map<string, Promise<boolean>>();
+
 /**
  * Whether delivery of an already sold release is paused. Only a current cleared decision
  * delivers, so an unreadable decision also pauses. Nothing is stored: access returns as soon
@@ -63,7 +67,16 @@ export async function readReleaseClearance(
 export async function releaseOnHold(
   release: { releaseId: string; tenantRef: string } | null | undefined
 ): Promise<boolean> {
-  return Boolean(release) && !(await releaseCleared(release!.releaseId, release!.tenantRef));
+  if (!release) return false;
+  const key = `${release.tenantRef}:${release.releaseId}`;
+  let check = deliveryChecks.get(key);
+  if (!check) {
+    check = releaseCleared(release.releaseId, release.tenantRef).finally(() =>
+      deliveryChecks.delete(key)
+    );
+    deliveryChecks.set(key, check);
+  }
+  return !(await check);
 }
 
 export const RIGHTS_HOLD_MESSAGE =

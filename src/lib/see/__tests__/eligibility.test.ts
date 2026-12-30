@@ -179,3 +179,19 @@ it('pauses delivery of a sold release unless Rights reports it cleared', async (
   remote.mockRejectedValueOnce(new Error('offline'));
   expect(await releaseOnHold(sold)).toBe(true);
 });
+
+it('shares one running delivery check per tenant and release, and never keeps the answer', async () => {
+  const sold = { releaseId: release, tenantRef: tenant };
+  const other = { releaseId: release, tenantRef: 'ten_01ARZ3NDEKTSV4RRFFQ69G5FAW' };
+  remote.mockResolvedValue({ ok: true, json: async () => valid });
+  expect(await Promise.all([sold, sold, sold, other].map(releaseOnHold))).toEqual([
+    false,
+    false,
+    false,
+    false,
+  ]);
+  expect(remote).toHaveBeenCalledTimes(2);
+  remote.mockResolvedValue({ ok: true, json: async () => ({ ...valid, status: 'pending' }) });
+  expect(await releaseOnHold(sold)).toBe(true);
+  expect(remote).toHaveBeenCalledTimes(3);
+});
