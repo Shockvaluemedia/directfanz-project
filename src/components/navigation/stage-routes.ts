@@ -20,7 +20,7 @@ export const STAGE_PREFIXES = [
 ];
 
 /** Stage pages whose sub-pages are still light. */
-const STAGE_PAGES = ['/', '/dashboard/fan', '/discover', '/streams'];
+const STAGE_PAGES = ['/', '/dashboard/artist', '/dashboard/fan', '/discover', '/streams'];
 
 export function isStagePath(pathname: string | null | undefined): boolean {
   if (!pathname) return false;
