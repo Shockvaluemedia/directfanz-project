@@ -68,6 +68,26 @@ export async function recordPaidDrop(tx: Prisma.TransactionClient, input: PaidDr
   await flagClosedPeriod(tx, scope);
 }
 
+/**
+ * Called when a pilot payment enters review. Takes the period lock so the review
+ * can't race the month's close, and holds an already-closed period so its frozen
+ * totals aren't sent while the payment is unresolved.
+ */
+export async function holdPeriodForReview(
+  tx: Prisma.TransactionClient,
+  releaseId: string,
+  paidAt: Date
+) {
+  const release = await tx.see_releases.findUniqueOrThrow({ where: { releaseId } });
+  const scope = {
+    tenantRef: release.tenantRef,
+    recordingId: release.recordingId,
+    month: paidAt.toISOString().slice(0, 7),
+  };
+  await lockPeriod(tx, scope);
+  await flagClosedPeriod(tx, scope);
+}
+
 /** Stripe charge.amount_refunded is cumulative. Ignore older and repeated notifications. */
 export async function recordRefund(tx: Prisma.TransactionClient, purchaseId: string, refundedMinor: number) {
   const original = await tx.see_sales_ledger.findUniqueOrThrow({

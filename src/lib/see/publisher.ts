@@ -119,7 +119,8 @@ export async function sendStoredSeeEvent(
       // Core confirms queue acceptance only. Reuse the frozen event after an ambiguous response.
       const receipt = await res.json().catch(() => null);
       const accepted = res.status === 202 && receipt?.received === true && !receipt.duplicate;
-      const duplicate = res.status === 200 && receipt?.duplicate === true && !receipt.received;
+      // Core answers a duplicate with {event_id, duplicate:true}; tolerate received:true too.
+      const duplicate = res.status === 200 && receipt?.duplicate === true;
       if (receipt?.event_id !== event.event_id || (!accepted && !duplicate)) {
         return { sent: false, reason: 'invalid_receipt' };
       }
