@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { eventsEnabled } from '@/lib/events';
 import { PURCHASE_STATUS } from '@/lib/purchases';
+import { isTicketed } from '@/lib/stream-access';
 
 /** Everything a fan has paid for, read from their purchases and memberships. */
 
@@ -96,7 +97,14 @@ export async function getFanLibrary(fanId: string, now = new Date()): Promise<Fa
         id: { in: ids(purchases, 'LIVE_STREAM_TICKET') },
         status: { in: ['SCHEDULED', 'LIVE'] },
       },
-      select: { id: true, title: true, status: true, scheduledAt: true },
+      select: {
+        id: true,
+        title: true,
+        status: true,
+        scheduledAt: true,
+        requiresPayment: true,
+        paymentAmount: true,
+      },
     }),
     eventsEnabled()
       ? prisma.events.findMany({
@@ -175,7 +183,8 @@ export async function getFanLibrary(fanId: string, now = new Date()): Promise<Fa
         startsAt: party.scheduledAt?.toISOString() ?? null,
         timeZone: null,
         live: party.status === 'LIVE',
-        href: `/parties/${party.id}`,
+        // A party made free since has no ticket page, only its room.
+        href: isTicketed(party) ? `/parties/${party.id}` : `/stream/${party.id}`,
         place: null,
       });
     }

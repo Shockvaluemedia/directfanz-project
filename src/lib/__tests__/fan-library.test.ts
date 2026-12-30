@@ -96,14 +96,25 @@ describe('getFanLibrary', () => {
         title: 'Later',
         status: 'SCHEDULED',
         scheduledAt: new Date('2027-01-09T00:00:00Z'),
+        requiresPayment: true,
+        paymentAmount: 5,
       },
-      { id: 's2', title: 'Now', status: 'LIVE', scheduledAt: new Date('2027-01-05T11:00:00Z') },
+      {
+        id: 's2',
+        title: 'Now',
+        status: 'LIVE',
+        scheduledAt: new Date('2027-01-05T11:00:00Z'),
+        // Sold tickets, then made free.
+        requiresPayment: false,
+        paymentAmount: 5,
+      },
     ]);
 
     const { tickets } = await getFanLibrary('fan', NOW);
 
     expect(tickets.map(ticket => ticket.title)).toEqual(['Now', 'Club Night', 'Later']);
     expect(tickets[1]).toMatchObject({ place: 'The Room, Chicago', timeZone: 'America/Chicago' });
+    expect(tickets.map(ticket => ticket.href)).toEqual(['/stream/s2', '/events/e1', '/parties/s1']);
   });
 });
 
