@@ -141,6 +141,22 @@ describe('createPurchaseCheckout', () => {
     expect(mockCreateSession).not.toHaveBeenCalled();
   });
 
+  it('refuses a second checkout while a charged payment is under review', async () => {
+    db.purchases.findFirst.mockImplementation(async ({ where }: { where: { status: string } }) =>
+      where.status === 'REVIEW' ? { id: 'pur_review' } : null
+    );
+
+    await expect(
+      createPurchaseCheckout({
+        fan,
+        itemType: 'LIVE_STREAM_TICKET',
+        itemId: 'stream_1',
+        baseUrl: '',
+      })
+    ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('under review') });
+    expect(mockCreateSession).not.toHaveBeenCalled();
+  });
+
   it('refuses when the artist cannot take payments', async () => {
     db.artists.findUnique.mockResolvedValue({ stripeAccountId: null, isStripeOnboarded: false });
 
@@ -382,6 +398,25 @@ describe('purchase webhook handlers on a Connect account', () => {
 
     expect(db.purchases.updateMany).not.toHaveBeenCalled();
     expect(db.artists.update).not.toHaveBeenCalled();
+  });
+
+  it('refunds a mismatched pilot order in review against the amount actually charged', async () => {
+    db.purchases.findUnique.mockResolvedValue({
+      ...onArtistAccount,
+      seeReleaseId: 'rel_synthetic',
+      amount: 10,
+      status: 'REVIEW',
+    });
+
+    await handlePurchaseChargeRefunded(
+      { refunded: true, amount: 1500, amount_refunded: 1500, payment_intent: 'pi_test_1' } as any,
+      'acct_artist'
+    );
+
+    expect(db.purchases.updateMany).toHaveBeenCalledWith({
+      where: { id: 'pur_1', status: 'REVIEW' },
+      data: expect.objectContaining({ status: 'REFUNDED' }),
+    });
   });
 
   it('refunds a purchase when the event comes from its own account', async () => {

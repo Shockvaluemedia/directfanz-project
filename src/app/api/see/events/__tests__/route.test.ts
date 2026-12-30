@@ -45,8 +45,11 @@ beforeAll(() => {
   for (const k of ENV_KEYS) saved[k] = process.env[k];
 });
 
+let artistMapping: { enabled: boolean; localArtistId: string; tenantRef: string } | null;
+
 beforeEach(() => {
   jest.clearAllMocks();
+  artistMapping = { enabled: true, localArtistId: 'local', tenantRef: 'ten_approved' };
   let committed = new Map<string, { bodyHash: string }>();
   (prisma.$transaction as jest.Mock).mockImplementation(async run => {
     const staged = new Map(committed);
@@ -60,7 +63,7 @@ beforeEach(() => {
         findUniqueOrThrow: ({ where }: { where: { eventId: string } }) => staged.get(where.eventId),
       },
       see_artists: {
-        findUnique: () => ({ enabled: true, localArtistId: 'local', tenantRef: 'ten_approved' }),
+        findUnique: () => artistMapping,
       },
       see_releases: { createMany: () => ({ count: 1 }) },
       drops: { create: jest.fn() },
@@ -219,7 +222,7 @@ describe('POST /api/see/events', () => {
     expect((await post(body)).status).toBe(202);
     const again = await post(body);
     expect(again.status).toBe(200);
-    expect(again.body).toEqual({ received: true, duplicate: true });
+    expect(again.body).toEqual({ received: true, duplicate: true, event_id: expect.any(String) });
     expect(logger.info as jest.Mock).toHaveBeenCalledTimes(1);
   });
 
@@ -238,6 +241,22 @@ describe('POST /api/see/events', () => {
     const tenant_ref = 'ten_01ARZ3NDEKTSV4RRFFQ69G5FAV';
     expect((await post(JSON.stringify({ ...event, tenant_ref }))).status).toBe(409);
     expect((await post(JSON.stringify(event))).status).toBe(202);
+  });
+
+  it('asks for redelivery (503) until the artist mapping is approved, without reserving the ID', async () => {
+    artistMapping = null;
+    const body = JSON.stringify(releasePublished());
+    const res = await POST(
+      new Request('http://localhost/api/see/events', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'see-signature': await signSeeBody(SECRET, body) },
+        body,
+      })
+    );
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBe('300');
+    artistMapping = { enabled: true, localArtistId: 'local', tenantRef: 'ten_approved' };
+    expect((await post(body)).status).toBe(202);
   });
 
   it('answers 500 when a handler fails and lets the event be redelivered', async () => {

@@ -3,6 +3,7 @@ import { logger } from './logger';
 import { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import { sendEmail } from './email';
+import { lockedContentIds } from '@/lib/see/media-lock';
 
 // GDPR and privacy compliance types
 export interface GDPRRequest {
@@ -638,7 +639,22 @@ export class GDPRComplianceService {
   }
 
   private static async deleteUserContent(userId: string): Promise<void> {
-    await prisma.content.deleteMany({ where: { artistId: userId } });
+    const owned = await prisma.content.findMany({
+      where: { artistId: userId },
+      select: { id: true },
+    });
+    // Media sold through a release order is kept under a legal hold: the order
+    // record must be retained, and the database refuses to delete it.
+    const held = await lockedContentIds(owned.map(row => row.id));
+    await prisma.content.deleteMany({
+      where: { artistId: userId, id: { notIn: Array.from(held) } },
+    });
+    if (held.size) {
+      logger.info('Content retained under release-order legal hold', {
+        userId,
+        retained: held.size,
+      });
+    }
   }
 
   private static async deleteUserInteractions(userId: string): Promise<void> {

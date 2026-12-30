@@ -213,41 +213,52 @@ export async function updateDrop(artistId: string, dropId: string, input: Update
     }
   }
 
-  return prisma.drops.update({
-    where: {
-      id: dropId,
-      ...(drop.seeReleaseId ? { updatedAt: drop.updatedAt } : {}),
-      // Recheck the counts read above if a concurrent checkout can invalidate the cap.
-      ...(input.quantityLimit != null
-        ? { soldCount: drop.soldCount, reservedCount: drop.reservedCount }
-        : {}),
-    },
-    data: {
-      ...(input.title !== undefined ? { title: input.title } : {}),
-      ...(input.description !== undefined ? { description: input.description ?? null } : {}),
-      ...(input.priceType !== undefined ? { priceType: input.priceType } : {}),
-      ...(input.price !== undefined ? { price: toCents(input.price) / 100 } : {}),
-      ...(input.startsAt !== undefined ? { startsAt: input.startsAt } : {}),
-      ...(input.presaleStartsAt !== undefined
-        ? { presaleStartsAt: input.presaleStartsAt ?? null }
-        : {}),
-      ...(input.memberDiscountPercent !== undefined
-        ? { memberDiscountPercent: input.memberDiscountPercent ?? null }
-        : {}),
-      ...(input.endsAt !== undefined ? { endsAt: input.endsAt ?? null } : {}),
-      ...(input.quantityLimit !== undefined ? { quantityLimit: input.quantityLimit ?? null } : {}),
-      ...(input.status !== undefined ? { status: input.status } : {}),
-      ...(input.contentIds
-        ? {
-            drop_content: {
-              deleteMany: {},
-              create: Array.from(new Set(input.contentIds)).map(contentId => ({ contentId })),
-            },
-          }
-        : {}),
-    },
-    include: { drop_content: { select: { contentId: true } } },
-  });
+  return prisma.drops
+    .update({
+      where: {
+        id: dropId,
+        ...(drop.seeReleaseId ? { updatedAt: drop.updatedAt } : {}),
+        // Recheck the counts read above if a concurrent checkout can invalidate the cap.
+        ...(input.quantityLimit != null
+          ? { soldCount: drop.soldCount, reservedCount: drop.reservedCount }
+          : {}),
+      },
+      data: {
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.description !== undefined ? { description: input.description ?? null } : {}),
+        ...(input.priceType !== undefined ? { priceType: input.priceType } : {}),
+        ...(input.price !== undefined ? { price: toCents(input.price) / 100 } : {}),
+        ...(input.startsAt !== undefined ? { startsAt: input.startsAt } : {}),
+        ...(input.presaleStartsAt !== undefined
+          ? { presaleStartsAt: input.presaleStartsAt ?? null }
+          : {}),
+        ...(input.memberDiscountPercent !== undefined
+          ? { memberDiscountPercent: input.memberDiscountPercent ?? null }
+          : {}),
+        ...(input.endsAt !== undefined ? { endsAt: input.endsAt ?? null } : {}),
+        ...(input.quantityLimit !== undefined
+          ? { quantityLimit: input.quantityLimit ?? null }
+          : {}),
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(input.contentIds
+          ? {
+              drop_content: {
+                deleteMany: {},
+                create: Array.from(new Set(input.contentIds)).map(contentId => ({ contentId })),
+              },
+            }
+          : {}),
+      },
+      include: { drop_content: { select: { contentId: true } } },
+    })
+    .catch((error: unknown) => {
+      // The conditional where no longer matched: a checkout, sale or another edit
+      // changed the drop after it was read. Ask the artist to refresh, not a 500.
+      if ((error as { code?: string } | null)?.code === 'P2025') {
+        throw new DropError('This drop changed. Please refresh and try again', 409);
+      }
+      throw error;
+    });
 }
 
 /**
@@ -401,6 +412,20 @@ export function toPublicDrop(drop: {
 // ---------------------------------------------------------------------------
 
 /**
+ * The terms a fan agreed to at checkout: the price and the exact media. Inventory
+ * changes (other fans' holds and sales) are not part of the offer.
+ */
+export interface DropOffer {
+  priceCents: number;
+  contentKey: string;
+}
+
+/** Stable key for a drop's media set. */
+export function dropContentKey(contentIds: string[]): string {
+  return Array.from(new Set(contentIds)).sort().join(',');
+}
+
+/**
  * Hold one unit of a drop for a checkout. Returns false when the offer changed,
  * is not on sale or every unit is already sold or held. `presale` lets the hold be
  * taken in the presale window; the caller has already checked the fan is a
@@ -409,7 +434,7 @@ export function toPublicDrop(drop: {
 export async function reserveDropUnit(
   dropId: string,
   presale = false,
-  expectedVersion?: Date,
+  expectedOffer?: DropOffer,
   db: Pick<typeof prisma, '$executeRaw'> = prisma
 ): Promise<boolean> {
   // Prisma stores UTC wall times in TIMESTAMP(3) columns but binds Date as
@@ -424,8 +449,11 @@ export async function reserveDropUnit(
       AND "status" = 'PUBLISHED'
       AND ("startsAt" <= clock.utc_now
         OR (${presale} AND "presaleStartsAt" IS NOT NULL AND "presaleStartsAt" <= clock.utc_now))
-      AND (${expectedVersion === undefined}
-        OR "updatedAt" = (${expectedVersion ?? null}::timestamptz AT TIME ZONE 'UTC'))
+      AND (${expectedOffer === undefined}
+        OR (ROUND("price" * 100) = ${expectedOffer?.priceCents ?? 0}
+          AND COALESCE((SELECT string_agg(dc."contentId", ',' ORDER BY dc."contentId")
+                        FROM "drop_content" dc WHERE dc."dropId" = "drops"."id"), '')
+            = ${expectedOffer?.contentKey ?? ''}))
       AND ("endsAt" IS NULL OR "endsAt" > clock.utc_now)
       AND ("quantityLimit" IS NULL OR "soldCount" + "reservedCount" < "quantityLimit")
   `;

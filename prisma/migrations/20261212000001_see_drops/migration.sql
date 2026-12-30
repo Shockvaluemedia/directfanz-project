@@ -77,7 +77,7 @@ CREATE TABLE "see_markets" (
     CONSTRAINT "see_markets_fanId_fkey" FOREIGN KEY ("fanId") REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
--- Prevent deletion or replacement of media sold through a pilot order, including
+-- Prevent deletion or replacement of media sold (or being sold) through a pilot order, including
 -- through an independent content endpoint. Moderation can still change status.
 CREATE FUNCTION see_protect_order_media() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -90,6 +90,8 @@ BEGIN
     SELECT 1 FROM "drop_content" dc JOIN "drops" d ON d.id = dc."dropId"
     JOIN "purchases" p ON p."seeReleaseId" = d."seeReleaseId"
     WHERE dc."contentId" = OLD.id
+      -- Failed and expired checkouts never charged anyone and hold nothing.
+      AND p."status" NOT IN ('FAILED', 'EXPIRED')
   ) THEN
     RAISE EXCEPTION 'Media is locked by a release order' USING ERRCODE = '23503';
   END IF;

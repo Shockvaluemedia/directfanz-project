@@ -7,6 +7,7 @@ import { FileUploader } from '@/lib/upload';
 import { deleteStoredFile } from '@/lib/storage';
 import { withClientMediaUrls } from '@/lib/content-access';
 import { parseStoredTags } from '@/lib/content-tags';
+import { deleteUnlockedContent, isReleaseMediaLockError } from '@/lib/see/media-lock';
 
 const listQuerySchema = z.object({
   page: z.string().optional().default('1'),
@@ -179,6 +180,12 @@ export async function GET(request: NextRequest) {
         },
       });
     } catch (error) {
+      if (isReleaseMediaLockError(error)) {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
       if (error instanceof z.ZodError) {
         return NextResponse.json(
           {
@@ -232,6 +239,12 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     } catch (error) {
+      if (isReleaseMediaLockError(error)) {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
       if (error instanceof z.ZodError) {
         return NextResponse.json(
           {
@@ -362,6 +375,12 @@ export async function PUT(request: NextRequest) {
         data: formattedContent,
       });
     } catch (error) {
+      if (isReleaseMediaLockError(error)) {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
       if (error instanceof z.ZodError) {
         return NextResponse.json(
           {
@@ -411,10 +430,13 @@ export async function DELETE(request: NextRequest) {
         return NextResponse.json({ error: 'Content not found or access denied' }, { status: 404 });
       }
 
-      // Delete the content record (this will also cascade delete related records)
-      await prisma.content.delete({
-        where: { id: contentId },
-      });
+      // Delete the row first, unless a release order holds the media (409, file kept).
+      if ((await deleteUnlockedContent(contentId)) === 'locked') {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
 
       // Delete the stored files (only those in this artist's own prefix)
       if (existingContent.fileUrl) {

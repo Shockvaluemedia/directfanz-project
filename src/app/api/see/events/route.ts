@@ -2,7 +2,12 @@ import { NextResponse } from 'next/server';
 import { logger } from '@/lib/logger';
 import { getSeeConfig } from '@/lib/see/config';
 import { SEE_SIGNATURE_HEADER, validateSeeEvent, verifySeeSignature } from '@/lib/see/contracts';
-import { consumedEventKey, handleSeeEvent, SeeEventConflict } from '@/lib/see/handlers';
+import {
+  consumedEventKey,
+  handleSeeEvent,
+  SeeEventConflict,
+  SeeEventRetryLater,
+} from '@/lib/see/handlers';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -98,10 +103,18 @@ export async function POST(request: Request) {
 
   try {
     const outcome = await handleSeeEvent(key, event, rawBody);
-    if (outcome === 'duplicate') return json({ received: true, duplicate: true }, 200);
+    if (outcome === 'duplicate') {
+      return json({ received: true, duplicate: true, event_id: event.event_id }, 200);
+    }
     return json({ received: true, event_id: event.event_id }, 202);
   } catch (error) {
     if (error instanceof SeeEventConflict) return json({ error: error.message }, 409);
+    if (error instanceof SeeEventRetryLater) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: 503, headers: { 'Retry-After': '300' } }
+      );
+    }
     logger.error('SEE event handler failed', {
       see_event_type: event.type,
       see_event_id: event.event_id,

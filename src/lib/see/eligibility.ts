@@ -10,11 +10,23 @@ export const PILOT_TERRITORY = 'US';
  * the authorized tenant before a new commercial action.
  */
 export async function releaseCleared(releaseId: string, tenantRef: string): Promise<boolean> {
+  return (await readReleaseClearance(releaseId, tenantRef)) === true;
+}
+
+/**
+ * The current US decision: true when cleared, false when Rights says it is not
+ * cleared, and null when the decision could not be read (integration not
+ * configured, missing or expired token, timeout, network error). Callers that
+ * take a lasting action on "not cleared" must not treat null as false.
+ */
+export async function readReleaseClearance(
+  releaseId: string,
+  tenantRef: string
+): Promise<boolean | null> {
+  if (!isSeeId(releaseId, 'release')) return false;
   const config = getSeeConfig();
   const token = process.env.SEE_RIGHTS_ACCESS_TOKEN;
-  if (!config.enabled || !config.origins.api || !token || !isSeeId(releaseId, 'release')) {
-    return false;
-  }
+  if (!config.enabled || !config.origins.api || !token) return null;
 
   const client = createSeeApiClient({
     baseUrl: config.origins.api,
@@ -39,7 +51,7 @@ export async function releaseCleared(releaseId: string, tenantRef: string): Prom
       date <= new Date().toISOString().slice(0, 10)
     );
   } catch {
-    return false;
+    return null;
   }
 }
 

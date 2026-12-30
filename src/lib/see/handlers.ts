@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { logger } from '@/lib/logger';
 import { prisma } from '@/lib/prisma';
 import { isSeeId, type SeeEventEnvelope, type SeeEventPayloads } from './contracts';
-import { PILOT_TERRITORY, releaseCleared } from './eligibility';
+import { PILOT_TERRITORY, readReleaseClearance } from './eligibility';
 
 export const DIRECTFANZ_CONSUMED_EVENTS = ['release.published@1', 'clearance.changed@1'] as const;
 export type DirectFanzConsumedEvent = (typeof DIRECTFANZ_CONSUMED_EVENTS)[number];
@@ -17,6 +17,9 @@ export function consumedEventKey(type: string, version: number): DirectFanzConsu
 
 export class SeeEventConflict extends Error {}
 
+/** The event can't be applied yet (mapping not approved, decision unreadable); the sender should retry. */
+export class SeeEventRetryLater extends Error {}
+
 const hash = (body: string) => createHash('sha256').update(body).digest('hex');
 
 async function prepareDraft(
@@ -29,7 +32,11 @@ async function prepareDraft(
   }
   const artistId = payload.see_artist_id;
   const artist = await tx.see_artists.findUnique({ where: { artistId } });
-  if (!artist?.enabled || (tenantRef && tenantRef !== artist.tenantRef)) {
+  if (!artist?.enabled) {
+    // The operator may approve or re-enable the mapping later. Roll back and retry.
+    throw new SeeEventRetryLater('Artist mapping not approved yet');
+  }
+  if (tenantRef && tenantRef !== artist.tenantRef) {
     throw new SeeEventConflict('Artist mapping unavailable');
   }
 
@@ -91,7 +98,10 @@ export async function handleSeeEvent(
       if (event.tenant_ref && linked.tenantRef !== event.tenant_ref) {
         throw new SeeEventConflict('Release mapping unavailable');
       }
-      suspend = !(await releaseCleared(assetId, linked.tenantRef));
+      const cleared = await readReleaseClearance(assetId, linked.tenantRef);
+      // Never suspend on an unreadable decision; ask for redelivery instead.
+      if (cleared === null) throw new SeeEventRetryLater('Clearance decision unavailable');
+      suspend = !cleared;
     }
   }
   return prisma.$transaction(async tx => {

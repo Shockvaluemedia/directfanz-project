@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { checkRefundAmount, holdEarlyRefund, matchEarlyRefund } from '@/lib/see/early-refunds';
-import { recordPaidDrop, recordRefund } from '@/lib/see/settlements';
+import { holdPeriodForReview, recordPaidDrop, recordRefund } from '@/lib/see/settlements';
 import Stripe from 'stripe';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
@@ -13,6 +13,8 @@ import {
 import {
   confirmDropUnit,
   DropError,
+  dropContentKey,
+  type DropOffer,
   getDropAvailability,
   isActiveMember,
   releaseDropUnit,
@@ -56,7 +58,7 @@ export type PurchaseItemType = (typeof PURCHASE_ITEM_TYPES)[number];
 
 export interface ResolvedPurchaseItem {
   seeReleaseId?: string;
-  dropVersion?: Date;
+  dropOffer?: DropOffer;
   artistId: string;
   title: string;
   description?: string;
@@ -151,7 +153,20 @@ const itemResolvers: Record<PurchaseItemType, ItemResolver> = {
 
     return {
       ...(drop.seeReleaseId
-        ? { seeReleaseId: drop.seeReleaseId, dropVersion: drop.updatedAt }
+        ? {
+            seeReleaseId: drop.seeReleaseId,
+            dropOffer: {
+              priceCents: decimalToCents(drop.price),
+              contentKey: dropContentKey(
+                (
+                  await prisma.drop_content.findMany({
+                    where: { dropId: drop.id },
+                    select: { contentId: true },
+                  })
+                ).map(row => row.contentId)
+              ),
+            },
+          }
         : {}),
       artistId: drop.artistId,
       title: drop.title,
@@ -303,11 +318,21 @@ export async function createPurchaseCheckout(
   if (await hasPaidPurchase(fan.id, itemType, itemId)) {
     throw new PurchaseError('You already own this', 409);
   }
+  // A charged payment held for review is not access yet, but a second checkout
+  // would charge the fan twice for the same item.
+  if (
+    await prisma.purchases.findFirst({
+      where: { fanId: fan.id, itemType, itemId, status: PURCHASE_STATUS.REVIEW },
+      select: { id: true },
+    })
+  ) {
+    throw new PurchaseError('Your payment for this is under review. We will email you.', 409);
+  }
 
   // A drop checkout holds one unit until it is paid, fails or expires, so the
   // last unit of a capped drop can't be sold twice.
   const holdsDropUnit = itemType === 'DROP';
-  if (holdsDropUnit && !(await reserveDropUnit(itemId, item.presale === true, item.dropVersion))) {
+  if (holdsDropUnit && !(await reserveDropUnit(itemId, item.presale === true, item.dropOffer))) {
     // A failed conditional hold can also mean the offer changed or closed.
     // Explain the current state without retrying against a different version.
     const current = await prisma.drops.findUnique({ where: { id: itemId } });
@@ -547,8 +572,11 @@ export async function handlePurchaseCheckoutPaid(
     if (reviewReason) {
       // Hold the payment for review without granting access or counting a sale.
       await prisma.$transaction(async tx => {
+        await holdPeriodForReview(tx, purchase.seeReleaseId!, paidAt);
         const intent = paymentIntentId(session);
-        const early = await matchEarlyRefund(tx, purchase, intent, decimalToCents(purchase.amount));
+        // A mismatched payment is refunded against what was actually charged.
+        const chargedCents = session.amount_total ?? decimalToCents(purchase.amount);
+        const early = await matchEarlyRefund(tx, purchase, intent, chargedCents);
         const data = {
           status: early?.isFull ? PURCHASE_STATUS.REFUNDED : PURCHASE_STATUS.REVIEW,
           reviewReason,
@@ -783,7 +811,13 @@ export async function handlePurchaseChargeRefunded(
     : null);
   if (!purchase || !belongsToAccount(purchase, connectedAccountId)) return;
   if (purchase.seeReleaseId) {
-    checkRefundAmount(charge.amount_refunded, charge.refunded, decimalToCents(purchase.amount));
+    // A review order (for example PAYMENT_MISMATCH) may have charged a different amount
+    // than the purchase; refunds are checked against the actual charge.
+    checkRefundAmount(
+      charge.amount_refunded,
+      charge.refunded,
+      purchase.status === PURCHASE_STATUS.REVIEW ? charge.amount : decimalToCents(purchase.amount)
+    );
   }
 
   if (purchase.status === PURCHASE_STATUS.REVIEW) {

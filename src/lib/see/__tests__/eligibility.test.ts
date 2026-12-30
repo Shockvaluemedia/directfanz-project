@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/prisma';
 import { newSeeId } from '../contracts';
-import { canSellRelease, releaseCleared } from '../eligibility';
+import { canSellRelease, readReleaseClearance, releaseCleared } from '../eligibility';
 
 const db = prisma as unknown as {
   see_releases: { findUnique: jest.Mock };
@@ -69,6 +69,16 @@ it.each(['SEE_INTEGRATION_ENABLED', 'SEE_RIGHTS_ACCESS_TOKEN', 'SEE_API_ORIGIN']
     expect(remote).not.toHaveBeenCalled();
   }
 );
+
+it('separates "not cleared" from "could not read the decision"', async () => {
+  remote
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ ...valid, status: 'blocked' }) })
+    .mockRejectedValueOnce(new Error('offline'));
+  expect(await readReleaseClearance(release, tenant)).toBe(false);
+  expect(await readReleaseClearance(release, tenant)).toBeNull();
+  delete process.env.SEE_RIGHTS_ACCESS_TOKEN;
+  expect(await readReleaseClearance(release, tenant)).toBeNull();
+});
 
 describe('canSellRelease', () => {
   const recording = newSeeId('recording');
