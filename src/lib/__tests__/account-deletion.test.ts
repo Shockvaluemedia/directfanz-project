@@ -233,7 +233,7 @@ describe('a run', () => {
       select.recordingUrl ? [party('free'), party('paid')] : []
     );
     db.purchases.count.mockImplementation(async ({ where }: any) =>
-      where.itemId === 'paid' ? 1 : 0
+      where.itemId?.in?.includes('paid') && where.status.in.includes('PENDING') ? 1 : 0
     );
     await runAccountDeletions(now);
     const files = (deleteStoredFile as jest.Mock).mock.calls.map(([file]) => file);
@@ -244,6 +244,15 @@ describe('a run', () => {
       where: { id: 'free' },
       data: { recordingUrl: null },
     });
+  });
+
+  it('waits while a fan is still paying the artist', async () => {
+    requests({ closed: ['a1'] });
+    db.purchases.count.mockImplementation(async ({ where }: any) =>
+      where.status === 'PENDING' ? 1 : 0
+    );
+    expect(await runAccountDeletions(now)).toMatchObject({ erased: 0, failed: 1 });
+    expect(deleteStoredFile).not.toHaveBeenCalled();
   });
 
   it('tells the marketing tool to stop, by id only, and keeps opt-outs it has not taken', async () => {

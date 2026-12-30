@@ -36,6 +36,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const GRACE_PERIOD_DAYS = 30;
 /** Longer than SESSION_STATUS_CHECK_MS in auth.ts, which ends open sessions. */
 export const CLOSE_TO_ERASE_MS = 60 * 60 * 1000;
+/** How long to wait for a payment that was started but not finished. Checkouts end in a day. */
+const OPEN_PAYMENT_MS = 7 * DAY_MS;
 export const DELETED_STATUS = 'DELETED';
 const BATCH = 50;
 
@@ -266,7 +268,7 @@ async function eraseContent(userId: string) {
   }
 }
 
-/** Recordings go too, except of a party that fans paid to see. */
+/** Recordings go too, except of a party that fans paid to see or are still paying for. */
 async function eraseRecordings(userId: string) {
   const streams = await prisma.live_streams.findMany({
     where: { artistId: userId },
@@ -278,10 +280,7 @@ async function eraseRecordings(userId: string) {
     },
   });
   for (const stream of streams) {
-    const sold = await prisma.purchases.count({
-      where: { itemType: 'LIVE_STREAM_TICKET', itemId: stream.id, status: 'PAID' },
-    });
-    if (sold > 0) continue;
+    if ((await prisma.purchases.count({ where: heldTickets([stream.id]) })) > 0) continue;
     for (const file of [
       stream.recordingUrl,
       stream.thumbnailUrl,
@@ -416,6 +415,15 @@ async function eraseAccount(userId: string): Promise<void> {
     where: { status: { notIn: OVER }, OR: [{ fanId: userId }, { artistId: userId }] },
   });
   if (stillPaying > 0) throw new Error('Memberships are still open on Stripe');
+  // What a fan is buying stays if they pay and goes if they do not, so wait to know which.
+  const openPayments = await prisma.purchases.count({
+    where: {
+      status: 'PENDING',
+      createdAt: { gt: new Date(Date.now() - OPEN_PAYMENT_MS) },
+      OR: [{ fanId: userId }, { artistId: userId }],
+    },
+  });
+  if (openPayments > 0) throw new Error('A payment is still open on Stripe');
 
   const user = await prisma.users.findUniqueOrThrow({
     where: { id: userId },
