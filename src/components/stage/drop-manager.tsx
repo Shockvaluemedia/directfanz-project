@@ -4,8 +4,8 @@ import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { ManagedDrop, SellableItem } from '@/lib/artist-drops';
-import { Field, fieldClass, fromLocalInput, smallButton, toLocalInput } from './content-fields';
-import { AVAILABILITY, formatMoney, primaryButton, secondaryButton, StagePill } from './primitives';
+import { Field, fromLocalInput, toLocalInput } from './content-fields';
+import { AVAILABILITY, formatMoney, primaryButton, secondaryButton, StagePill, fieldClass, smallButton } from './primitives';
 import { LocalTime } from './time';
 
 /** Where an artist makes a drop, edits it, and puts it on or takes it off sale. */

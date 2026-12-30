@@ -4,16 +4,8 @@ import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { Audience, ManagedContent, TierOption } from '@/lib/artist-content';
-import {
-  ContentFields,
-  detailsProblem,
-  fieldClass,
-  readError,
-  smallButton,
-  splitTags,
-  type ContentDetails,
-} from './content-fields';
-import { Artwork, primaryButton, StagePill } from './primitives';
+import { ContentFields, detailsProblem, readError, splitTags, type ContentDetails } from './content-fields';
+import { Artwork, primaryButton, StagePill, fieldClass, smallButton } from './primitives';
 
 /** Everything an artist has uploaded, with the ways to open, change and delete it. */
 

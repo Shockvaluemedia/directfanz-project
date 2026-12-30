@@ -154,3 +154,9 @@ export const primaryButton =
 
 export const secondaryButton =
   'inline-flex items-center justify-center gap-2 rounded-control border border-stage-line-strong bg-white/[0.03] px-5 py-3 text-sm font-semibold text-stage-text transition-colors duration-200 ease-stage hover:border-white/30 hover:bg-white/[0.06]';
+
+export const fieldClass =
+  'mt-1.5 min-h-11 w-full rounded-control border border-stage-line-strong bg-stage-ink px-3 py-2 text-stage-text placeholder:text-stage-subtle focus:border-stage-pulse focus:outline-none disabled:opacity-60 [color-scheme:dark]';
+
+export const smallButton =
+  'inline-flex min-h-11 items-center rounded-control border border-stage-line-strong px-4 text-sm font-semibold text-stage-text transition-colors hover:border-white/30 disabled:opacity-50';

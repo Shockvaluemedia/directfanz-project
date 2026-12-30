@@ -3,14 +3,9 @@
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { Audience, TierOption } from '@/lib/artist-content';
+import { fieldClass } from './primitives';
 
 /** The parts of a form an artist fills in for one upload, shared by uploading and editing. */
-
-export const fieldClass =
-  'mt-1.5 min-h-11 w-full rounded-control border border-stage-line-strong bg-stage-ink px-3 py-2 text-stage-text placeholder:text-stage-subtle focus:border-stage-pulse focus:outline-none disabled:opacity-60 [color-scheme:dark]';
-
-export const smallButton =
-  'inline-flex min-h-11 items-center rounded-control border border-stage-line-strong px-4 text-sm font-semibold text-stage-text transition-colors hover:border-white/30 disabled:opacity-50';
 
 export interface ContentDetails {
   title: string;

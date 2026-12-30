@@ -11,18 +11,29 @@ const DATE_OPTIONS: Intl.DateTimeFormatOptions = {
   minute: '2-digit',
   timeZoneName: 'short',
 };
+const DAY_OPTIONS: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' };
 
 /**
  * A date in the fan's own time zone. The server renders it in UTC, then the
  * browser swaps in local time after it loads.
  */
-export function LocalTime({ iso, className }: { iso: string; className?: string }) {
+export function LocalTime({
+  iso,
+  dayOnly = false,
+  className,
+}: {
+  iso: string;
+  /** Leave out the time of day. */
+  dayOnly?: boolean;
+  className?: string;
+}) {
+  const options = dayOnly ? DAY_OPTIONS : DATE_OPTIONS;
   const [text, setText] = useState(() =>
-    new Date(iso).toLocaleString('en-US', { ...DATE_OPTIONS, timeZone: 'UTC' })
+    new Date(iso).toLocaleString('en-US', { ...options, timeZone: 'UTC' })
   );
   useEffect(() => {
-    setText(new Date(iso).toLocaleString('en-US', DATE_OPTIONS));
-  }, [iso]);
+    setText(new Date(iso).toLocaleString('en-US', options));
+  }, [iso, options]);
   return (
     <time dateTime={iso} className={className} suppressHydrationWarning>
       {text}

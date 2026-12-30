@@ -60,3 +60,93 @@ export async function getMemberPortalAccount(fanId: string, artistId: string): P
   }
   return artist.stripeAccountId;
 }
+
+export interface FanMembership {
+  id: string;
+  artistId: string;
+  artistName: string;
+  avatar: string | null;
+  tierName: string;
+  /** Dollars a month. */
+  amount: number;
+  /** PAST_DUE: not canceled, but the last payment has not come through. */
+  status: 'ACTIVE' | 'PAST_DUE' | 'ENDED';
+  paidUntil: string;
+  /** Paid through Stripe, so there is a card and receipts to manage. */
+  billed: boolean;
+}
+
+/** Every membership a fan has or had, current ones first. */
+export async function getFanMemberships(
+  fanId: string,
+  now = new Date()
+): Promise<FanMembership[]> {
+  const rows = await prisma.subscriptions.findMany({
+    where: { fanId },
+    orderBy: { createdAt: 'desc' },
+    include: {
+      tiers: {
+        select: { name: true, users: { select: { id: true, displayName: true, avatar: true } } },
+      },
+    },
+  });
+  return rows
+    .map(row => ({
+      id: row.id,
+      artistId: row.tiers.users.id,
+      artistName: row.tiers.users.displayName,
+      avatar: row.tiers.users.avatar,
+      tierName: row.tiers.name,
+      amount: Number(row.amount.toString()),
+      status: membershipStatus(row, now),
+      paidUntil: row.currentPeriodEnd.toISOString(),
+      billed: !row.stripeSubscriptionId.startsWith('sim_'),
+    }))
+    .sort((a, b) => Number(a.status === 'ENDED') - Number(b.status === 'ENDED'));
+}
+
+function membershipStatus(
+  row: { status: string; currentPeriodEnd: Date },
+  now: Date
+): FanMembership['status'] {
+  if (row.status === 'CANCELED' || row.status === 'INCOMPLETE_EXPIRED') return 'ENDED';
+  // Stripe still renews one whose time just ran out, so it can still be canceled.
+  return row.status === 'ACTIVE' && row.currentPeriodEnd >= now ? 'ACTIVE' : 'PAST_DUE';
+}
+
+export interface ManagedMembership {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  isActive: boolean;
+  members: number;
+  /** Nobody ever joined and nothing is unlocked by it. */
+  removable: boolean;
+}
+
+/** An artist's own memberships: the one on offer first, then the ones turned off. */
+export async function getArtistMemberships(artistId: string): Promise<ManagedMembership[]> {
+  const [rows, active] = await Promise.all([
+    prisma.tiers.findMany({
+      where: { artistId },
+      orderBy: [{ isActive: 'desc' }, { createdAt: 'desc' }],
+      include: { _count: { select: { subscriptions: true, content: true } } },
+    }),
+    prisma.subscriptions.groupBy({
+      by: ['tierId'],
+      where: { artistId, status: 'ACTIVE' },
+      _count: { _all: true },
+    }),
+  ]);
+  const members = new Map(active.map(row => [row.tierId, row._count._all]));
+  return rows.map(row => ({
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    price: Number(row.minimumPrice.toString()),
+    isActive: row.isActive,
+    members: members.get(row.id) ?? 0,
+    removable: row._count.subscriptions === 0 && row._count.content === 0,
+  }));
+}

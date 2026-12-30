@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
 import { DROP_STATUS, toPublicDrop } from '@/lib/drops';
+import { getArtistListing } from '@/lib/content-listing';
 import { listUpcomingParties } from '@/lib/parties';
 import { MembershipView } from '@/components/stage/membership-view';
 import { isFeatureParked } from '@/lib/parked-features';
@@ -47,7 +48,7 @@ export default async function MembershipPage({ params, searchParams }: Membershi
   const { tier: wanted } = await searchParams;
   const asked = typeof wanted === 'string' ? await getActiveTier(artist.id, [wanted]) : null;
   const now = new Date();
-  const [tier, isMember, dropRows, parties] = await Promise.all([
+  const [tier, isMember, dropRows, parties, content] = await Promise.all([
     asked ?? getActiveTier(artist.id),
     viewerIsMember(viewer.userId, artist.id, asked?.id),
     prisma.drops.findMany({
@@ -61,6 +62,7 @@ export default async function MembershipPage({ params, searchParams }: Membershi
       include: { drop_content: { select: { contentId: true } } },
     }),
     listUpcomingParties(artist.id),
+    getArtistListing(artist.id, viewer.userId),
   ]);
 
   const media = await getDropMedia(dropRows.map(drop => drop.id));
@@ -80,6 +82,7 @@ export default async function MembershipPage({ params, searchParams }: Membershi
         )
       )}
       parties={parties}
+      content={content}
       boardHref={isFeatureParked('discussions') ? null : `/board/${artist.id}`}
     />
   );

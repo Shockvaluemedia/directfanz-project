@@ -5,15 +5,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { TierOption } from '@/lib/artist-content';
 import type { ManagedParty, PartyAccess } from '@/lib/artist-parties';
-import {
-  Field,
-  fieldClass,
-  fromLocalInput,
-  readError,
-  smallButton,
-  toLocalInput,
-} from './content-fields';
-import { formatMoney, primaryButton, StagePill } from './primitives';
+import { Field, fromLocalInput, readError, toLocalInput } from './content-fields';
+import { formatMoney, primaryButton, StagePill, fieldClass, smallButton } from './primitives';
 import { LocalTime } from './time';
 
 /** Where an artist schedules a listening party, changes it, and opens it to go live. */

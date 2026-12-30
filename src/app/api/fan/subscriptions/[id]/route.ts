@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { stripe } from '@/lib/stripe';
+import { getMemberPortalAccount } from '@/lib/membership';
 import { z } from 'zod';
 
 const updateSubscriptionSchema = z.object({
@@ -88,27 +89,34 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
 
       // Update subscription amount in Stripe
       try {
+        // Memberships are billed on the artist's own Stripe account.
+        const stripeAccount = await getMemberPortalAccount(session.user.id, subscription.artistId);
         const stripeSubscription = await stripe.subscriptions.retrieve(
-          subscription.stripeSubscriptionId
+          subscription.stripeSubscriptionId,
+          { stripeAccount }
         );
 
         // Update the subscription item with new price
-        await stripe.subscriptions.update(subscription.stripeSubscriptionId, {
-          items: [
-            {
-              id: stripeSubscription.items.data[0].id,
-              price_data: {
-                currency: 'usd',
-                product: stripeSubscription.items.data[0].price.product as string,
-                unit_amount: Math.round(amount * 100),
-                recurring: {
-                  interval: 'month',
+        await stripe.subscriptions.update(
+          subscription.stripeSubscriptionId,
+          {
+            items: [
+              {
+                id: stripeSubscription.items.data[0].id,
+                price_data: {
+                  currency: 'usd',
+                  product: stripeSubscription.items.data[0].price.product as string,
+                  unit_amount: Math.round(amount * 100),
+                  recurring: {
+                    interval: 'month',
+                  },
                 },
               },
-            },
-          ],
-          proration_behavior: 'create_prorations',
-        });
+            ],
+            proration_behavior: 'create_prorations',
+          },
+          { stripeAccount }
+        );
 
         // Update local database
         await prisma.subscriptions.update({
@@ -169,9 +177,13 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ id
       return NextResponse.json({ error: 'Subscription is already canceled' }, { status: 400 });
     }
 
-    // Cancel subscription in Stripe
+    // Cancel subscription in Stripe, on the artist's own account
     try {
-      await stripe.subscriptions.cancel(subscription.stripeSubscriptionId);
+      // A simulated one (before payments are set up) was never on Stripe.
+      if (!subscription.stripeSubscriptionId.startsWith('sim_')) {
+        const stripeAccount = await getMemberPortalAccount(session.user.id, subscription.artistId);
+        await stripe.subscriptions.cancel(subscription.stripeSubscriptionId, { stripeAccount });
+      }
 
       // Update local database (webhook will handle the final status update)
       await prisma.subscriptions.update({

@@ -14,7 +14,7 @@ function toolsFor(artistId: string): ArtistTool[] {
   return [
     tool('/dashboard/artist/content', 'Content', 'Edit, hide or remove what you uploaded'),
     tool('/dashboard/artist/drops', 'Drops', 'Sell a single, an EP or a bundle'),
-    tool('/dashboard/artist/tiers', 'Memberships', 'Set your prices and what members get'),
+    tool('/dashboard/artist/tiers', 'Membership', 'Set your price and what members get'),
     tool('/dashboard/artist/livestreams', 'Listening parties', 'Schedule a live stream'),
     ...(isFeatureParked('events')
       ? []
