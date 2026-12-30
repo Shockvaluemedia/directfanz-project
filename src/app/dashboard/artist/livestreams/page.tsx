@@ -1,28 +1,22 @@
-import { Metadata } from 'next';
+import type { Metadata } from 'next';
 import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
 import { redirect } from 'next/navigation';
-import StreamScheduler from '@/components/artist/stream-scheduler';
+import { PartyManager } from '@/components/stage/party-manager';
+import { getArtistTiers } from '@/lib/artist-content';
+import { getArtistParties } from '@/lib/artist-parties';
+import { authOptions } from '@/lib/auth';
 
-export const metadata: Metadata = {
-  title: 'Live Streams | Direct Fan Platform',
-  description: 'Schedule and manage your live streaming sessions with fans.',
-};
+export const dynamic = 'force-dynamic';
+export const metadata: Metadata = { title: 'Listening parties | DirectFanz' };
 
-export default async function LivestreamsPage() {
+export default async function ArtistPartiesPage() {
   const session = await getServerSession(authOptions);
+  if (!session?.user?.id) redirect('/auth/signin?callbackUrl=/dashboard/artist/livestreams');
+  if (session.user.role !== 'ARTIST') redirect('/dashboard');
 
-  if (!session?.user) {
-    redirect('/auth/signin');
-  }
-
-  if (session.user.role !== 'ARTIST') {
-    redirect('/dashboard');
-  }
-
-  return (
-    <div className='container mx-auto px-4 py-8'>
-      <StreamScheduler />
-    </div>
-  );
+  const [parties, tiers] = await Promise.all([
+    getArtistParties(session.user.id),
+    getArtistTiers(session.user.id),
+  ]);
+  return <PartyManager parties={parties} tiers={tiers} />;
 }

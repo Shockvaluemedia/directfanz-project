@@ -20,6 +20,16 @@ export interface ContentDetails {
   tierIds: string[];
 }
 
+/** An instant as the value of a datetime-local field, on this device's clock. */
+export function toLocalInput(iso: string | null): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+export const fromLocalInput = (local: string): string | null =>
+  local ? new Date(local).toISOString() : null;
+
 /** The message to show for a failed request, whichever way the route reports it. */
 export async function readError(response: Response, fallback: string): Promise<string> {
   const body = await response.json().catch(() => ({}));

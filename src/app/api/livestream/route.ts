@@ -294,7 +294,8 @@ export async function POST(request: NextRequest) {
         paymentAmount: validatedData.paymentAmount,
         maxViewers: validatedData.maxViewers,
         streamKey,
-        status: validatedData.scheduledAt ? 'SCHEDULED' : 'LIVE',
+        // Live only once the artist starts broadcasting, not when the party is made.
+        status: 'SCHEDULED',
         updatedAt: new Date(),
       },
     });

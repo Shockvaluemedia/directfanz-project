@@ -5,6 +5,7 @@ import { GeistMono } from 'geist/font/mono';
 import './globals.css';
 import AuthSessionProvider from '@/components/providers/session-provider';
 import { WebSocketClientProvider } from '@/components/providers/WebSocketClientProvider';
+import { Toaster } from 'react-hot-toast';
 import { ToastProvider } from '@/components/ui/toast';
 // Temporarily disabled for debugging
 // import { generateCSP } from '@/lib/security'
@@ -59,6 +60,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               </ErrorBoundary>
             </WebSocketClientProvider>
             <CookieNotice />
+            <Toaster position='top-center' />
           </ToastProvider>
         </AuthSessionProvider>
       </body>

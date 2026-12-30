@@ -6,11 +6,12 @@ import { z } from 'zod';
 import { logger } from '@/lib/logger';
 import { canViewStream, clientRecordingUrl, ticketPriceError } from '@/lib/stream-access';
 import { deletePartyChannel, hideIvsFields } from '@/lib/ivs';
+import { heldTickets } from '@/lib/artist-parties';
 
 const updateStreamSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().max(1000).optional(),
-  scheduledAt: z.string().datetime().optional(),
+  scheduledAt: z.string().datetime().nullable().optional(),
   isRecorded: z.boolean().optional(),
   tierIds: z.array(z.string()).optional(),
   isPublic: z.boolean().optional(),
@@ -181,12 +182,12 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ strea
       }
     }
 
-    const updateData: any = {};
+    const updateData: any = { updatedAt: new Date() };
 
     if (validatedData.title !== undefined) updateData.title = validatedData.title;
     if (validatedData.description !== undefined) updateData.description = validatedData.description;
     if (validatedData.scheduledAt !== undefined)
-      updateData.scheduledAt = new Date(validatedData.scheduledAt);
+      updateData.scheduledAt = validatedData.scheduledAt ? new Date(validatedData.scheduledAt) : null;
     if (validatedData.isRecorded !== undefined) updateData.isRecorded = validatedData.isRecorded;
     if (validatedData.tierIds !== undefined)
       updateData.tierIds = JSON.stringify(validatedData.tierIds);
@@ -285,6 +286,16 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ st
       return NextResponse.json(
         { success: false, error: { message: 'Cannot delete a live stream' } },
         { status: 400 }
+      );
+    }
+
+    if (await prisma.purchases.findFirst({ where: heldTickets([params.streamId]) })) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: { message: 'Fans hold tickets to this party. Cancel it instead of deleting it.' },
+        },
+        { status: 409 }
       );
     }
 
