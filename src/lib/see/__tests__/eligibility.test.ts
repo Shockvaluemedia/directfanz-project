@@ -1,6 +1,11 @@
 import { prisma } from '@/lib/prisma';
 import { newSeeId } from '../contracts';
-import { canSellRelease, readReleaseClearance, releaseCleared } from '../eligibility';
+import {
+  canSellRelease,
+  readReleaseClearance,
+  releaseCleared,
+  releaseOnHold,
+} from '../eligibility';
 
 const db = prisma as unknown as {
   see_releases: { findUnique: jest.Mock };
@@ -129,7 +134,10 @@ describe('canSellRelease', () => {
     ['another artist', { artist: { enabled: true, localArtistId: 'artist-2' } }],
     ['a different drop', { drop: { ...mapped.drop, id: 'drop-2' } }],
     ['a draft offer', { drop: { ...mapped.drop, status: 'DRAFT' } }],
-    ['more than one file', { drop: { ...mapped.drop, drop_content: [{ contentId: 'a' }, { contentId: 'b' }] } }],
+    [
+      'more than one file',
+      { drop: { ...mapped.drop, drop_content: [{ contentId: 'a' }, { contentId: 'b' }] } },
+    ],
   ])('blocks %s', async (_label, change) => {
     db.see_releases.findUnique.mockResolvedValue({ ...mapped, ...change });
     expect(await canSellRelease(release, 'artist-1', 'drop-1')).toBe(false);
@@ -158,4 +166,62 @@ describe('canSellRelease', () => {
       })
     ).toBe(true);
   });
+});
+
+it('pauses delivery of a sold release unless Rights reports it cleared', async () => {
+  const sold = { releaseId: release, tenantRef: tenant };
+  expect(await releaseOnHold(null)).toBe(false);
+  expect(remote).not.toHaveBeenCalled();
+  remote.mockResolvedValueOnce({ ok: true, json: async () => valid });
+  expect(await releaseOnHold(sold)).toBe(false);
+  remote.mockResolvedValueOnce({ ok: true, json: async () => ({ ...valid, status: 'pending' }) });
+  expect(await releaseOnHold(sold)).toBe(true);
+  remote.mockRejectedValueOnce(new Error('offline'));
+  expect(await releaseOnHold(sold)).toBe(true);
+});
+
+it('shares one running delivery check per tenant and release, and asks again next time', async () => {
+  const sold = { releaseId: release, tenantRef: tenant };
+  const other = { releaseId: release, tenantRef: 'ten_01ARZ3NDEKTSV4RRFFQ69G5FAW' };
+  remote.mockResolvedValue({ ok: true, json: async () => valid });
+  expect(await Promise.all([sold, sold, sold, other].map(releaseOnHold))).toEqual([
+    false,
+    false,
+    false,
+    false,
+  ]);
+  expect(remote).toHaveBeenCalledTimes(2);
+  remote.mockResolvedValue({ ok: true, json: async () => ({ ...valid, status: 'pending' }) });
+  expect(await releaseOnHold(sold)).toBe(true);
+  expect(remote).toHaveBeenCalledTimes(3);
+});
+
+it('limits a flood of delivery checks per release and applies a hold within five seconds', async () => {
+  const flooded = { releaseId: newSeeId('release'), tenantRef: tenant };
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+  try {
+    const answer = (status: string) => ({
+      ok: true,
+      json: async () => ({ ...valid, see_asset_id: flooded.releaseId, status }),
+    });
+    remote.mockResolvedValue(answer('cleared'));
+    for (let i = 0; i < 200; i++) expect(await releaseOnHold(flooded)).toBe(false);
+    expect(remote).toHaveBeenCalledTimes(30);
+
+    remote.mockResolvedValue(answer('blocked'));
+    clock.mockReturnValue(1_800_000_004_999);
+    expect(await releaseOnHold(flooded)).toBe(false);
+    clock.mockReturnValue(1_800_000_005_000);
+    for (let i = 0; i < 200; i++) expect(await releaseOnHold(flooded)).toBe(true);
+    expect(remote).toHaveBeenCalledTimes(31);
+
+    // Other releases keep their own budget, and a new window starts fresh.
+    await releaseOnHold({ ...flooded, releaseId: release });
+    expect(remote).toHaveBeenCalledTimes(32);
+    clock.mockReturnValue(1_800_000_010_000);
+    await releaseOnHold(flooded);
+    expect(remote).toHaveBeenCalledTimes(33);
+  } finally {
+    clock.mockRestore();
+  }
 });

@@ -11,6 +11,7 @@ import {
   StagePill,
 } from './primitives';
 import type { LibraryItem } from '@/lib/fan-library';
+import { PausedNotice } from './paused-notice';
 import { formatRuntime } from './media';
 import { MediaStage } from './media-stage';
 import { Countdown, LocalTime } from './time';
@@ -22,6 +23,8 @@ export interface DropViewProps {
   artistAvatar: string | null;
   viewer: StageViewer & { isMember: boolean };
   owned: boolean;
+  /** Bought, but delivery is paused while the release's rights are reviewed. */
+  paused?: boolean;
   /** What the fan can open, once they own the drop. */
   items?: LibraryItem[];
   /** The artist's membership, offered when it unlocks this drop early or cheaper. */
@@ -64,8 +67,19 @@ function MemberStrip({
 }
 
 /** Everything in the buy column, by state. */
-function BuyArea({ drop, viewer, owned, items = [], tier }: Omit<DropViewProps, 'artistAvatar'>) {
+function BuyArea({
+  drop,
+  viewer,
+  owned,
+  paused,
+  items = [],
+  tier,
+}: Omit<DropViewProps, 'artistAvatar'>) {
   const minimum = viewer.isMember && drop.memberPrice !== null ? drop.memberPrice : drop.price;
+
+  if (owned && paused) {
+    return <PausedNotice />;
+  }
 
   if (owned) {
     return (
@@ -177,7 +191,8 @@ function TimerFor({ drop }: { drop: StageDrop }) {
 }
 
 /** What the poster says when there is no trailer to play. */
-function playerNote(drop: StageDrop, owned: boolean): string {
+function playerNote(drop: StageDrop, owned: boolean, paused = false): string {
+  if (owned && paused) return 'Paused for a rights review';
   if (owned) return 'In your library';
   switch (drop.availability) {
     case 'not_started':
@@ -195,7 +210,15 @@ function playerNote(drop: StageDrop, owned: boolean): string {
  * A single drop: the media on the left, the decision on the right. Music
  * shows square artwork; video shows a 16:9 player slot with its poster.
  */
-export function DropView({ drop, artistAvatar, viewer, owned, items = [], tier }: DropViewProps) {
+export function DropView({
+  drop,
+  artistAvatar,
+  viewer,
+  owned,
+  paused,
+  items = [],
+  tier,
+}: DropViewProps) {
   const status = AVAILABILITY[drop.availability];
   const video = drop.media.kind === 'video';
   const runtime = formatRuntime(drop.media.runtimeSeconds);
@@ -223,7 +246,7 @@ export function DropView({ drop, artistAvatar, viewer, owned, items = [], tier }
                 media={drop.media}
                 title={drop.title}
                 fallbackArt={drop.artwork ?? artistAvatar}
-                note={playerNote(drop, owned)}
+                note={playerNote(drop, owned, paused)}
               />
             ) : (
               <div className='relative aspect-square overflow-hidden rounded-media border border-stage-line shadow-[0_40px_120px_-40px_rgba(142,125,255,0.45)]'>
@@ -268,7 +291,14 @@ export function DropView({ drop, artistAvatar, viewer, owned, items = [], tier }
               )}
 
             <div id='buy' className='mt-10 max-w-md scroll-mt-24'>
-              <BuyArea drop={drop} viewer={viewer} owned={owned} items={items} tier={tier} />
+              <BuyArea
+                drop={drop}
+                viewer={viewer}
+                owned={owned}
+                paused={paused}
+                items={items}
+                tier={tier}
+              />
             </div>
 
             <dl className='mt-12 grid max-w-md grid-cols-2 gap-px overflow-hidden rounded-media border border-stage-line bg-stage-line text-sm'>

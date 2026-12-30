@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { checkContentAccess, generateAccessToken } from '@/lib/content-access';
 import { prisma } from '@/lib/prisma';
+import { RIGHTS_HOLD_MESSAGE } from '@/lib/see/eligibility';
 
 // Generate access token for content
 export async function POST(request: NextRequest, props: { params: Promise<{ id: string }> }) {
@@ -24,6 +25,7 @@ export async function POST(request: NextRequest, props: { params: Promise<{ id: 
         not_found: 'Content not found',
         no_subscription: 'Subscription required to access this content',
         invalid_tier: 'Your subscription tier does not include this content',
+        rights_hold: RIGHTS_HOLD_MESSAGE,
       };
 
       return NextResponse.json(

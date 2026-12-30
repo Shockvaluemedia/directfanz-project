@@ -109,6 +109,18 @@ describe('content-access middleware', () => {
     expect(streaming.status).toBe(403);
   });
 
+  it('explains a rights hold in both response formats', async () => {
+    (getServerSession as jest.Mock).mockResolvedValue({ user: { id: 'fan-1' } });
+    (checkContentAccess as jest.Mock).mockResolvedValue({ hasAccess: false, reason: 'rights_hold' });
+
+    const json = await withContentAccess(req(), 'c1', jest.fn());
+    const streaming = await withStreamingAccess(req(), 'c1', jest.fn());
+
+    expect([json.status, streaming.status]).toEqual([403, 403]);
+    expect((await json.json()).error).toContain('paused while its rights are reviewed');
+    expect(String(streaming.body)).toContain('Your purchase is safe');
+  });
+
   it('returns 404 rather than 403 for content that does not exist', async () => {
     (getServerSession as jest.Mock).mockResolvedValue({ user: { id: 'fan-1' } });
     (checkContentAccess as jest.Mock).mockResolvedValue({ hasAccess: false, reason: 'not_found' });

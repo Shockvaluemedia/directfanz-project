@@ -2,13 +2,14 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
-import { checkContentAccess } from '@/lib/content-access';
+import { checkContentAccess, type ContentAccessResult } from '@/lib/content-access';
 import { parseStoredTags } from '@/lib/content-tags';
 import { getCommentsByContentId } from '@/lib/database';
 import { formatRuntime, kindFromMetadata, MEDIA_KINDS } from '@/lib/media-kinds';
 import { prisma } from '@/lib/prisma';
 import { isStorageRef } from '@/lib/storage/refs';
 import { ContentView } from '@/components/stage/content-view';
+import { PausedNotice } from '@/components/stage/paused-notice';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,7 +46,18 @@ export default async function ContentPage({ params }: ContentPageProps) {
   const session = await getServerSession(authOptions);
   const viewer = session?.user?.id ? { id: session.user.id, role: session.user.role } : null;
   // Playing needs an account, even for public content.
-  const access = viewer ? await checkContentAccess(viewer.id, content.id) : { hasAccess: false };
+  const access: ContentAccessResult = viewer
+    ? await checkContentAccess(viewer.id, content.id)
+    : { hasAccess: false };
+  // Only someone who could otherwise open it gets this reason.
+  if (access.reason === 'rights_hold' && content.status !== 'REJECTED') {
+    return (
+      <div className='mx-auto max-w-2xl px-5 py-16 sm:px-8'>
+        <h1 className='mb-6 text-3xl font-semibold text-stage-text'>{content.title}</h1>
+        <PausedNotice />
+      </div>
+    );
+  }
   if (!access.hasAccess && (content.visibility === 'PRIVATE' || content.status === 'REJECTED'))
     notFound();
 

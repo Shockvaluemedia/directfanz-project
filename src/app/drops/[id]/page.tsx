@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
 import { DROP_STATUS, toPublicDrop } from '@/lib/drops';
 import { hasPaidPurchase } from '@/lib/purchases';
+import { releaseOnHold } from '@/lib/see/eligibility';
 import { getDropItems } from '@/lib/fan-library';
 import { DropView } from '@/components/stage/drop-view';
 import {
@@ -22,7 +23,7 @@ interface DropPageProps {
 async function loadDrop(id: string) {
   const drop = await prisma.drops.findUnique({
     where: { id },
-    include: { drop_content: { select: { contentId: true } } },
+    include: { drop_content: { select: { contentId: true } }, seeRelease: true },
   });
   if (!drop || drop.status === DROP_STATUS.DRAFT) return null;
   const artist = await prisma.users.findUnique({
@@ -56,6 +57,7 @@ export default async function DropPage({ params }: DropPageProps) {
     getActiveTier(drop.artistId),
     getDropMedia([drop.id]),
   ]);
+  const paused = owned && (await releaseOnHold(drop.seeRelease));
 
   const items = owned ? await getDropItems(drop.id) : [];
 
@@ -71,6 +73,7 @@ export default async function DropPage({ params }: DropPageProps) {
       artistAvatar={artist?.avatar ?? null}
       viewer={{ signedIn: viewer.signedIn, isFan: viewer.isFan, isMember }}
       owned={owned}
+      paused={paused}
       items={items}
       tier={tier}
     />
