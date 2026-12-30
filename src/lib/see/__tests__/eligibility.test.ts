@@ -1,6 +1,11 @@
 import { prisma } from '@/lib/prisma';
 import { newSeeId } from '../contracts';
-import { canSellRelease, readReleaseClearance, releaseCleared } from '../eligibility';
+import {
+  canSellRelease,
+  readReleaseClearance,
+  releaseCleared,
+  releaseOnHold,
+} from '../eligibility';
 
 const db = prisma as unknown as {
   see_releases: { findUnique: jest.Mock };
@@ -129,7 +134,10 @@ describe('canSellRelease', () => {
     ['another artist', { artist: { enabled: true, localArtistId: 'artist-2' } }],
     ['a different drop', { drop: { ...mapped.drop, id: 'drop-2' } }],
     ['a draft offer', { drop: { ...mapped.drop, status: 'DRAFT' } }],
-    ['more than one file', { drop: { ...mapped.drop, drop_content: [{ contentId: 'a' }, { contentId: 'b' }] } }],
+    [
+      'more than one file',
+      { drop: { ...mapped.drop, drop_content: [{ contentId: 'a' }, { contentId: 'b' }] } },
+    ],
   ])('blocks %s', async (_label, change) => {
     db.see_releases.findUnique.mockResolvedValue({ ...mapped, ...change });
     expect(await canSellRelease(release, 'artist-1', 'drop-1')).toBe(false);
@@ -158,4 +166,16 @@ describe('canSellRelease', () => {
       })
     ).toBe(true);
   });
+});
+
+it('pauses delivery of a sold release unless Rights reports it cleared', async () => {
+  const sold = { releaseId: release, tenantRef: tenant };
+  expect(await releaseOnHold(null)).toBe(false);
+  expect(remote).not.toHaveBeenCalled();
+  remote.mockResolvedValueOnce({ ok: true, json: async () => valid });
+  expect(await releaseOnHold(sold)).toBe(false);
+  remote.mockResolvedValueOnce({ ok: true, json: async () => ({ ...valid, status: 'pending' }) });
+  expect(await releaseOnHold(sold)).toBe(true);
+  remote.mockRejectedValueOnce(new Error('offline'));
+  expect(await releaseOnHold(sold)).toBe(true);
 });

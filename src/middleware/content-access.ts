@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { checkContentAccess, verifyAccessToken } from '@/lib/content-access';
+import { RIGHTS_HOLD_MESSAGE } from '@/lib/see/eligibility';
 
 type RequestWithUser = NextRequest & { userId: string };
 
@@ -38,6 +39,7 @@ const ACCESS_ERROR_MESSAGES: Record<string, string> = {
   not_found: 'Content not found',
   no_subscription: 'Subscription required to access this content',
   invalid_tier: 'Your subscription tier does not include this content',
+  rights_hold: RIGHTS_HOLD_MESSAGE,
 };
 
 // Middleware to verify content access (JSON responses)
@@ -99,7 +101,10 @@ export async function withStreamingAccess(
     if (!accessResult.hasAccess) {
       return accessResult.reason === 'not_found'
         ? new Response('Content not found', { status: 404 })
-        : new Response('Access denied', { status: 403 });
+        : new Response(
+            accessResult.reason === 'rights_hold' ? RIGHTS_HOLD_MESSAGE : 'Access denied',
+            { status: 403 }
+          );
     }
 
     const requestWithUser = request as RequestWithUser;

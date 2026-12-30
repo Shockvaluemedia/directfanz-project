@@ -55,6 +55,20 @@ export async function readReleaseClearance(
   }
 }
 
+/**
+ * Whether delivery of an already sold release is paused. Only a current cleared decision
+ * delivers, so an unreadable decision also pauses. Nothing is stored: access returns as soon
+ * as Rights reports the founder's reinstatement.
+ */
+export async function releaseOnHold(
+  release: { releaseId: string; tenantRef: string } | null | undefined
+): Promise<boolean> {
+  return Boolean(release) && !(await releaseCleared(release!.releaseId, release!.tenantRef));
+}
+
+export const RIGHTS_HOLD_MESSAGE =
+  'This release is paused while its rights are reviewed. Your purchase is safe.';
+
 export async function canSellRelease(
   releaseId: string,
   artistId: string,

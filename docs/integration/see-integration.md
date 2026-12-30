@@ -79,8 +79,11 @@ and its authorized tenant before routing an event.
 6. A paid checkout with missing proof, changed clearance, mismatched totals or a late
    payment transitions to `REVIEW`. Operators inspect `purchases.reviewReason`, the
    original payment and the release decision before arranging a refund or escalation.
-   Review grants no access and blocks the month's close. Existing paid buyers retain
-   access unless fully refunded. The first order locks its price and media association.
+   Review grants no access and blocks the month's close. While Rights reports a sold
+   release as not cleared, or its decision cannot be read, playback and downloads pause for
+   everyone except the artist, and the drop page says so. Access returns with the founder's
+   reinstatement. Purchases stay `PAID`, and a full refund still ends access. A signed media
+   link issued before the hold works until it expires. The first order locks its price and media association.
    The media trigger protects the stored asset reference. Use immutable storage objects
    so an upload cannot replace bytes at the original key.
 

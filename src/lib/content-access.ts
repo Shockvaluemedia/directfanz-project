@@ -1,5 +1,6 @@
 import { isStorageRef } from '@/lib/storage/refs';
 import { prisma } from './prisma';
+import { releaseOnHold } from './see/eligibility';
 import { UserRole, SubscriptionStatus } from '@/types/database';
 // @ts-ignore - no type declarations available
 import jwt from 'jsonwebtoken';
@@ -14,6 +15,7 @@ export interface ContentAccessResult {
     | 'purchase'
     | 'no_subscription'
     | 'invalid_tier'
+    | 'rights_hold'
     | 'not_found';
   subscription?: {
     id: string;
@@ -47,7 +49,10 @@ export async function checkContentAccess(
           },
         },
         drop_content: {
-          select: { dropId: true },
+          select: {
+            dropId: true,
+            drops: { select: { seeRelease: { select: { releaseId: true, tenantRef: true } } } },
+          },
         },
         tiers: {
           select: {
@@ -87,16 +92,26 @@ export async function checkContentAccess(
       return { hasAccess: true, reason: 'owner' };
     }
 
+    const dropLinks: Array<{
+      dropId: string;
+      drops?: { seeRelease: { releaseId: string; tenantRef: string } | null } | null;
+    }> = (contentWithUserAccess as any).drop_content ?? [];
+    // A recording sold as a S.E.E. release is delivered only while Rights reports it cleared,
+    // whichever purchase or membership unlocked it. Asked only once access is otherwise granted.
+    const onHold = async () => {
+      const holds = await Promise.all(dropLinks.map(link => releaseOnHold(link.drops?.seeRelease)));
+      return holds.includes(true);
+    };
+
     // A paid (unrefunded) purchase of any drop containing this content unlocks it for good.
-    const dropIds = ((contentWithUserAccess as any).drop_content ?? []).map(
-      (d: { dropId: string }) => d.dropId
-    );
+    const dropIds = dropLinks.map(link => link.dropId);
     if (dropIds.length > 0) {
       const purchase = await prisma.purchases.findFirst({
         where: { fanId: userId, itemType: 'DROP', itemId: { in: dropIds }, status: 'PAID' },
         select: { id: true },
       });
       if (purchase) {
+        if (await onHold()) return { hasAccess: false, reason: 'rights_hold' };
         return { hasAccess: true, reason: 'purchase' };
       }
     }
@@ -111,6 +126,7 @@ export async function checkContentAccess(
     // Check access in memory - no additional DB queries needed
     for (const tier of contentTiers) {
       if (tier.isActive && tier.subscriptions.length > 0) {
+        if (await onHold()) return { hasAccess: false, reason: 'rights_hold' };
         const subscription = tier.subscriptions[0]; // User can only have one active subscription per tier
         return {
           hasAccess: true,

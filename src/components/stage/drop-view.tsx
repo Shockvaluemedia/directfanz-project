@@ -20,6 +20,8 @@ export interface DropViewProps {
   artistAvatar: string | null;
   viewer: StageViewer & { isMember: boolean };
   owned: boolean;
+  /** Bought, but delivery is paused while the release's rights are reviewed. */
+  paused?: boolean;
   /** The artist's membership, offered when it unlocks this drop early or cheaper. */
   tier: StageTier | null;
 }
@@ -60,8 +62,25 @@ function MemberStrip({
 }
 
 /** Everything in the buy column, by state. */
-function BuyArea({ drop, viewer, owned, tier }: Omit<DropViewProps, 'artistAvatar'>) {
+function BuyArea({ drop, viewer, owned, paused, tier }: Omit<DropViewProps, 'artistAvatar'>) {
   const minimum = viewer.isMember && drop.memberPrice !== null ? drop.memberPrice : drop.price;
+
+  if (owned && paused) {
+    return (
+      <div
+        role='status'
+        className='rounded-media border border-stage-ember/30 bg-stage-ember/[0.06] p-5'
+      >
+        <p className='flex items-center gap-2 font-semibold text-stage-ember'>
+          <Clock aria-hidden className='h-5 w-5' /> Paused for a rights review
+        </p>
+        <p className='mt-2 text-sm text-stage-muted'>
+          You own this release, and your purchase is safe. Playback and downloads are paused while
+          its rights are reviewed. They return here once the review is finished.
+        </p>
+      </div>
+    );
+  }
 
   if (owned) {
     return (
@@ -170,7 +189,8 @@ function TimerFor({ drop }: { drop: StageDrop }) {
 }
 
 /** What the poster says when there is no trailer to play. */
-function playerNote(drop: StageDrop, owned: boolean): string {
+function playerNote(drop: StageDrop, owned: boolean, paused = false): string {
+  if (owned && paused) return 'Paused for a rights review';
   if (owned) return 'In your library';
   switch (drop.availability) {
     case 'not_started':
@@ -188,7 +208,7 @@ function playerNote(drop: StageDrop, owned: boolean): string {
  * A single drop: the media on the left, the decision on the right. Music
  * shows square artwork; video shows a 16:9 player slot with its poster.
  */
-export function DropView({ drop, artistAvatar, viewer, owned, tier }: DropViewProps) {
+export function DropView({ drop, artistAvatar, viewer, owned, paused, tier }: DropViewProps) {
   const status = AVAILABILITY[drop.availability];
   const video = drop.media.kind === 'video';
   const runtime = formatRuntime(drop.media.runtimeSeconds);
@@ -216,7 +236,7 @@ export function DropView({ drop, artistAvatar, viewer, owned, tier }: DropViewPr
                 media={drop.media}
                 title={drop.title}
                 fallbackArt={drop.artwork ?? artistAvatar}
-                note={playerNote(drop, owned)}
+                note={playerNote(drop, owned, paused)}
               />
             ) : (
               <div className='relative aspect-square overflow-hidden rounded-media border border-stage-line shadow-[0_40px_120px_-40px_rgba(142,125,255,0.45)]'>
@@ -261,7 +281,7 @@ export function DropView({ drop, artistAvatar, viewer, owned, tier }: DropViewPr
               )}
 
             <div id='buy' className='mt-10 max-w-md scroll-mt-24'>
-              <BuyArea drop={drop} viewer={viewer} owned={owned} tier={tier} />
+              <BuyArea drop={drop} viewer={viewer} owned={owned} paused={paused} tier={tier} />
             </div>
 
             <dl className='mt-12 grid max-w-md grid-cols-2 gap-px overflow-hidden rounded-media border border-stage-line bg-stage-line text-sm'>

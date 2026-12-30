@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { logger } from '@/lib/logger';
 import { FileUploader } from '@/lib/upload';
 import { checkContentAccess, withClientMediaUrls } from '@/lib/content-access';
+import { RIGHTS_HOLD_MESSAGE } from '@/lib/see/eligibility';
 import { isStorageRef } from '@/lib/storage/refs';
 import { parseStoredTags } from '@/lib/content-tags';
 import { kindFromMetadata } from '@/lib/media-kinds';
@@ -72,6 +73,13 @@ export async function GET(request: NextRequest, props: { params: Promise<{ id: s
         // itself failed (checkContentAccess folds its errors into that reason).
         if (access.reason === 'not_found') {
           return NextResponse.json({ error: 'Failed to verify access' }, { status: 500 });
+        }
+        // Only a fan who already unlocked the item gets this reason, so say why it paused.
+        if (access.reason === 'rights_hold') {
+          return NextResponse.json(
+            { error: RIGHTS_HOLD_MESSAGE, reason: access.reason },
+            { status: 403 }
+          );
         }
         // Private items belong to the owner alone: don't even confirm they exist.
         if (content.visibility === 'PRIVATE') {
