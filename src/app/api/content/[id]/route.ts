@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
 import { logger } from '@/lib/logger';
 import { FileUploader } from '@/lib/upload';
 import { checkContentAccess, withClientMediaUrls } from '@/lib/content-access';
@@ -14,7 +15,7 @@ const updateSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'TIER_LOCKED']).optional(),
-  tierIds: z.array(z.string().cuid()).optional(),
+  tierIds: z.array(idSchema).optional(),
   tags: z.array(z.string()).optional(),
 });
 

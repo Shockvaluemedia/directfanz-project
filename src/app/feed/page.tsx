@@ -110,22 +110,20 @@ export default function FeedPage() {
     }
   };
 
-  const handleLike = async (contentId: string) => {
+  const handleLike = async (contentId: string, hasLiked: boolean) => {
     try {
       const response = await fetch(`/api/content/${contentId}/like`, {
-        method: 'POST',
+        method: hasLiked ? 'DELETE' : 'POST',
       });
 
       if (response.ok) {
-        setContent(prev => prev.map(item => 
-          item.id === contentId 
-            ? { 
-                ...item, 
-                hasLiked: !item.hasLiked,
-                likes: item.hasLiked ? item.likes - 1 : item.likes + 1
-              }
-            : item
-        ));
+        // The saved state, so a double click cannot leave the page out of step.
+        const { liked, totalLikes } = await response.json();
+        setContent(prev =>
+          prev.map(item =>
+            item.id === contentId ? { ...item, hasLiked: liked, likes: totalLikes } : item
+          )
+        );
       }
     } catch (error) {
       console.error('Error liking content:', error);
@@ -409,7 +407,7 @@ export default function FeedPage() {
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleLike(item.id);
+                            handleLike(item.id, item.hasLiked);
                           }}
                           className="flex items-center hover:text-red-500 transition-colors"
                         >
