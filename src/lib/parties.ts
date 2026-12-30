@@ -37,6 +37,7 @@ type PartyRow = {
   status: string;
   scheduledAt: Date | null;
   thumbnailUrl: string | null;
+  requiresPayment: boolean;
   paymentAmount: { toString(): string } | number | null;
   users: { id: string; displayName: string };
 };
@@ -62,7 +63,8 @@ export function toPublicParty(row: PartyRow): PublicParty {
     status: row.status,
     scheduledAt: row.scheduledAt ? row.scheduledAt.toISOString() : null,
     thumbnailUrl: row.thumbnailUrl,
-    price: Number(row.paymentAmount?.toString() ?? 0).toFixed(2),
+    // A party made free again can keep its old amount, which nobody is asked to pay.
+    price: (isTicketed(row) ? Number(row.paymentAmount) : 0).toFixed(2),
     currency: 'usd',
     artist: { id: row.users.id, displayName: row.users.displayName },
   };

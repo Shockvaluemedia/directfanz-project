@@ -38,11 +38,14 @@ describe('every upcoming party', () => {
     db.live_streams.findMany.mockResolvedValue([
       partyRow,
       { ...partyRow, id: 'stream_2', status: 'LIVE', requiresPayment: false, paymentAmount: null },
+      // Was ticketed, then made free: the old amount is still stored.
+      { ...partyRow, id: 'stream_3', requiresPayment: false },
     ]);
     const parties = await listAllUpcomingParties();
     expect(parties.map(party => [party.id, party.price])).toEqual([
       ['stream_2', '0.00'],
       ['stream_1', '8.00'],
+      ['stream_3', '0.00'],
     ]);
     // A members-only party with no ticket is never listed for everyone.
     expect(db.live_streams.findMany.mock.calls[0][0].where.OR).toEqual([
