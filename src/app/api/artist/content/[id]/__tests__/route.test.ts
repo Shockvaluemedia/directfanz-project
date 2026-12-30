@@ -3,7 +3,7 @@ jest.mock('@/lib/s3', () => ({ deleteFile: jest.fn() }));
 import { getServerSession } from 'next-auth';
 import { prisma } from '@/lib/prisma';
 import { deleteFile } from '@/lib/s3';
-import { DELETE } from '../route';
+import { DELETE, PUT } from '../route';
 
 const db = prisma as any;
 const session = getServerSession as jest.Mock;
@@ -61,6 +61,14 @@ describe('DELETE /api/artist/content/[id]', () => {
     expect(removeFile).not.toHaveBeenCalled();
   });
 
+  it('keeps content that fans bought in a drop', async () => {
+    db.$queryRaw.mockResolvedValue([{ claimed: 1 }]);
+
+    expect((await remove()).status).toBe(409);
+    expect(db.content.delete).not.toHaveBeenCalled();
+    expect(removeFile).not.toHaveBeenCalled();
+  });
+
   it('keeps the audio object when the database trigger rejects the delete', async () => {
     db.content.delete.mockRejectedValue(new Error('Media is locked by a release order'));
 
@@ -68,5 +76,40 @@ describe('DELETE /api/artist/content/[id]', () => {
 
     expect(res.status).toBe(409);
     expect(removeFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('PUT /api/artist/content/[id]', () => {
+  const update = (body: unknown) =>
+    PUT(
+      new Request('http://localhost/api/artist/content/content-1', {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }) as any,
+      { params: Promise.resolve({ id: 'content-1' }) }
+    );
+
+  beforeEach(() => {
+    db.content.update.mockResolvedValue(content);
+    db.tiers.count.mockResolvedValue(1);
+  });
+
+  it('stores tags as text and the new visibility', async () => {
+    expect((await update({ tags: ['a'], visibility: 'PUBLIC' })).status).toBe(200);
+    expect(db.content.update.mock.calls[0][0].data).toMatchObject({
+      tags: '["a"]',
+      visibility: 'PUBLIC',
+      tiers: { set: [] },
+    });
+  });
+
+  it('takes every membership off something made private', async () => {
+    await update({ visibility: 'PRIVATE', tierIds: ['tier-1'] });
+    expect(db.content.update.mock.calls[0][0].data.tiers).toEqual({ set: [] });
+  });
+
+  it('refuses members-only content that no membership unlocks', async () => {
+    expect((await update({ visibility: 'SUBSCRIBERS_ONLY', tierIds: [] })).status).toBe(400);
+    expect(db.content.update).not.toHaveBeenCalled();
   });
 });

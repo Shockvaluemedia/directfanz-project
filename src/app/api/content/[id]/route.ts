@@ -321,10 +321,17 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ id
         );
       }
 
-      // Delete the row first, unless a release order holds the media (409, file kept).
-      if ((await deleteUnlockedContent(contentId)) === 'locked') {
+      // Delete the row first, unless a release order or a sold drop holds the media
+      // (409, file kept).
+      const removed = await deleteUnlockedContent(contentId, { keepSold: true });
+      if (removed !== 'deleted') {
         return NextResponse.json(
-          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          {
+            error:
+              removed === 'locked'
+                ? 'This media is part of a release order and cannot be changed or deleted'
+                : 'Fans have bought a drop with this in it, so it has to stay available to them',
+          },
           { status: 409 }
         );
       }

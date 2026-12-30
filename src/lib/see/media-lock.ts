@@ -28,8 +28,14 @@ export function isReleaseMediaLockError(error: unknown): boolean {
  * Delete the content row only when no pilot order holds it. Locks the drop first so a checkout
  * that is inserting its purchase cannot land between the check and the delete. The caller removes
  * the stored object only after this commits.
+ *
+ * With `keepSold`, content in a drop someone bought or is paying for also stays ('sold'):
+ * they were promised it for good. Erasing an account leaves it out.
  */
-export async function deleteUnlockedContent(contentId: string): Promise<'locked' | 'deleted'> {
+export async function deleteUnlockedContent(
+  contentId: string,
+  { keepSold = false }: { keepSold?: boolean } = {}
+): Promise<'locked' | 'sold' | 'deleted'> {
   try {
     return await prisma.$transaction(async tx => {
       const drops = await tx.drops.findMany({
@@ -37,10 +43,15 @@ export async function deleteUnlockedContent(contentId: string): Promise<'locked'
         select: { id: true },
         orderBy: { id: 'asc' },
       });
+      let claimed = 0;
       for (const drop of drops) {
-        await tx.$queryRaw`SELECT id FROM "drops" WHERE id = ${drop.id} FOR UPDATE`;
+        const rows = await tx.$queryRaw<{ claimed: number }[]>`
+          SELECT "soldCount" + "reservedCount" AS claimed
+          FROM "drops" WHERE id = ${drop.id} FOR UPDATE`;
+        claimed += Number(rows[0]?.claimed ?? 0);
       }
       if (await findReleaseOrderLock(tx, contentId)) return 'locked';
+      if (keepSold && claimed > 0) return 'sold';
       await tx.content.delete({ where: { id: contentId } });
       return 'deleted';
     });
