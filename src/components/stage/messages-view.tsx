@@ -34,6 +34,8 @@ export interface MessagesViewProps {
 /** How often an open page asks for new messages. */
 const REFRESH_MS = 8000;
 const PAGE_SIZE = 50;
+/** Same as LIST_PAGE_SIZE in src/lib/messages.ts, which only the server can import. */
+const LIST_PAGE_SIZE = 100;
 const MAX_LENGTH = 1000;
 
 /** Runs `task` on a timer, skipping while the tab is hidden. */
@@ -374,18 +376,27 @@ function Conversation({
 /** Direct messages: the list on the left, the open conversation beside it. */
 export function MessagesView(props: MessagesViewProps) {
   const { me, selected } = props;
-  const [conversations, setConversations] = useState(props.conversations);
+  const [lists, setLists] = useState({
+    conversations: props.conversations,
+    contacts: props.contacts,
+  });
+  const [limit, setLimit] = useState(LIST_PAGE_SIZE);
+  const hasMore = Math.max(lists.conversations.length, lists.contacts.length) >= limit;
 
   const refreshList = useCallback(async () => {
     try {
-      const response = await fetch('/api/messages/conversations');
+      const response = await fetch(`/api/messages/conversations?limit=${limit}`);
       if (!response.ok) return;
-      const json = (await response.json()) as { data: { conversations: ConversationSummary[] } };
-      setConversations(json.data.conversations);
+      const json = (await response.json()) as { data: typeof lists };
+      setLists(json.data);
     } catch {
       // The list keeps what it has and tries again on the next refresh.
     }
-  }, []);
+  }, [limit]);
+  useEffect(() => {
+    // The server already sent the first page.
+    if (limit > LIST_PAGE_SIZE) void refreshList();
+  }, [limit, refreshList]);
   // The open conversation already asks for its own messages.
   useRefresh(refreshList, selected ? REFRESH_MS * 3 : REFRESH_MS);
 
@@ -403,12 +414,21 @@ export function MessagesView(props: MessagesViewProps) {
         </h1>
         <div className='mt-8 grid gap-6 lg:grid-cols-[20rem_1fr]'>
           <div className={clsx(selected && 'hidden lg:block')}>
-            <ConversationList {...props} conversations={conversations} />
+            <ConversationList me={me} selected={selected} {...lists} />
+            {hasMore && (
+              <button
+                type='button'
+                className={clsx(secondaryButton, 'mt-4 w-full')}
+                onClick={() => setLimit(limit + LIST_PAGE_SIZE)}
+              >
+                Show more people
+              </button>
+            )}
           </div>
           {selected ? (
             <Conversation key={selected.id} me={me} person={selected} onChange={refreshList} />
           ) : (
-            conversations.length + props.contacts.length > 0 && (
+            lists.conversations.length + lists.contacts.length > 0 && (
               <p className='hidden text-stage-muted lg:block'>Choose someone to message.</p>
             )
           )}

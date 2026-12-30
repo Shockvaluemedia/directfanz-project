@@ -19,7 +19,7 @@ function answer(blockedReason: string | null, post: { ok: boolean; body: unknown
   global.fetch = jest.fn(async (url: any, init?: any) => {
     if (init?.method === 'POST') return { ok: post.ok, json: async () => post.body };
     if (String(url).includes('conversations'))
-      return { ok: true, json: async () => ({ data: { conversations: [] } }) };
+      return { ok: true, json: async () => ({ data: { conversations: [], contacts: [] } }) };
     return {
       ok: true,
       json: async () => ({
@@ -100,7 +100,7 @@ it('leaves no gap when more than a page arrived since the last refresh', async (
       ok: true,
       json: async () =>
         String(url).includes('conversations')
-          ? { data: { conversations: [] } }
+          ? { data: { conversations: [], contacts: [] } }
           : { data: { messages: pages.shift() ?? [], conversation: { blockedReason: null } } },
     })) as any;
     open();
@@ -114,4 +114,22 @@ it('leaves no gap when more than a page arrived since the last refresh', async (
   } finally {
     jest.useRealTimers();
   }
+});
+
+it('reaches people beyond the first page of the list', async () => {
+  const people = Array.from({ length: 100 }, (_, i) => ({
+    ...artist,
+    id: `a${i}`,
+    displayName: `Artist ${i}`,
+  }));
+  const last = { ...artist, id: 'a100', displayName: 'Last artist' };
+  global.fetch = jest.fn(async () => ({
+    ok: true,
+    json: async () => ({ data: { conversations: [], contacts: [...people, last] } }),
+  })) as any;
+  render(<MessagesView me={me} conversations={[]} contacts={people} selected={null} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Show more people' }));
+  await screen.findByText('Last artist');
+  expect(global.fetch).toHaveBeenCalledWith('/api/messages/conversations?limit=200');
+  expect(screen.queryByRole('button', { name: 'Show more people' })).toBeNull();
 });

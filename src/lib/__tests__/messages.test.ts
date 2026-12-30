@@ -72,11 +72,8 @@ describe('listConversations', () => {
 });
 
 describe('listContacts', () => {
-  it('gives an artist each active member once', async () => {
-    db.subscriptions.findMany.mockResolvedValue([
-      { fanId: 'fan_1', artistId: 'artist_1' },
-      { fanId: 'fan_1', artistId: 'artist_1' },
-    ]);
+  it('gives an artist their active members', async () => {
+    db.subscriptions.findMany.mockResolvedValue([{ fanId: 'fan_1', artistId: 'artist_1' }]);
     db.users.findMany.mockResolvedValue([
       { id: 'fan_1', displayName: 'F', avatar: null, role: 'FAN' },
     ]);

@@ -1,5 +1,8 @@
 import { prisma } from '@/lib/prisma';
 
+/** How many conversations, and how many contacts, one page of the list holds. */
+export const LIST_PAGE_SIZE = 100;
+
 /** Longest text one message may hold. */
 export const MESSAGE_MAX_LENGTH = 1000;
 
@@ -48,7 +51,7 @@ export interface ConversationSummary {
 /** Everyone the user has exchanged messages with, most recent first. */
 export async function listConversations(
   userId: string,
-  limit = 100
+  limit = LIST_PAGE_SIZE
 ): Promise<ConversationSummary[]> {
   // The latest message with each person. Prisma can't express "latest per group"
   // across two columns, so this one is SQL; the names are quoted because the
@@ -105,18 +108,17 @@ export async function listConversations(
  * People the user can start a conversation with: an artist's active members, or
  * the artists a fan is a member of. Most recent members first.
  */
-export async function listContacts(user: Person, limit = 100) {
+export async function listContacts(user: Person, limit = LIST_PAGE_SIZE) {
   if (user.role !== 'ARTIST' && user.role !== 'FAN') return [];
   const mine = user.role === 'ARTIST' ? { artistId: user.id } : { fanId: user.id };
   const memberships = await prisma.subscriptions.findMany({
     where: { ...mine, status: 'ACTIVE' },
     orderBy: { createdAt: 'desc' },
+    distinct: [user.role === 'ARTIST' ? 'fanId' : 'artistId'],
     take: limit,
     select: { fanId: true, artistId: true },
   });
-  const ids = [
-    ...new Set(memberships.map(row => (user.role === 'ARTIST' ? row.fanId : row.artistId))),
-  ];
+  const ids = memberships.map(row => (user.role === 'ARTIST' ? row.fanId : row.artistId));
   if (ids.length === 0) return [];
 
   const people = await prisma.users.findMany({
