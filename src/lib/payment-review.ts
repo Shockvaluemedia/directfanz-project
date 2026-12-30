@@ -4,12 +4,7 @@ import { confirmDropUnit } from '@/lib/drops';
 import { logger } from '@/lib/logger';
 import { emitMarketingEvent } from '@/lib/marketing-events';
 import { prisma } from '@/lib/prisma';
-import {
-  handlePurchaseChargeRefunded,
-  hasPaidPurchase,
-  PURCHASE_STATUS,
-  purchaseEventType,
-} from '@/lib/purchases';
+import { PURCHASE_STATUS, purchaseEventType } from '@/lib/purchases';
 import { canSellRelease, hasVerifiedMarket, PILOT_TERRITORY } from '@/lib/see/eligibility';
 import { recordPaidDrop } from '@/lib/see/settlements';
 import { stripe } from '@/lib/stripe';
@@ -53,7 +48,9 @@ export interface PaymentUnderReview {
   id: string;
   title: string;
   buyer: string;
+  /** What the order says. For a mismatch, the buyer paid something else. */
   amount: number;
+  mismatch: boolean;
   currency: string;
   reason: string;
   paidAt: string | null;
@@ -88,6 +85,7 @@ export async function listPaymentsUnderReview(now = new Date()): Promise<{
         title: row.title,
         buyer: row.users.displayName,
         amount: Number(row.amount),
+        mismatch: row.reviewReason === 'PAYMENT_MISMATCH',
         currency: row.currency,
         reason: REASONS[row.reviewReason ?? ''] ?? 'The payment could not be confirmed.',
         paidAt: row.paidAt?.toISOString() ?? null,
@@ -117,6 +115,26 @@ const refuse = (message: string): never => {
   throw new PaymentReviewError(message, 409);
 };
 
+function checkPayment(
+  intent: Stripe.PaymentIntent,
+  order: { amount: { toString(): string }; currency: string; seeReleaseId: string | null }
+) {
+  const charge = intent.latest_charge as Stripe.Charge | null;
+  if (
+    intent.status !== 'succeeded' ||
+    !charge?.paid ||
+    intent.amount_received !== cents(order.amount) ||
+    intent.currency !== order.currency.toLowerCase()
+  ) {
+    return refuse('Stripe does not show a full payment for this order');
+  }
+  if (charge.refunded || charge.amount_refunded > 0) refuse('This payment was already refunded');
+  if (charge.disputed) refuse('The buyer has disputed this payment with their bank');
+  if (order.seeReleaseId && charge.billing_details?.address?.country !== PILOT_TERRITORY) {
+    refuse("The buyer's country is still not confirmed for this release");
+  }
+}
+
 /** Finish a held sale. Every check a normal payment passes runs again, against Stripe itself. */
 export async function completeHeldPayment(purchaseId: string, adminId: string): Promise<void> {
   const purchase = await heldPurchase(purchaseId);
@@ -125,34 +143,9 @@ export async function completeHeldPayment(purchaseId: string, adminId: string): 
     refuse('The amount paid is not what the order says, so it can only be refunded');
   }
 
-  const readPayment = () =>
-    stripe.paymentIntents.retrieve(
-      purchase.stripePaymentIntentId,
-      { expand: ['latest_charge'] },
-      { stripeAccount: purchase.stripeAccountId }
-    );
-  const intent = await readPayment();
-  const charge = intent.latest_charge as Stripe.Charge | null;
   const amountMinor = cents(purchase.amount);
-  if (
-    intent.status !== 'succeeded' ||
-    !charge?.paid ||
-    intent.amount_received !== amountMinor ||
-    intent.currency !== purchase.currency.toLowerCase()
-  ) {
-    refuse('Stripe does not show a full payment for this order');
-  }
-  if (charge!.refunded || charge!.amount_refunded > 0) refuse('This payment was already refunded');
-  if (charge!.disputed) refuse('The buyer has disputed this payment with their bank');
-  if (await hasPaidPurchase(purchase.fanId, 'DROP', purchase.itemId)) {
-    refuse('The buyer already owns this from another order, so refund this one');
-  }
-
   if (purchase.seeReleaseId) {
-    if (
-      charge!.billing_details?.address?.country !== PILOT_TERRITORY ||
-      !(await hasVerifiedMarket(purchase.fanId))
-    ) {
+    if (!(await hasVerifiedMarket(purchase.fanId))) {
       refuse("The buyer's country is still not confirmed for this release");
     }
     if (!(await canSellRelease(purchase.seeReleaseId, purchase.artistId, purchase.itemId))) {
@@ -160,12 +153,41 @@ export async function completeHeldPayment(purchaseId: string, adminId: string): 
     }
   }
 
-  await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+  const complete = async (tx: Prisma.TransactionClient) => {
+    // A buyer can have two held orders for one drop. Only one of them may become a sale.
+    const key = JSON.stringify(['held-order', purchase.fanId, purchase.itemId]);
+    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
+    const owned = await tx.purchases.findFirst({
+      where: {
+        fanId: purchase.fanId,
+        itemType: purchase.itemType,
+        itemId: purchase.itemId,
+        status: PURCHASE_STATUS.PAID,
+      },
+      select: { id: true },
+    });
+    if (owned) refuse('The buyer already owns this from another order, so refund this one');
+    // Content an admin took down can't be opened, so it can't be delivered.
+    const removed = await tx.content.findFirst({
+      where: { status: 'REJECTED', drop_content: { some: { dropId: purchase.itemId } } },
+      select: { id: true },
+    });
+    if (removed) refuse('This drop was taken down, so refund the payment');
     const moved = await tx.purchases.updateMany({
       where: { id: purchase.id, status: PURCHASE_STATUS.REVIEW },
       data: { status: PURCHASE_STATUS.PAID, reviewReason: null },
     });
     if (moved.count !== 1) refuse('This payment is no longer waiting for a decision');
+    // The order is locked now. A refund made before this read shows up in it; the webhook of a
+    // later one waits for the lock and then finds a paid order.
+    checkPayment(
+      await stripe.paymentIntents.retrieve(
+        purchase.stripePaymentIntentId,
+        { expand: ['latest_charge'] },
+        { stripeAccount: purchase.stripeAccountId }
+      ),
+      purchase
+    );
     // Same lock order as a normal payment: order, month, drop, artist.
     if (purchase.seeReleaseId) {
       if (!purchase.paidAt) refuse('This payment has no date');
@@ -187,20 +209,8 @@ export async function completeHeldPayment(purchaseId: string, adminId: string): 
       where: { userId: purchase.artistId },
       data: { totalEarnings: { increment: (amountMinor - cents(purchase.platformFee)) / 100 } },
     });
-  });
-
-  // A partial refund that landed while the order was still held was not recorded, so look once
-  // more now that it can be. A later refund reaches the paid order through its own webhook.
-  try {
-    const latest = (await readPayment()).latest_charge as Stripe.Charge | null;
-    if (latest && latest.amount_refunded > 0) {
-      await handlePurchaseChargeRefunded(latest, purchase.stripeAccountId);
-    }
-  } catch (error) {
-    // The sale itself is complete. Settlement evidence still has to match Stripe's balance
-    // report before the month can close, so a missed refund can't pass unnoticed.
-    console.error(`Could not re-check payment ${purchaseId} for refunds:`, error);
-  }
+  };
+  await prisma.$transaction(complete, { maxWait: 10_000, timeout: 30_000 });
 
   logger.securityEvent('admin_payment_completed', 'medium', { adminUserId: adminId, purchaseId });
   await emitMarketingEvent({

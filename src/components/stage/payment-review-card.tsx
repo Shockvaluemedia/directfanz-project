@@ -40,7 +40,7 @@ export function PaymentReviewCard({ payment }: { payment: PaymentUnderReview }) 
         {payment.overdue && <StagePill tone='ember'>Overdue</StagePill>}
       </div>
       <p className='mt-1 text-sm text-stage-muted'>
-        {amount} from {payment.buyer}
+        {payment.mismatch ? `${amount} order` : amount} from {payment.buyer}
         {payment.paidAt && `, paid ${day(payment.paidAt)}`}
         {payment.dueAt && `, settle by ${day(payment.dueAt)}`}
       </p>
@@ -57,7 +57,10 @@ export function PaymentReviewCard({ payment }: { payment: PaymentUnderReview }) 
       ) : confirming ? (
         <div className='mt-5 flex flex-wrap items-center gap-3'>
           <p className='text-sm text-stage-text'>
-            Refund {amount} in full? This can&apos;t be undone.
+            {payment.mismatch
+              ? 'Refund everything the buyer paid? It is not the order amount, so check Stripe first.'
+              : `Refund ${amount} in full?`}{' '}
+            This can&apos;t be undone.
           </p>
           <button
             type='button'

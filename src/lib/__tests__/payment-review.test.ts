@@ -7,8 +7,6 @@ jest.mock('@/lib/stripe', () => ({
 }));
 jest.mock('@/lib/purchases', () => ({
   PURCHASE_STATUS: { PAID: 'PAID', REVIEW: 'REVIEW' },
-  handlePurchaseChargeRefunded: jest.fn(),
-  hasPaidPurchase: jest.fn(),
   purchaseEventType: () => 'drop.purchased',
 }));
 jest.mock('@/lib/drops', () => ({ confirmDropUnit: jest.fn() }));
@@ -24,7 +22,6 @@ import { confirmDropUnit } from '@/lib/drops';
 import { completeHeldPayment, refundHeldPayment, reviewDueAt } from '@/lib/payment-review';
 import { returnPlatformFee } from '@/lib/platform-fee-return';
 import { prisma } from '@/lib/prisma';
-import { handlePurchaseChargeRefunded, hasPaidPurchase } from '@/lib/purchases';
 import { canSellRelease, hasVerifiedMarket } from '@/lib/see/eligibility';
 import { recordPaidDrop } from '@/lib/see/settlements';
 import { stripe } from '@/lib/stripe';
@@ -69,7 +66,8 @@ beforeEach(() => {
   db.purchases.updateMany.mockResolvedValue({ count: 1 });
   db.artists.update.mockResolvedValue({});
   api.paymentIntents.retrieve.mockResolvedValue(intent);
-  (hasPaidPurchase as jest.Mock).mockResolvedValue(false);
+  db.purchases.findFirst.mockResolvedValue(null);
+  db.content.findFirst.mockResolvedValue(null);
   (canSellRelease as jest.Mock).mockResolvedValue(true);
   (hasVerifiedMarket as jest.Mock).mockResolvedValue(true);
   (confirmDropUnit as jest.Mock).mockResolvedValue(true);
@@ -94,7 +92,7 @@ describe('completeHeldPayment', () => {
   it.each([
     ['is paused', () => (canSellRelease as jest.Mock).mockResolvedValue(false)],
     ['has no confirmed country', () => (hasVerifiedMarket as jest.Mock).mockResolvedValue(false)],
-    ['is already owned', () => (hasPaidPurchase as jest.Mock).mockResolvedValue(true)],
+    ['is already owned', () => db.purchases.findFirst.mockResolvedValue({ id: 'other' })],
     [
       'was paid from another country',
       () =>
@@ -132,20 +130,19 @@ describe('completeHeldPayment', () => {
       'was already settled',
       () => db.purchases.findUnique.mockResolvedValue({ ...held, status: 'PAID' }),
     ],
-  ])('changes nothing when the order %s', async (_name, arrange) => {
+  ])('sells nothing when the order %s', async (_name, arrange) => {
     arrange();
     await expect(completeHeldPayment('pur_1', 'admin_1')).rejects.toMatchObject({ status: 409 });
-    expect(db.purchases.updateMany).not.toHaveBeenCalled();
+    // Anything already written rolls back with the transaction.
+    expect(recordPaidDrop).not.toHaveBeenCalled();
+    expect(confirmDropUnit).not.toHaveBeenCalled();
     expect(db.artists.update).not.toHaveBeenCalled();
   });
 
-  it('records a partial refund that landed while the sale was being completed', async () => {
-    const late = { ...charge, amount_refunded: 100 };
-    api.paymentIntents.retrieve
-      .mockResolvedValueOnce(intent)
-      .mockResolvedValueOnce({ ...intent, latest_charge: late });
-    await completeHeldPayment('pur_1', 'admin_1');
-    expect(handlePurchaseChargeRefunded).toHaveBeenCalledWith(late, 'acct_1');
+  it('refuses a drop whose content was taken down', async () => {
+    db.content.findFirst.mockResolvedValue({ id: 'content_1' });
+    await expect(completeHeldPayment('pur_1', 'admin_1')).rejects.toMatchObject({ status: 409 });
+    expect(db.artists.update).not.toHaveBeenCalled();
   });
 
   it('stops before crediting the artist when the drop is sold out or another admin won', async () => {

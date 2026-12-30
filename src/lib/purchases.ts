@@ -858,32 +858,44 @@ async function applyChargeRefund(
   if (!piId) return;
 
   const existing = await prisma.purchases.findUnique({ where: { stripePaymentIntentId: piId } });
-  const purchase = existing ?? (connectedAccountId
+  const found = existing ?? (connectedAccountId
     ? await prisma.$transaction(tx =>
         holdEarlyRefund(tx, { stripeAccountId: connectedAccountId, paymentIntentId: piId }, charge)
       )
     : null);
-  if (!purchase || !belongsToAccount(purchase, connectedAccountId)) return;
-  if (purchase.seeReleaseId) {
+  if (!found || !belongsToAccount(found, connectedAccountId)) return;
+  if (found.seeReleaseId) {
     // An order routed to review (for example PAYMENT_MISMATCH) may have charged a
     // different amount than the purchase, also after it moved on to REFUNDED; refunds
     // are checked against the actual charge. Paid orders never carry a reviewReason.
     checkRefundAmount(
       charge.amount_refunded,
       charge.refunded,
-      purchase.reviewReason ? charge.amount : decimalToCents(purchase.amount)
+      found.reviewReason ? charge.amount : decimalToCents(found.amount)
     );
   }
 
-  if (purchase.status === PURCHASE_STATUS.REVIEW) {
-    // Review orders never granted an entitlement or credited the artist.
-    if (charge.refunded) {
-      await prisma.purchases.updateMany({
-        where: { id: purchase.id, status: 'REVIEW' },
-        data: { status: PURCHASE_STATUS.REFUNDED, refundedAt: new Date() },
-      });
-    }
-    return;
+  let purchase = found;
+  if (found.status === PURCHASE_STATUS.REVIEW) {
+    // Review orders never granted an entitlement or credited the artist. An admin may be
+    // completing this one right now: wait for that, and treat it as paid if it went through.
+    const completed = await prisma.$transaction(
+      async tx => {
+        await tx.$queryRaw`SELECT "id" FROM "purchases" WHERE "id" = ${found.id} FOR UPDATE`;
+        const current = await tx.purchases.findUniqueOrThrow({ where: { id: found.id } });
+        if (current.status !== PURCHASE_STATUS.REVIEW) return current;
+        if (charge.refunded) {
+          await tx.purchases.updateMany({
+            where: { id: found.id, status: PURCHASE_STATUS.REVIEW },
+            data: { status: PURCHASE_STATUS.REFUNDED, refundedAt: new Date() },
+          });
+        }
+        return null;
+      },
+      { maxWait: 10_000, timeout: 40_000 }
+    );
+    if (!completed) return;
+    purchase = completed;
   }
   if (!charge.refunded) {
     // Partial refunds retain the entitlement but reduce reportable principal.

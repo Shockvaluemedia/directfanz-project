@@ -360,6 +360,24 @@ async function scenario(outcome: Outcome) {
       status = 'blocked';
       await assert.rejects(completeHeldPayment(purchaseId, 'admin'), /paused/);
       status = 'cleared';
+      // A refund that arrives mid-completion waits, then takes the finished sale back.
+      const answer = stripe.paymentIntents.retrieve;
+      let race: Promise<void> | undefined;
+      Object.assign(stripe.paymentIntents, {
+        retrieve: async (...args: Parameters<typeof answer>) => {
+          race ??= handlePurchaseChargeRefunded(
+            {
+              payment_intent: intent,
+              amount: 1000,
+              amount_refunded: 100,
+              refunded: false,
+            } as Stripe.Charge,
+            accountId
+          );
+          await new Promise(resolve => setTimeout(resolve, 300));
+          return answer(...args);
+        },
+      });
       const both = await Promise.allSettled([
         completeHeldPayment(purchaseId, 'admin'),
         completeHeldPayment(purchaseId, 'admin'),
@@ -368,7 +386,12 @@ async function scenario(outcome: Outcome) {
       assert.equal(await hasPaidPurchase(fan.id, 'DROP', drop.id), true);
       const counters = await prisma.drops.findUniqueOrThrow({ where: { id: drop.id } });
       assert.deepEqual([counters.soldCount, counters.reservedCount], [1, 0]);
-      assert.equal(await prisma.see_sales_ledger.count({ where: { purchaseId } }), 1);
+      await race;
+      const ledger = await prisma.see_sales_ledger.findMany({
+        where: { purchaseId },
+        orderBy: { refundedMinor: 'asc' },
+      });
+      assert.deepEqual(ledger.map(row => row.refundedMinor), [0, 100]);
       assert.equal(await credit(), 9);
     } else {
       await assert.rejects(completeHeldPayment(purchaseId, 'admin'), /country/);
