@@ -94,7 +94,11 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function ProfileForm({ email, role, profile }: Pick<SettingsViewProps, 'email' | 'role' | 'profile'>) {
+function ProfileForm({
+  email,
+  role,
+  profile,
+}: Pick<SettingsViewProps, 'email' | 'role' | 'profile'>) {
   const router = useRouter();
   const { busy, run, notice } = useSave();
   const [values, setValues] = useState(profile);
@@ -327,7 +331,11 @@ function YourData({ deletionRequested }: Pick<SettingsViewProps, 'deletionReques
     <div className='max-w-xl space-y-5'>
       <p className='text-stage-muted'>
         Download what DirectFanz holds about you, or ask us to delete your account.
-        {requested && ' You have asked us to delete it.'}
+        {requested && ' You have asked us to delete it.'} Our{' '}
+        <Link href='/privacy' className='text-stage-text underline underline-offset-4'>
+          privacy policy
+        </Link>{' '}
+        explains what we keep.
       </p>
       {notice}
       <div className='flex flex-wrap gap-3'>

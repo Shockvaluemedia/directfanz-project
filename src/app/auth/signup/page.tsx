@@ -35,7 +35,6 @@ export default function SignUpPage() {
     role: 'FAN' as 'ARTIST' | 'FAN',
     inviteCode: '',
     agreedToTerms: false,
-    emailUpdates: true,
   });
   
   const [uiState, setUiState] = useState({
@@ -500,26 +499,21 @@ export default function SignUpPage() {
             />
             <label htmlFor='agreedToTerms' className='ml-3 text-sm text-gray-700 leading-relaxed'>
               I agree to the{' '}
-              <Link href='/terms' className='text-blue-600 hover:text-blue-700 underline'>
+              <Link
+                href='/terms'
+                target='_blank'
+                className='text-blue-600 hover:text-blue-700 underline'
+              >
                 Terms of Service
               </Link>{' '}
               and{' '}
-              <Link href='/privacy' className='text-blue-600 hover:text-blue-700 underline'>
+              <Link
+                href='/privacy'
+                target='_blank'
+                className='text-blue-600 hover:text-blue-700 underline'
+              >
                 Privacy Policy
               </Link>
-            </label>
-          </div>
-          
-          <div className='flex items-start'>
-            <input
-              id='emailUpdates'
-              type='checkbox'
-              checked={formData.emailUpdates}
-              onChange={e => setFormData({ ...formData, emailUpdates: e.target.checked })}
-              className='h-4 w-4 mt-1 text-blue-600 border-gray-300 rounded focus:ring-blue-500'
-            />
-            <label htmlFor='emailUpdates' className='ml-3 text-sm text-gray-700 leading-relaxed'>
-              I'd like to receive updates about new features and creator spotlights (optional)
             </label>
           </div>
         </div>
