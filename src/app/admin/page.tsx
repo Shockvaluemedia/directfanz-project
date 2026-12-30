@@ -8,7 +8,7 @@ export default function AdminRootPage() {
   const { data: session, status } = useSession();
   const router = useRouter();
 
-  const isAdmin = session?.user?.role === 'ADMIN' || session?.user?.email === 'admin@directfan.com';
+  const isAdmin = session?.user?.role === 'ADMIN';
 
   useEffect(() => {
     if (status === 'loading') return;

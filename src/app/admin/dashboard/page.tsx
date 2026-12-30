@@ -57,7 +57,7 @@ export default function AdminDashboardPage() {
   const [showAIDashboard, setShowAIDashboard] = useState(false);
 
   // Check if user is admin
-  const isAdmin = session?.user?.role === 'ADMIN' || session?.user?.email === 'admin@directfan.com';
+  const isAdmin = session?.user?.role === 'ADMIN';
 
   // Fetch dashboard stats
   const fetchStats = async () => {
