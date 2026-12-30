@@ -69,6 +69,10 @@ export async function GET(request: NextRequest, props: { params: Promise<{ id: s
       const access = await checkContentAccess(req.user.id, contentId);
 
       if (!access.hasAccess) {
+        // Taken down by an admin: gone for everyone but its artist.
+        if (content.status === 'REJECTED') {
+          return NextResponse.json({ error: 'Content not found' }, { status: 404 });
+        }
         // The row was loaded above, so not_found here means the access check
         // itself failed (checkContentAccess folds its errors into that reason).
         if (access.reason === 'not_found') {
