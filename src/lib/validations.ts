@@ -2,6 +2,16 @@ import { z } from 'zod';
 import { UserRole, ContentType, SubscriptionStatus } from '@/lib/types/enums';
 import { fileUrlField } from '@/lib/storage/validation';
 
+/**
+ * The id of a stored record. New accounts, tiers and content get UUIDs while
+ * older rows have cuids, so this checks the characters, not one id format.
+ */
+export const idSchema = z
+  .string()
+  .min(1)
+  .max(100)
+  .regex(/^[A-Za-z0-9_-]+$/, 'Invalid id');
+
 // Authentication validation schemas
 export const registerSchema = z.object({
   // Stored lower-cased so case variants of one address can't become separate

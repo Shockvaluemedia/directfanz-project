@@ -75,11 +75,18 @@ function Pass({
               <p className='flex items-center gap-2 font-semibold text-stage-pulse'>
                 <Check aria-hidden className='h-5 w-5' /> You&apos;re a member
               </p>
-              {boardHref && (
-                <Link href={boardHref} className={secondaryButton}>
-                  Go to the fan board
-                </Link>
-              )}
+              <div className='flex flex-wrap gap-3'>
+                {boardHref && (
+                  <Link href={boardHref} className={secondaryButton}>
+                    Go to the fan board
+                  </Link>
+                )}
+                {viewer.isFan && (
+                  <Link href={`/messages?with=${artist.id}`} className={secondaryButton}>
+                    Message {artist.displayName}
+                  </Link>
+                )}
+              </div>
             </div>
           ) : (
             <MembershipJoinButton tierId={tier.id} price={tier.price} viewer={viewer} />
