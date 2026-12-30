@@ -132,6 +132,10 @@ async function stopSales(tx: Db, userId: string) {
     where: { artistId: userId, status: { not: 'ENDED' } },
     data: { status: 'CANCELLED' },
   });
+  await tx.campaigns.updateMany({
+    where: { artistId: userId, status: { notIn: ['COMPLETED', 'CANCELLED'] } },
+    data: { status: 'CANCELLED', updatedAt: new Date() },
+  });
 }
 
 /**
@@ -333,7 +337,9 @@ async function erasePerson(tx: Db, userId: string, email: string) {
   await tx.playlist_likes.deleteMany({ where: own });
   await tx.playlists.deleteMany({ where: own });
   await tx.challenge_leaderboards.deleteMany({ where: own });
+  await tx.challenge_submissions.deleteMany({ where: { submitterId: userId } });
   await tx.challenge_participations.deleteMany({ where: { participantId: userId } });
+  await tx.campaigns.updateMany({ where: { artistId: userId }, data: { bannerImage: null } });
   await tx.reward_distributions.updateMany({ where: own, data: { shippingAddress: null } });
 
   // Listening parties.
@@ -427,7 +433,7 @@ async function eraseAccount(userId: string): Promise<void> {
 
   const user = await prisma.users.findUniqueOrThrow({
     where: { id: userId },
-    select: { email: true, avatar: true },
+    select: { email: true, avatar: true, image: true },
   });
   await eraseContent(userId);
   await eraseRecordings(userId);
@@ -437,7 +443,23 @@ async function eraseAccount(userId: string): Promise<void> {
     where: { OR: [{ senderId: userId }, { recipientId: userId }], attachmentUrl: { not: null } },
     select: { attachmentUrl: true, senderId: true },
   });
-  await removeOwnFile(user.avatar, userId);
+  const [entries, playlists, campaigns] = await Promise.all([
+    prisma.challenge_submissions.findMany({
+      where: { submitterId: userId },
+      select: { contentUrl: true, thumbnailUrl: true },
+    }),
+    prisma.playlists.findMany({ where: { userId }, select: { coverImage: true } }),
+    prisma.campaigns.findMany({ where: { artistId: userId }, select: { bannerImage: true } }),
+  ]);
+  for (const file of [
+    user.avatar,
+    user.image,
+    ...entries.flatMap(entry => [entry.contentUrl, entry.thumbnailUrl]),
+    ...playlists.map(playlist => playlist.coverImage),
+    ...campaigns.map(campaign => campaign.bannerImage),
+  ]) {
+    await removeOwnFile(file, userId);
+  }
   // Both sides of a conversation go, and a file belongs to whoever sent it.
   for (const { attachmentUrl, senderId } of attachments) {
     if (senderId === userId) {

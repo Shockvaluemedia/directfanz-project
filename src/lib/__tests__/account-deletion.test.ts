@@ -291,6 +291,20 @@ describe('a run', () => {
     expect(deleteStoredFile).toHaveBeenCalledWith('/api/media/content/x/theirs.png', 'u2');
   });
 
+  it('removes challenge entries, playlist covers and campaign banners from storage', async () => {
+    requests({ closed: ['u1'] });
+    const file = (name: string) => `/api/media/public/u1/${name}`;
+    db.challenge_submissions.findMany.mockResolvedValueOnce([
+      { contentUrl: file('entry.mp4'), thumbnailUrl: file('entry.jpg') },
+    ]);
+    db.playlists.findMany.mockResolvedValueOnce([{ coverImage: file('cover.jpg') }]);
+    db.campaigns.findMany.mockResolvedValueOnce([{ bannerImage: file('banner.jpg') }]);
+    expect((await runAccountDeletions(now)).erased).toBe(1);
+    for (const name of ['entry.mp4', 'entry.jpg', 'cover.jpg', 'banner.jpg']) {
+      expect(deleteStoredFile).toHaveBeenCalledWith(file(name), 'u1');
+    }
+  });
+
   it('keeps a file that its sender also sent to someone else', async () => {
     requests({ closed: ['u1'] });
     db.messages.findMany.mockResolvedValue([
