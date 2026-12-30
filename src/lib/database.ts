@@ -246,6 +246,9 @@ export async function getTierById(id: string, artistId?: string) {
   );
 }
 
+/** A change to a tier that is refused for a reason its artist can act on. */
+export class TierRuleError extends Error {}
+
 export async function createTier(data: {
   artistId: string;
   name: string;
@@ -324,7 +327,7 @@ export async function updateTier(
   }
 
   if (data.isActive === false && existingTier._count.subscriptions > 0) {
-    throw new Error('Cannot deactivate tier with active subscriptions');
+    throw new TierRuleError('Cannot deactivate tier with active subscriptions');
   }
 
   const tier = await prisma.tiers.update({
@@ -366,7 +369,7 @@ export async function deleteTier(id: string): Promise<void> {
   });
 
   if (subscriptionCount > 0) {
-    throw new Error('Cannot delete tier with active subscriptions');
+    throw new TierRuleError('Cannot delete tier with active subscriptions');
   }
 
   // Check if tier has associated content
@@ -379,7 +382,7 @@ export async function deleteTier(id: string): Promise<void> {
   });
 
   if (contentCount > 0) {
-    throw new Error(
+    throw new TierRuleError(
       'Cannot delete tier with associated content. Please reassign content to other tiers first.'
     );
   }
@@ -448,7 +451,7 @@ async function validatePriceChange(tierId: string, newPrice: number, subscriberC
     });
 
     if (currentTier && newPrice > Number(currentTier.minimumPrice) * 1.5) {
-      throw new Error(
+      throw new TierRuleError(
         'Cannot increase minimum price by more than 50% when tier has active subscribers'
       );
     }

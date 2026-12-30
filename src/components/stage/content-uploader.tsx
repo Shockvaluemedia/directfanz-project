@@ -8,17 +8,8 @@ import { isLikelyUnplayableInBrowsers } from '@/lib/playback-recovery';
 import { FILE_SIZE_LIMITS, SUPPORTED_FILE_TYPES } from '@/lib/upload-policy';
 import { getPresignedUrl, uploadFileWithProgress } from '@/lib/upload-utils';
 import { readAudioDuration, readVideoDetails } from '@/lib/video-poster';
-import {
-  ContentFields,
-  detailsProblem,
-  Field,
-  fieldClass,
-  readError,
-  smallButton,
-  splitTags,
-  type ContentDetails,
-} from './content-fields';
-import { primaryButton } from './primitives';
+import { ContentFields, detailsProblem, Field, readError, splitTags, type ContentDetails } from './content-fields';
+import { primaryButton, fieldClass, smallButton } from './primitives';
 
 /** Where an artist adds songs, videos, photos and documents, one form for each file. */
 
