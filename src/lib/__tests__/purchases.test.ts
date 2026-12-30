@@ -148,6 +148,24 @@ describe('createPurchaseCheckout', () => {
     expect(mockCreateSession.mock.calls[0][0].platformFeeCents).toBe(63);
   });
 
+  it('refuses to sell for an artist whose account is closed', async () => {
+    db.artists.findUnique.mockResolvedValue({
+      userId: 'artist_1',
+      stripeAccountId: 'acct_artist',
+      isStripeOnboarded: true,
+      users: { status: 'DELETED' },
+    });
+    await expect(
+      createPurchaseCheckout({
+        fan,
+        itemType: 'LIVE_STREAM_TICKET',
+        itemId: 'stream_1',
+        baseUrl: '',
+      })
+    ).rejects.toMatchObject({ status: 409 });
+    expect(mockCreateSession).not.toHaveBeenCalled();
+  });
+
   it('refuses an item the fan already owns', async () => {
     db.purchases.findFirst.mockResolvedValue({ id: 'pur_old' });
 

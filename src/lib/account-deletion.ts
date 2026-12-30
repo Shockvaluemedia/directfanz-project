@@ -5,7 +5,7 @@ import { SUPPORT_EMAIL } from '@/lib/contact';
 import { DROP_STATUS } from '@/lib/drops';
 import { sendEmail } from '@/lib/email';
 import { EVENT_STATUS, EVENT_TICKET } from '@/lib/events';
-import { deletePartyChannel } from '@/lib/ivs';
+import { removeChannel } from '@/lib/ivs';
 import { logger } from '@/lib/logger';
 import { queueListOptOuts, UNSENT_OPT_OUT } from '@/lib/marketing-events';
 import { prisma } from '@/lib/prisma';
@@ -106,6 +106,27 @@ export async function deletionBlocker(userId: string, db: Db = prisma): Promise<
 }
 
 /**
+ * Takes everything an artist sells off sale. Runs when the account closes and again
+ * when it is erased, because a session that was open could still change things for
+ * a few minutes after it closed.
+ */
+async function stopSales(tx: Db, userId: string) {
+  await tx.tiers.updateMany({ where: { artistId: userId }, data: { isActive: false } });
+  await tx.drops.updateMany({
+    where: { artistId: userId },
+    data: { status: DROP_STATUS.ARCHIVED },
+  });
+  await tx.events.updateMany({
+    where: { artistId: userId, startsAt: { gt: new Date() } },
+    data: { status: EVENT_STATUS.CANCELED },
+  });
+  await tx.live_streams.updateMany({
+    where: { artistId: userId, status: { not: 'ENDED' } },
+    data: { status: 'CANCELLED' },
+  });
+}
+
+/**
  * Stops sign-in, and for an artist everything on sale. Returns what holds it up
  * instead, or 'canceled' if the person changed their mind just now.
  */
@@ -139,19 +160,7 @@ async function closeAccount(
       where: { id: userId },
       data: { status: DELETED_STATUS, updatedAt: new Date() },
     });
-    await tx.tiers.updateMany({ where: { artistId: userId }, data: { isActive: false } });
-    await tx.drops.updateMany({
-      where: { artistId: userId },
-      data: { status: DROP_STATUS.ARCHIVED },
-    });
-    await tx.events.updateMany({
-      where: { artistId: userId, startsAt: { gt: new Date() } },
-      data: { status: EVENT_STATUS.CANCELED },
-    });
-    await tx.live_streams.updateMany({
-      where: { artistId: userId, status: { not: 'ENDED' } },
-      data: { status: 'CANCELLED' },
-    });
+    await stopSales(tx, userId);
     return 'closed';
   });
 }
@@ -258,6 +267,7 @@ async function eraseRecordings(userId: string) {
 
 async function erasePerson(tx: Db, userId: string, email: string) {
   const own = { userId };
+  await stopSales(tx, userId);
 
   // Sign-in and personal records.
   await tx.accounts.deleteMany({ where: own });
@@ -376,17 +386,21 @@ async function eraseAccount(userId: string): Promise<void> {
 
   // Files first: if one fails, the row that names it is still here for the next run.
   const attachments = await prisma.messages.findMany({
-    where: { senderId: userId, attachmentUrl: { not: null } },
-    select: { attachmentUrl: true },
+    where: { OR: [{ senderId: userId }, { recipientId: userId }], attachmentUrl: { not: null } },
+    select: { attachmentUrl: true, senderId: true },
   });
-  for (const file of [user.avatar, ...attachments.map(row => row.attachmentUrl)]) {
-    await deleteStoredFile(file, userId);
+  await deleteStoredFile(user.avatar, userId);
+  // Both sides of a conversation go, and a file belongs to whoever sent it.
+  for (const { attachmentUrl, senderId } of attachments) {
+    await deleteStoredFile(attachmentUrl, senderId);
   }
   const channels = await prisma.live_streams.findMany({
     where: { artistId: userId, ivsChannelArn: { not: null } },
     select: { ivsChannelArn: true },
   });
-  for (const { ivsChannelArn } of channels) await deletePartyChannel(ivsChannelArn);
+  for (const { ivsChannelArn } of channels) {
+    if (ivsChannelArn) await removeChannel(ivsChannelArn);
+  }
 
   await eraseCompanyPlaces(userId);
   await prisma.$transaction(tx => erasePerson(tx, userId, user.email), { timeout: 60_000 });

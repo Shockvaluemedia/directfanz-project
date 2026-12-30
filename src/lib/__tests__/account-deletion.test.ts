@@ -24,7 +24,7 @@ jest.mock('@/lib/prisma', () => {
 });
 jest.mock('@/lib/stripe', () => ({ stripe: { subscriptions: { cancel: jest.fn() } } }));
 jest.mock('@/lib/email', () => ({ sendEmail: jest.fn() }));
-jest.mock('@/lib/ivs', () => ({ deletePartyChannel: jest.fn() }));
+jest.mock('@/lib/ivs', () => ({ removeChannel: jest.fn() }));
 jest.mock('@/lib/storage', () => ({ deleteStoredFile: jest.fn() }));
 jest.mock('@/lib/companies', () => ({
   eraseCompanyPlaces: jest.fn(),
@@ -38,6 +38,7 @@ jest.mock('@/lib/logger', () => ({
 import { deletionBlocker, deletionDate, runAccountDeletions } from '@/lib/account-deletion';
 import { lockCompany } from '@/lib/companies';
 import { sendEmail } from '@/lib/email';
+import { removeChannel } from '@/lib/ivs';
 import { prisma } from '@/lib/prisma';
 import { deleteUnlockedContent } from '@/lib/see/media-lock';
 import { deleteStoredFile } from '@/lib/storage';
@@ -262,6 +263,36 @@ describe('a run', () => {
     expect(rows[0].payload).toMatchObject({ artist: { id: 'a1' }, fan: { id: 'u1' } });
     expect(JSON.stringify(rows)).not.toContain('+1555');
     expect(db.marketing_events.deleteMany.mock.calls[0][0].where.NOT.status).toBe('PENDING');
+  });
+
+  it('removes files on both sides of a conversation, each as its sender', async () => {
+    requests({ closed: ['u1'] });
+    db.messages.findMany.mockResolvedValue([
+      { attachmentUrl: 'mine.png', senderId: 'u1' },
+      { attachmentUrl: 'theirs.png', senderId: 'u2' },
+    ]);
+    await runAccountDeletions(now);
+    expect(deleteStoredFile).toHaveBeenCalledWith('mine.png', 'u1');
+    expect(deleteStoredFile).toHaveBeenCalledWith('theirs.png', 'u2');
+  });
+
+  it('tries again when a live channel cannot be removed', async () => {
+    requests({ closed: ['a1'] });
+    db.live_streams.findMany.mockImplementation(async ({ select }: any) =>
+      select.ivsChannelArn ? [{ ivsChannelArn: 'arn:1' }] : []
+    );
+    (removeChannel as jest.Mock).mockRejectedValueOnce(new Error('IVS is down'));
+    expect(await runAccountDeletions(now)).toMatchObject({ erased: 0, failed: 1 });
+    expect(db.users.update).not.toHaveBeenCalled();
+  });
+
+  it('takes everything off sale again when it erases', async () => {
+    requests({ closed: ['a1'] });
+    await runAccountDeletions(now);
+    expect(db.tiers.updateMany).toHaveBeenCalledWith({
+      where: { artistId: 'a1' },
+      data: { isActive: false },
+    });
   });
 
   it('ends company places when it closes, after locking the company', async () => {

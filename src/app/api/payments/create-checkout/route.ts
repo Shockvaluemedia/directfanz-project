@@ -1,3 +1,4 @@
+import { mayUseAccount } from '@/lib/account-status';
 import { feeRateFor } from '@/lib/artist-plan';
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
@@ -32,7 +33,7 @@ export async function POST(request: NextRequest) {
       where: { id: session.user.id },
     });
 
-    if (!user || user.role !== 'FAN') {
+    if (!user || user.role !== 'FAN' || !mayUseAccount(user.status)) {
       return NextResponse.json({ error: 'Only fans can create subscriptions' }, { status: 403 });
     }
 
@@ -52,7 +53,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Tier not found' }, { status: 404 });
     }
 
-    if (!tier.isActive) {
+    // A closed artist's session can turn a tier back on for a few minutes.
+    if (!tier.isActive || !mayUseAccount(tier.users.status)) {
       return NextResponse.json({ error: 'Tier is not active' }, { status: 400 });
     }
 

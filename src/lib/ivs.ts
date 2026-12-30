@@ -160,11 +160,20 @@ export async function ensurePartyChannel(stream: IvsChannelFields): Promise<IvsC
   return current;
 }
 
+/** Deletes an IVS channel (and its stream key). Throws if it may still be there. */
+export async function removeChannel(channelArn: string): Promise<void> {
+  try {
+    await ivsClient().send(new DeleteChannelCommand({ arn: channelArn }));
+  } catch (error) {
+    if ((error as Error | null)?.name !== 'ResourceNotFoundException') throw error;
+  }
+}
+
 /** Deletes a party's IVS channel (and its stream key). Never throws. */
 export async function deletePartyChannel(channelArn: string | null | undefined): Promise<void> {
   if (!channelArn) return;
   try {
-    await ivsClient().send(new DeleteChannelCommand({ arn: channelArn }));
+    await removeChannel(channelArn);
   } catch (error) {
     logger.warn('Could not delete IVS channel', {
       error: error instanceof Error ? error.message : String(error),

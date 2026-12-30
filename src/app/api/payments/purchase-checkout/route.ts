@@ -1,3 +1,4 @@
+import { mayUseAccount } from '@/lib/account-status';
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { z } from 'zod';
@@ -31,7 +32,7 @@ export async function POST(request: NextRequest) {
 
     const user = await prisma.users.findUnique({ where: { id: session.user.id } });
 
-    if (!user || user.role !== 'FAN') {
+    if (!user || user.role !== 'FAN' || !mayUseAccount(user.status)) {
       return NextResponse.json({ error: 'Only fans can make purchases' }, { status: 403 });
     }
 
