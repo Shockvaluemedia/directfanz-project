@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { mergeMessages, MessagesView, type StageMessage } from '../messages-view';
 
 const me = { id: 'fan_1', role: 'FAN' };
@@ -67,4 +67,51 @@ it('replaces the message box with the reason when the fan may not write', async 
     'href',
     '/membership/artist_1'
   );
+});
+
+it('shows the words of a rate limit error, which is an object', async () => {
+  answer(null, { ok: false, body: { error: { code: 'RATE_LIMIT', message: 'Slow down' } } });
+  open();
+  fireEvent.change(await screen.findByPlaceholderText('Write a message'), {
+    target: { value: 'Hello' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Slow down');
+});
+
+it('keeps text written while a message is being sent', async () => {
+  answer(null, { ok: true, body: { data: message('mine', 5, 'fan_1') } });
+  open();
+  const box = await screen.findByPlaceholderText('Write a message');
+  fireEvent.change(box, { target: { value: 'Hello' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  fireEvent.change(box, { target: { value: 'Next one' } });
+  await screen.findByText('Message mine');
+  expect(box).toHaveValue('Next one');
+});
+
+it('leaves no gap when more than a page arrived since the last refresh', async () => {
+  jest.useFakeTimers();
+  try {
+    const page = (prefix: string, minute: number) =>
+      Array.from({ length: 50 }, (_, i) => ({ ...message(`${prefix}${i}`, minute) }));
+    const pages = [page('old', 1), page('new', 3)];
+    global.fetch = jest.fn(async (url: any) => ({
+      ok: true,
+      json: async () =>
+        String(url).includes('conversations')
+          ? { data: { conversations: [] } }
+          : { data: { messages: pages.shift() ?? [], conversation: { blockedReason: null } } },
+    })) as any;
+    open();
+    await screen.findByText('Message old0');
+    await act(async () => {
+      jest.advanceTimersByTime(8000);
+    });
+    await screen.findByText('Message new0');
+    expect(screen.queryByText('Message old0')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Show older messages' })).toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
 });

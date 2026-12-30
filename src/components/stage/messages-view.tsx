@@ -37,15 +37,22 @@ const PAGE_SIZE = 50;
 const MAX_LENGTH = 1000;
 
 /** Runs `task` on a timer, skipping while the tab is hidden. */
-function useRefresh(task: () => void) {
+function useRefresh(task: () => void, every = REFRESH_MS) {
   const latest = useRef(task);
   latest.current = task;
   useEffect(() => {
     const timer = setInterval(() => {
       if (document.visibilityState !== 'hidden') latest.current();
-    }, REFRESH_MS);
+    }, every);
     return () => clearInterval(timer);
-  }, []);
+  }, [every]);
+}
+
+/** The words of an API error: routes send a string, the rate limiter an object. */
+function errorText(json: any): string | null {
+  const error = json?.error;
+  if (typeof error === 'string') return error;
+  return typeof error?.message === 'string' ? error.message : null;
 }
 
 /** Adds newly loaded messages to the ones shown, oldest first, none twice. */
@@ -166,6 +173,12 @@ function Conversation({
   onChange: () => void;
 }) {
   const [messages, setMessages] = useState<StageMessage[] | null>(null);
+  // The same list, for requests that finish after the render that started them.
+  const shown = useRef<StageMessage[]>([]);
+  const show = useCallback((next: StageMessage[]) => {
+    shown.current = next;
+    setMessages(next);
+  }, []);
   const [hasOlder, setHasOlder] = useState(false);
   const [blockedReason, setBlockedReason] = useState<string | null>(null);
   const [text, setText] = useState('');
@@ -190,18 +203,22 @@ function Conversation({
   const refresh = useCallback(async () => {
     try {
       const data = await load();
-      setMessages(current => {
-        // Only the first load says whether older messages exist; "Show older"
-        // answers that afterwards.
-        if (current === null) setHasOlder(data.messages.length === PAGE_SIZE);
-        return mergeMessages(current ?? [], data.messages);
-      });
+      const known = new Set(shown.current.map(message => message.id));
+      const continues = data.messages.some(message => known.has(message.id));
+      if (data.messages.length === PAGE_SIZE && !continues) {
+        // The first load, or more than a page arrived since the last one. Start
+        // from the newest page, so "Show older" leads back without a gap.
+        show(data.messages);
+        setHasOlder(true);
+      } else {
+        show(mergeMessages(shown.current, data.messages));
+      }
       setBlockedReason(data.conversation.blockedReason);
       setError(null);
     } catch {
       setError('Could not load messages. Trying again soon.');
     }
-  }, [load]);
+  }, [load, show]);
 
   useEffect(() => {
     void refresh().then(onChange);
@@ -222,7 +239,7 @@ function Conversation({
     setBusy(true);
     try {
       const data = await load(oldest.id);
-      setMessages(current => mergeMessages(current ?? [], data.messages));
+      show(mergeMessages(shown.current, data.messages));
       setHasOlder(data.messages.length === PAGE_SIZE);
     } catch {
       setError('Could not load older messages. Try again.');
@@ -245,11 +262,12 @@ function Conversation({
       });
       const json = await response.json().catch(() => null);
       if (!response.ok) {
-        setError(json?.error ?? 'Your message was not sent. Try again.');
+        setError(errorText(json) ?? 'Your message was not sent. Try again.');
         return;
       }
-      setMessages(current => mergeMessages(current ?? [], [json.data]));
-      setText('');
+      show(mergeMessages(shown.current, [json.data]));
+      // Keep anything written while this one was being sent.
+      setText(current => (current === text ? '' : current));
       onChange();
     } catch {
       setError('Your message was not sent. Check your connection and try again.');
@@ -368,7 +386,8 @@ export function MessagesView(props: MessagesViewProps) {
       // The list keeps what it has and tries again on the next refresh.
     }
   }, []);
-  useRefresh(refreshList);
+  // The open conversation already asks for its own messages.
+  useRefresh(refreshList, selected ? REFRESH_MS * 3 : REFRESH_MS);
 
   return (
     <div className='stage min-h-screen'>
