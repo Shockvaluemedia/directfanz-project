@@ -2,6 +2,7 @@ jest.mock('@/lib/prisma', () => ({
   prisma: {
     content: { findMany: jest.fn(), count: jest.fn() },
     subscriptions: { findMany: jest.fn() },
+    purchases: { findMany: jest.fn() },
   },
 }));
 
@@ -18,6 +19,7 @@ const row = (overrides: Record<string, unknown> = {}) => ({
   createdAt: new Date('2027-01-01T00:00:00Z'),
   users: { displayName: 'Casey' },
   tiers: [],
+  drop_content: [],
   ...overrides,
 });
 
@@ -27,6 +29,32 @@ describe('content listings', () => {
     db.content.findMany.mockResolvedValue([]);
     db.content.count.mockResolvedValue(0);
     db.subscriptions.findMany.mockResolvedValue([]);
+    db.purchases.findMany.mockResolvedValue([]);
+  });
+
+  it('unlocks what the viewer bought in a drop, and everything for its artist', async () => {
+    const locked = { type: 'IMAGE', visibility: 'SUBSCRIBERS_ONLY', tiers: [{ id: 't1' }] };
+    db.content.findMany.mockResolvedValue([
+      row({ ...locked, id: 'bought', drop_content: [{ dropId: 'd1' }] }),
+      row({ ...locked, id: 'other', drop_content: [{ dropId: 'd2' }] }),
+    ]);
+    db.purchases.findMany.mockResolvedValue([{ itemId: 'd1' }]);
+
+    const buyer = await getArtistListing('artist', 'fan');
+    expect(buyer.map(item => [item.locked, item.poster])).toEqual([
+      [false, '/art.png'],
+      [true, null],
+    ]);
+    expect(db.purchases.findMany.mock.calls[0][0].where).toEqual({
+      fanId: 'fan',
+      itemType: 'DROP',
+      itemId: { in: ['d1', 'd2'] },
+      status: 'PAID',
+    });
+
+    db.purchases.findMany.mockResolvedValue([]);
+    const owner = await getArtistListing('artist', 'artist');
+    expect(owner.map(item => item.locked)).toEqual([false, false]);
   });
 
   it('marks members-only items and hides a locked photo', async () => {
@@ -50,7 +78,7 @@ describe('content listings', () => {
     expect(member[2].poster).toBe('/art.png');
   });
 
-  it('never selects the file address or lists removed and private uploads', async () => {
+  it('never selects the file address or lists removed uploads or ones no tier unlocks', async () => {
     await getArtistListing('artist', 'fan');
 
     const query = db.content.findMany.mock.calls[0][0];
@@ -62,7 +90,7 @@ describe('content listings', () => {
     });
     expect(query.where.OR).toEqual([
       { visibility: 'PUBLIC' },
-      { visibility: { not: 'PRIVATE' }, tiers: { some: { isActive: true } } },
+      { tiers: { some: { isActive: true } } },
     ]);
   });
 

@@ -12,7 +12,7 @@ export interface ContentListing {
   /** An address the viewer may load, or null when there is no picture to show. */
   poster: string | null;
   createdAt: string;
-  /** Only for members, and the viewer is not one. */
+  /** The viewer cannot open it: not a member, and has not bought a drop with it. */
   locked: boolean;
 }
 
@@ -39,12 +39,29 @@ const select = {
   createdAt: true,
   users: { select: { displayName: true } },
   tiers: { where: { isActive: true }, select: { id: true } },
+  drop_content: { select: { dropId: true } },
 } satisfies Prisma.contentSelect;
 
 type Row = Prisma.contentGetPayload<{ select: typeof select }>;
 
-function toListing(row: Row, tierIds: Set<string>): ContentListing {
-  const locked = row.visibility !== 'PUBLIC' && !row.tiers.some(tier => tierIds.has(tier.id));
+/** What the viewer can open, by the same rules as `checkContentAccess`. */
+interface Access {
+  tierIds: Set<string>;
+  dropIds: Set<string>;
+  isOwner: boolean;
+}
+
+function canOpen(row: Row, { tierIds, dropIds, isOwner }: Access) {
+  return (
+    isOwner ||
+    row.visibility === 'PUBLIC' ||
+    row.tiers.some(tier => tierIds.has(tier.id)) ||
+    row.drop_content.some(item => dropIds.has(item.dropId))
+  );
+}
+
+function toListing(row: Row, access: Access): ContentListing {
+  const locked = !canOpen(row, access);
   // An image's thumbnail is a small copy of the image itself, so a locked one
   // stays hidden.
   const poster = locked && row.type === 'IMAGE' ? null : row.thumbnailUrl;
@@ -73,13 +90,26 @@ async function paidMemberships(fanId: string | null, artistId?: string) {
   });
 }
 
+/** Drops a fan has paid for and not had refunded. They unlock their uploads for good. */
+async function paidDropIds(fanId: string | null, contentRows: Row[]) {
+  const dropIds = contentRows.flatMap(row =>
+    row.visibility === 'PUBLIC' ? [] : row.drop_content.map(item => item.dropId)
+  );
+  if (!fanId || dropIds.length === 0) return new Set<string>();
+  const purchases = await prisma.purchases.findMany({
+    where: { fanId, itemType: 'DROP', itemId: { in: dropIds }, status: 'PAID' },
+    select: { itemId: true },
+  });
+  return new Set(purchases.map(purchase => purchase.itemId));
+}
+
 // Never lists what an admin took down or a closed account's uploads.
 const listed: Prisma.contentWhereInput = {
   status: { not: 'REJECTED' },
   users: { status: 'ACTIVE' },
 };
 
-/** An artist's newest uploads for their page. Private ones are left out. */
+/** An artist's newest uploads for their page. Ones no tier unlocks are left out. */
 export async function getArtistListing(
   artistId: string,
   viewerId: string | null,
@@ -91,18 +121,21 @@ export async function getArtistListing(
       where: {
         ...listed,
         artistId,
-        OR: [
-          { visibility: 'PUBLIC' },
-          { visibility: { not: 'PRIVATE' }, tiers: { some: { isActive: true } } },
-        ],
+        // Older members-only rows are stored as PRIVATE with a tier, so the tier
+        // decides, not the visibility.
+        OR: [{ visibility: 'PUBLIC' }, { tiers: { some: { isActive: true } } }],
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       take,
       select,
     }),
   ]);
-  const tierIds = new Set(memberships.map(membership => membership.tierId));
-  return rows.map(row => toListing(row, tierIds));
+  const access: Access = {
+    tierIds: new Set(memberships.map(membership => membership.tierId)),
+    dropIds: await paidDropIds(viewerId, rows),
+    isOwner: viewerId === artistId,
+  };
+  return rows.map(row => toListing(row, access));
 }
 
 /** A fan's feed: everything they can open from artists they support, or what is new for everyone. */
@@ -139,9 +172,10 @@ export async function getFeed(
     }),
     prisma.content.count({ where }),
   ]);
-  const unlocked = new Set(tierIds);
+  // Everything the feed selects is public or in a tier the fan pays for.
+  const access: Access = { tierIds: new Set(tierIds), dropIds: new Set(), isOwner: false };
   return {
-    items: rows.map(row => toListing(row, unlocked)),
+    items: rows.map(row => toListing(row, access)),
     total,
     memberships: memberships.length,
   };
