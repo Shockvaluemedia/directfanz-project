@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { primaryButton } from '@/components/stage/primitives';
 
@@ -31,7 +32,10 @@ export default function CookieNotice() {
       <div className='mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6'>
         <p className='text-sm text-stage-muted'>
           DirectFanz uses cookies to keep you signed in and to find problems with the site. It does
-          not use advertising cookies.
+          not use advertising cookies.{' '}
+          <Link href='/privacy' className='text-stage-text underline underline-offset-4'>
+            Privacy policy
+          </Link>
         </p>
         <button
           type='button'
