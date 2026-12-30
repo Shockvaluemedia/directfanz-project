@@ -4,7 +4,7 @@ jest.mock('@/lib/email-service', () => ({
 
 import { prisma } from '@/lib/prisma';
 import { emailService } from '@/lib/email-service';
-import { buildReminderEmail, getParty, sendPartyReminders } from '@/lib/parties';
+import { buildReminderEmail, getParty, listAllUpcomingParties, sendPartyReminders } from '@/lib/parties';
 
 const db = prisma as any;
 const sendEmail = emailService.sendEmail as jest.Mock;
@@ -31,6 +31,25 @@ beforeEach(() => {
   db.subscriptions.findFirst.mockResolvedValue(null);
   db.purchases.updateMany.mockResolvedValue({ count: 1 });
   sendEmail.mockResolvedValue({ success: true });
+});
+
+describe('every upcoming party', () => {
+  it('puts live ones first and prices a free one at zero', async () => {
+    db.live_streams.findMany.mockResolvedValue([
+      partyRow,
+      { ...partyRow, id: 'stream_2', status: 'LIVE', requiresPayment: false, paymentAmount: null },
+    ]);
+    const parties = await listAllUpcomingParties();
+    expect(parties.map(party => [party.id, party.price])).toEqual([
+      ['stream_2', '0.00'],
+      ['stream_1', '8.00'],
+    ]);
+    // A members-only party with no ticket is never listed for everyone.
+    expect(db.live_streams.findMany.mock.calls[0][0].where.OR).toEqual([
+      { requiresPayment: true, paymentAmount: { gt: 0 } },
+      { requiresPayment: false, isPublic: true },
+    ]);
+  });
 });
 
 describe('party details', () => {

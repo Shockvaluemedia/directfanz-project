@@ -17,8 +17,9 @@ import ErrorBoundary from '@/components/ErrorBoundary';
 // const csp = generateCSP();
 
 export const metadata: Metadata = {
-  title: 'DirectFanz - Empower Your Creative Journey',
-  description: 'The ultimate creator platform for building meaningful fan connections and monetizing your content. Join thousands of creators earning directly from their audience.',
+  title: 'DirectFanz: music and film, straight from the artist',
+  description:
+    'Buy drops, join listening parties and support artists directly with a monthly membership.',
   // Temporarily disabled security headers for debugging
   // other: {
   //   'Content-Security-Policy': csp,

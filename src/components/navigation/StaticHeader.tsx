@@ -5,6 +5,13 @@ import { usePathname } from 'next/navigation';
 import HeaderAuth from '@/components/navigation/HeaderAuth';
 import { isStagePath } from '@/components/navigation/stage-routes';
 
+// On a phone the community page leads to the rest, so only it shows there.
+const MAIN_LINKS = [
+  { href: '/community', label: 'Community', className: '' },
+  { href: '/discover', label: 'Artists', className: 'hidden sm:inline' },
+  { href: '/streams', label: 'Listening parties', className: 'hidden md:inline' },
+];
+
 // Global header. On fan pages (home, community, drops, parties, membership)
 // it is a dark glass bar in the stage style; everywhere else it keeps the
 // light app header.
@@ -49,13 +56,16 @@ export default function StaticHeader() {
               </span>
               <span className='text-lg font-bold tracking-tight'>DirectFanz</span>
             </Link>
-            <nav aria-label='Main'>
-              <Link
-                href='/community'
-                className='text-sm font-medium text-stage-muted transition-colors hover:text-stage-text'
-              >
-                Community
-              </Link>
+            <nav aria-label='Main' className='flex gap-6'>
+              {MAIN_LINKS.map(link => (
+                <Link
+                  key={link.href}
+                  href={link.href}
+                  className={`text-sm font-medium text-stage-muted transition-colors hover:text-stage-text ${link.className}`}
+                >
+                  {link.label}
+                </Link>
+              ))}
             </nav>
           </div>
 

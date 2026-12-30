@@ -85,6 +85,31 @@ export async function listUpcomingParties(artistId: string | string[]): Promise<
 }
 
 /**
+ * Every party an active artist has announced to everyone: ticketed ones, and
+ * free public ones (price 0). Live ones first, then soonest.
+ */
+export async function listAllUpcomingParties(): Promise<PublicParty[]> {
+  const rows = await prisma.live_streams.findMany({
+    where: {
+      users: { role: 'ARTIST', status: 'ACTIVE' },
+      status: { in: UPCOMING_STATUSES },
+      OR: [
+        { requiresPayment: true, paymentAmount: { gt: 0 } },
+        { requiresPayment: false, isPublic: true },
+      ],
+    },
+    orderBy: { scheduledAt: 'asc' },
+    take: 50,
+    select: partySelect,
+  });
+  const parties = rows.map(toPublicParty);
+  return [
+    ...parties.filter(party => party.status === 'LIVE'),
+    ...parties.filter(party => party.status !== 'LIVE'),
+  ];
+}
+
+/**
  * One party, plus whether the signed-in fan holds a ticket and may watch.
  * Null when the stream isn't a ticketed party.
  */
