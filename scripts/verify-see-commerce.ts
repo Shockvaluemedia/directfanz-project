@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type Stripe from 'stripe';
+import { changeSeeAccess } from '@/lib/see/access';
 import { createSeeEvent, newSeeId, signSeeBody } from '@/lib/see/contracts';
 import { recordSettlement, summarizeSettlements } from '@/lib/see/settlements';
 import { POST } from '@/app/api/see/events/route';
@@ -128,9 +129,28 @@ async function scenario(outcome: Outcome) {
     title: 'Pilot',
   });
   assert.equal(await send(published), 503);
-  await prisma.see_artists.create({
-    data: { artistId: externalArtist, localArtistId: artistId, tenantRef },
-  });
+  const artistUser = await prisma.users.findUniqueOrThrow({ where: { id: artistId } });
+  const link = {
+    action: 'link' as const,
+    email: artistUser.email,
+    artistId: externalArtist,
+    tenantRef,
+  };
+  const links = await Promise.allSettled([
+    changeSeeAccess(link, 'admin'),
+    changeSeeAccess({ ...link, artistId: newSeeId('artist') }, 'admin'),
+  ]);
+  assert.equal(links.filter(result => result.status === 'fulfilled').length, 1);
+  if (links[0].status === 'rejected') {
+    const { artistId: other } = await prisma.see_artists.findFirstOrThrow({
+      where: { localArtistId: artistId },
+    });
+    await changeSeeAccess({ action: 'unlink', artistId: other }, 'admin');
+    await changeSeeAccess(link, 'admin');
+  }
+  await changeSeeAccess({ action: 'pause', artistId: externalArtist }, 'admin');
+  assert.equal(await send(published), 503);
+  await changeSeeAccess({ action: 'resume', artistId: externalArtist }, 'admin');
   assert.deepEqual((await Promise.all([send(published), send(published)])).sort(), [200, 202]);
   const drop = await prisma.drops.findUniqueOrThrow({ where: { seeReleaseId: releaseId } });
   assert.equal(drop.status, 'DRAFT');
@@ -148,9 +168,19 @@ async function scenario(outcome: Outcome) {
   status = 'cleared';
   assert.equal((await updateDrop(artistId, drop.id, activation)).status, 'PUBLISHED');
   await assert.rejects(resolvePurchaseItem('DROP', drop.id, { fanId: fan.id }));
-  await prisma.see_markets.create({
-    data: { fanId: fan.id, country: 'US', validUntil: new Date(Date.now() + 3600000) },
-  });
+  await assert.rejects(
+    changeSeeAccess({ action: 'unlink', artistId: externalArtist }, 'admin'),
+    /only be paused/
+  );
+  await changeSeeAccess(
+    {
+      action: 'confirm-country',
+      email: fan.email,
+      validUntil: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
+      checked: true,
+    },
+    'admin'
+  );
   const { purchaseId } = await createPurchaseCheckout({
     fan,
     itemId: drop.id,

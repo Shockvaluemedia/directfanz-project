@@ -50,10 +50,10 @@ a SHA-256 hash, identifiers and decision fields. A rollback lets the sender retr
 Use a dedicated signing key for delivery from Core. Core must authenticate each producer
 and its authorized tenant before routing an event.
 
-1. Apply all Prisma migrations. An authorized operator verifies the artist and creates
-   `see_artists` with the Core artist ID, the Rights tenant reference and the local
-   artist's user ID. A pilot artist maps to exactly one tenant. Disable the mapping to
-   prevent further activation and sales.
+1. Apply all Prisma migrations. An admin verifies the artist and links them at
+   `/admin/rights` with their email, the Core artist ID and the Rights tenant reference. A
+   pilot artist maps to exactly one tenant. Pause the link to prevent further activation and
+   sales. A link with a release can't be removed. The admin's ID is in the security log.
 2. A single-recording `release.published` creates one local `DRAFT` and stores the
    recording ID in `see_releases`. Missing mappings roll back the receipt. Retry after
    the operator approves the mapping. Subsequent events cannot replace a release.
@@ -65,9 +65,9 @@ and its authorized tenant before routing an event.
    { "status": "PUBLISHED", "price": 10, "seeRecordingId": "rec_01ARZ3NDEKTSV4RRFFQ69G5FAV", "contentIds": ["private-audio-id"] }
    ```
 
-4. The pilot allows a fixed USD price and a US market. A trusted operator records
-   locally verified buyer-market evidence in `see_markets` with `fanId`, `country`
-   and `validUntil`. No customer input or browser location can authorize the market.
+4. The pilot allows a fixed USD price and a US market. An admin checks proof of the
+   buyer's country and records it at `/admin/rights` with its last valid day, a year away at most.
+   The proof itself is not stored. No customer input or browser location can authorize the market.
    Missing, non-US or expired evidence blocks checkout. Stripe also collects a billing
    address. Fulfillment requires a US billing country and current market evidence.
 5. On activation, checkout and fulfillment, read the release clearance from Core at

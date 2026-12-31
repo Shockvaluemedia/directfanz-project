@@ -24,6 +24,7 @@ export const STAGE_PREFIXES = [
   '/admin/dashboard',
   '/admin/moderation',
   '/admin/payments',
+  '/admin/rights',
   '/admin/analytics',
   '/design-preview',
 ];
