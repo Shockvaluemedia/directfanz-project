@@ -58,8 +58,8 @@ and its authorized tenant before routing an event.
    recording ID in `see_releases`. Missing mappings roll back the receipt. Retry after
    the operator approves the mapping. Subsequent events cannot replace a release.
 3. The authenticated artist reads `GET /api/artist/drops` for the draft ID,
-   `seeRecordingId` and next action. Upload one private, published audio file and
-   confirm the recording and price via `PATCH /api/artist/drops/{id}`. For example,
+   `seeRecordingId` and next action. They upload one private audio file, then confirm the
+   recording and price at `/dashboard/artist/drops`, which sends `PATCH /api/artist/drops/{id}`. For example,
 
    ```json
    { "status": "PUBLISHED", "price": 10, "seeRecordingId": "rec_01ARZ3NDEKTSV4RRFFQ69G5FAV", "contentIds": ["private-audio-id"] }

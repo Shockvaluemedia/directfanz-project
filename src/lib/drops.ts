@@ -230,7 +230,7 @@ export async function updateDrop(artistId: string, dropId: string, input: Update
       });
       if (!allowed) {
         throw new DropError(
-          'Check the private recording and request clearance before publishing',
+          'This release can’t go on sale yet. It needs one private recording and Streetlight’s approval of its rights',
           409
         );
       }

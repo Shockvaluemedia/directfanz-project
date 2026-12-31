@@ -5,7 +5,15 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { ManagedDrop, SellableItem } from '@/lib/artist-drops';
 import { Field, fromLocalInput, toLocalInput } from './content-fields';
-import { AVAILABILITY, formatMoney, primaryButton, secondaryButton, StagePill, fieldClass, smallButton } from './primitives';
+import {
+  AVAILABILITY,
+  formatMoney,
+  primaryButton,
+  secondaryButton,
+  StagePill,
+  fieldClass,
+  smallButton,
+} from './primitives';
 import { LocalTime } from './time';
 
 /** Where an artist makes a drop, edits it, and puts it on or takes it off sale. */
@@ -109,7 +117,13 @@ function DropForm({
       className='space-y-6 rounded-media border border-stage-line bg-stage-surface p-5 sm:p-6'
     >
       <Field label='Name'>
-        <input required maxLength={200} value={form.title} onChange={set('title')} className={fieldClass} />
+        <input
+          required
+          maxLength={200}
+          value={form.title}
+          onChange={set('title')}
+          className={fieldClass}
+        />
       </Field>
 
       <fieldset disabled={locked}>
@@ -265,6 +279,145 @@ function DropForm({
   );
 }
 
+/** Puts a Sonic Launchpad release on sale: the artist's recording of it and its price. */
+function ReleaseForm({
+  drop,
+  recordings,
+  onDone,
+}: {
+  drop: ManagedDrop;
+  recordings: SellableItem[];
+  onDone: (message: string | null) => void;
+}) {
+  const current = drop.items[0]?.id;
+  const [recording, setRecording] = useState(
+    recordings.some(item => item.id === current) ? current : ''
+  );
+  const [price, setPrice] = useState(drop.price > 0 ? String(drop.price) : '');
+  const [confirmed, setConfirmed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const publish = async (event: FormEvent) => {
+    event.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      await send(`/api/artist/drops/${drop.id}`, 'PATCH', {
+        status: 'PUBLISHED',
+        price: Number(price),
+        contentIds: [recording],
+        seeRecordingId: drop.recordingId,
+      });
+      onDone(`${drop.title} is published.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That did not save. Please try again.');
+      setSaving(false);
+    }
+  };
+
+  if (recordings.length === 0) {
+    return (
+      <div className='mt-5 space-y-4 border-t border-stage-line pt-5'>
+        <p className='text-sm text-stage-muted'>
+          Upload the recording first. Choose “Only me” for who can open it, then come back here.
+        </p>
+        <div className='flex flex-wrap gap-3'>
+          <Link href='/dashboard/artist/upload' className={primaryButton}>
+            Upload the recording
+          </Link>
+          <button type='button' onClick={() => onDone(null)} className={smallButton}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form
+      onSubmit={publish}
+      aria-label={`Put ${drop.title} on sale`}
+      className='mt-5 space-y-6 border-t border-stage-line pt-5'
+    >
+      <div className='grid gap-6 sm:grid-cols-2'>
+        <Field label='Recording' hint='Your audio that is set to “Only me”.'>
+          <select
+            required
+            value={recording}
+            onChange={event => {
+              setRecording(event.target.value);
+              setConfirmed(false);
+            }}
+            className={fieldClass}
+          >
+            <option value='' disabled>
+              Choose the recording
+            </option>
+            {recordings.map(item => (
+              <option key={item.id} value={item.id}>
+                {item.title}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field
+          label='Price (USD)'
+          hint='The price and recording can’t change after the first order.'
+        >
+          <input
+            type='number'
+            required
+            min={0.5}
+            max={1000}
+            step='0.01'
+            value={price}
+            onChange={event => setPrice(event.target.value)}
+            className={fieldClass}
+          />
+        </Field>
+      </div>
+      {recording && (
+        <Link
+          href={`/content/${recording}`}
+          target='_blank'
+          className='inline-block text-sm font-semibold text-stage-pulse underline-offset-4 hover:underline'
+        >
+          Listen to it first
+        </Link>
+      )}
+      <label className='flex min-h-11 items-start gap-3 text-sm text-stage-text'>
+        <input
+          type='checkbox'
+          required
+          checked={confirmed}
+          onChange={event => setConfirmed(event.target.checked)}
+          className='mt-0.5 h-4 w-4 shrink-0 accent-stage-pulse'
+        />
+        <span>
+          This is the same recording as {drop.title} in Sonic Launchpad.
+          <span className='mt-1 block break-all text-xs text-stage-subtle'>
+            Recording ID: {drop.recordingId}
+          </span>
+        </span>
+      </label>
+      {error && (
+        <p role='alert' className='text-sm text-stage-ember'>
+          {error}
+        </p>
+      )}
+      <div className='flex flex-wrap gap-3'>
+        <button type='submit' disabled={saving} className={primaryButton}>
+          Put on sale
+        </button>
+        <button type='button' onClick={() => onDone(null)} className={smallButton}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function statusPill(drop: ManagedDrop) {
   if (drop.status === 'DRAFT') return <StagePill>Draft</StagePill>;
   if (drop.status === 'ARCHIVED') return <StagePill>Off sale</StagePill>;
@@ -277,11 +430,14 @@ export function DropManager({
   drops,
   sellable,
   companies = [],
+  recordings = [],
 }: {
   drops: ManagedDrop[];
   sellable: SellableItem[];
   /** Companies that may sell this artist's releases for them. */
   companies?: { id: string; name: string }[];
+  /** Private audio, for putting a release on sale. */
+  recordings?: SellableItem[];
 }) {
   const router = useRouter();
   /** The drop being edited, 'new' for a new one. */
@@ -426,7 +582,7 @@ export function DropManager({
 
         <ul className='mt-10 space-y-5'>
           {drops.map(drop =>
-            open === drop.id ? (
+            open === drop.id && !drop.linkedRelease ? (
               <li key={drop.id}>
                 <DropForm drop={drop} sellable={sellable} onDone={done} />
               </li>
@@ -440,9 +596,11 @@ export function DropManager({
                   {statusPill(drop)}
                 </div>
                 <p className='mt-2 text-sm text-stage-muted'>
-                  {drop.priceType === 'FIXED'
-                    ? formatMoney(drop.price)
-                    : `${formatMoney(drop.price)} or more`}
+                  {drop.price === 0
+                    ? 'No price yet'
+                    : drop.priceType === 'FIXED'
+                      ? formatMoney(drop.price)
+                      : `${formatMoney(drop.price)} or more`}
                   {', '}
                   {drop.soldCount} sold
                   {drop.quantityLimit !== null && ` of ${drop.quantityLimit}`}
@@ -461,32 +619,49 @@ export function DropManager({
                 )}
                 {drop.linkedRelease && drop.status === 'DRAFT' && (
                   <p className='mt-3 text-sm text-stage-muted'>
-                    This came from a Sonic Launchpad release. It needs its recording confirmed
-                    before it can go on sale.
+                    This came from a Sonic Launchpad release. Confirm its recording and set a price
+                    to put it on sale. Streetlight must have approved its rights first.
                   </p>
                 )}
                 {sellerOf(drop)}
+                {open === drop.id && (
+                  <ReleaseForm drop={drop} recordings={recordings} onDone={done} />
+                )}
                 <div className='mt-5 flex flex-wrap gap-3'>
                   {drop.status !== 'DRAFT' && (
                     <Link href={`/drops/${drop.id}`} className={smallButton}>
                       See its page
                     </Link>
                   )}
+                  {drop.linkedRelease &&
+                    !drop.ordered &&
+                    drop.status !== 'PUBLISHED' &&
+                    open !== drop.id && (
+                      <button
+                        type='button'
+                        onClick={() => setOpen(drop.id)}
+                        className={primaryButton}
+                      >
+                        {drop.status === 'DRAFT' ? 'Get it ready to sell' : 'Put back on sale'}
+                      </button>
+                    )}
                   {!drop.linkedRelease && (
                     <button type='button' onClick={() => setOpen(drop.id)} className={smallButton}>
                       Edit
                     </button>
                   )}
-                  {drop.status !== 'PUBLISHED' && !drop.linkedRelease && !drop.blocked && (
-                    <button
-                      type='button'
-                      disabled={busy === drop.id}
-                      onClick={() => void setStatus(drop, 'PUBLISHED')}
-                      className={smallButton}
-                    >
-                      {drop.status === 'DRAFT' ? 'Publish' : 'Put back on sale'}
-                    </button>
-                  )}
+                  {drop.status !== 'PUBLISHED' &&
+                    (!drop.linkedRelease || drop.ordered) &&
+                    !drop.blocked && (
+                      <button
+                        type='button'
+                        disabled={busy === drop.id}
+                        onClick={() => void setStatus(drop, 'PUBLISHED')}
+                        className={smallButton}
+                      >
+                        {drop.status === 'DRAFT' ? 'Publish' : 'Put back on sale'}
+                      </button>
+                    )}
                   {drop.status === 'PUBLISHED' && (
                     <button
                       type='button'
