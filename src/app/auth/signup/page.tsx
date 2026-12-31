@@ -4,8 +4,9 @@ import React, { useState, useEffect } from 'react';
 import { signIn } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Check, Eye, EyeOff, X } from 'lucide-react';
+import { Check, Eye, EyeOff } from 'lucide-react';
 import { Eyebrow, fieldClass, primaryButton, secondaryButton } from '@/components/stage/primitives';
+import { AuthAlert, authLabelClass, authLinkClass } from '@/components/stage/auth-panel';
 import { getSafeCallbackUrl } from '@/lib/callback-url';
 import { readInviteFromHash } from '@/lib/invite-link';
 
@@ -49,9 +50,6 @@ const ROLES = [
   },
 ] as const;
 
-const labelClass = 'block text-sm font-medium text-stage-text';
-const linkClass = 'font-semibold text-stage-pulse hover:underline';
-
 function PasswordField({
   id,
   label,
@@ -71,7 +69,7 @@ function PasswordField({
 }) {
   return (
     <div>
-      <label htmlFor={id} className={labelClass}>
+      <label htmlFor={id} className={authLabelClass}>
         {label}
       </label>
       <div className='relative'>
@@ -249,7 +247,7 @@ export default function SignUpPage() {
   const renderStep1 = () => (
     <div className='space-y-5'>
       <div>
-        <label htmlFor='displayName' className={labelClass}>
+        <label htmlFor='displayName' className={authLabelClass}>
           Display name
         </label>
         <input
@@ -267,7 +265,7 @@ export default function SignUpPage() {
         </p>
       </div>
       <div>
-        <label htmlFor='email' className={labelClass}>
+        <label htmlFor='email' className={authLabelClass}>
           Email address
         </label>
         <input
@@ -377,7 +375,7 @@ export default function SignUpPage() {
 
       {formData.role === 'ARTIST' && (
         <div>
-          <label htmlFor='inviteCode' className={labelClass}>
+          <label htmlFor='inviteCode' className={authLabelClass}>
             Artist invite code
           </label>
           <input
@@ -406,11 +404,11 @@ export default function SignUpPage() {
         />
         <label htmlFor='agreedToTerms' className='text-sm leading-relaxed text-stage-muted'>
           I agree to the{' '}
-          <Link href='/terms' target='_blank' className={linkClass}>
+          <Link href='/terms' target='_blank' className={authLinkClass}>
             Terms of Service
           </Link>{' '}
           and{' '}
-          <Link href='/privacy' target='_blank' className={linkClass}>
+          <Link href='/privacy' target='_blank' className={authLinkClass}>
             Privacy Policy
           </Link>
         </label>
@@ -432,7 +430,7 @@ export default function SignUpPage() {
             </p>
             <p className='mt-6 text-stage-muted'>
               Already have an account?{' '}
-              <Link href='/auth/signin' className={linkClass}>
+              <Link href='/auth/signin' className={authLinkClass}>
                 Sign in
               </Link>
             </p>
@@ -458,13 +456,9 @@ export default function SignUpPage() {
             </h2>
 
             {validation.error && (
-              <p
-                role='alert'
-                className='mb-6 flex gap-2 rounded-control border border-stage-line-strong bg-stage-raised p-3 text-sm text-stage-text'
-              >
-                <X aria-hidden className='mt-0.5 h-4 w-4 shrink-0' />
-                {validation.error}
-              </p>
+              <div className='mb-6'>
+                <AuthAlert>{validation.error}</AuthAlert>
+              </div>
             )}
 
             {currentStep === 1 && renderStep1()}
