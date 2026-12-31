@@ -33,6 +33,7 @@ export default async function CompanyPage({ searchParams }: CompanyPageProps) {
       details={
         company && {
           roster: company.roster,
+          ownSales: company.ownSales,
           people: company.people,
           manages: invitableRoles(company.role),
         }

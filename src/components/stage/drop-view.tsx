@@ -29,6 +29,8 @@ export interface DropViewProps {
   items?: LibraryItem[];
   /** The artist's membership, offered when it unlocks this drop early or cheaper. */
   tier: StageTier | null;
+  /** The company that sells it, when the artist doesn't. */
+  soldBy?: string;
 }
 
 function MemberStrip({
@@ -218,6 +220,7 @@ export function DropView({
   paused,
   items = [],
   tier,
+  soldBy,
 }: DropViewProps) {
   const status = AVAILABILITY[drop.availability];
   const video = drop.media.kind === 'video';
@@ -299,6 +302,7 @@ export function DropView({
                 items={items}
                 tier={tier}
               />
+              {soldBy && <p className='mt-4 text-sm text-stage-muted'>Sold by {soldBy}</p>}
             </div>
 
             <dl className='mt-12 grid max-w-md grid-cols-2 gap-px overflow-hidden rounded-media border border-stage-line bg-stage-line text-sm'>

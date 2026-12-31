@@ -89,6 +89,26 @@ and its authorized tenant before routing an event.
    The media trigger protects the stored asset reference. Use immutable storage objects
    so an upload cannot replace bytes at the original key.
 
+## Who sells a release
+
+The artist sells by default. An artist on the roster of an internal company (Streetlight's own,
+`companies.internal`) can choose that company on `/dashboard/artist/drops`, or with
+`PATCH /api/artist/drops/{id}` and `{ "sellerCompanyId": "streetlight" }`; `null` hands the sale
+back. This works only for Sonic Rights releases and only while the release is off sale.
+
+- Checkout, refunds, held payments and fee returns run on the seller's connected Stripe account.
+  Each order keeps its seller and account, so a later change affects new orders only.
+- The company needs `companies.stripeAccountId` and `isStripeOnboarded`; without them checkout is
+  refused. No screen sets them, because Stripe is connected last and needs its own approval.
+  After that, `account.updated` and `account.application.deauthorized` keep the flag current.
+- New sales stop if the artist leaves the roster. They can take the release off sale and choose again.
+- A company pays the standard platform fee. An artist's plan lowers only their own sales' fee.
+- Company sales never change `artists.totalEarnings` or the money in the artist's reports. Staff see
+  the company's totals on `/company`, before card fees, costs and any split. DirectFanz does not
+  calculate the split, recouped costs or owner repayments; those terms are not settled.
+- Monthly sales totals sent to Sonic Rights are the same whoever sells.
+- Sales tax is not calculated or collected for either kind of seller.
+
 ## Outbound: `publishSeeEvent`
 
 `src/lib/see/publisher.ts` sends the events DirectFanz produces, `sale.period_totals` v1 and

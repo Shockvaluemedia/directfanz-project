@@ -287,6 +287,41 @@ export interface RosterArtist {
   membershipCents: number;
 }
 
+export interface CompanySales {
+  itemsSold: number;
+  grossCents: number;
+  refundsCents: number;
+  /** DirectFanz's share, less what it gives back on refunds. */
+  platformFeeCents: number;
+}
+
+/**
+ * What the company itself sold (src/lib/release-seller.ts), whether or not the artist is
+ * still on its roster. Before card fees, costs and any split with its artists.
+ */
+async function companySales(companyId: string): Promise<CompanySales> {
+  const [row] = await prisma.$queryRaw<CompanySales[]>`
+    SELECT
+      COUNT(*) FILTER (WHERE status = 'PAID')::int AS "itemsSold",
+      COALESCE(SUM(amount), 0)::float8 AS "grossCents",
+      COALESCE(SUM(refunded), 0)::float8 AS "refundsCents",
+      COALESCE(SUM(fee - ROUND(fee * refunded / NULLIF(amount, 0))), 0)::float8 AS "platformFeeCents"
+    FROM (
+      SELECT p."status" AS status,
+        ROUND(p."amount" * 100) AS amount,
+        ROUND(p."platformFee" * 100) AS fee,
+        CASE WHEN p."status" = 'REFUNDED' THEN ROUND(p."amount" * 100)
+          -- Refund records are cumulative, so take the highest.
+          ELSE COALESCE((SELECT MAX(l."refundedMinor") FROM "see_sales_ledger" l
+            WHERE l."purchaseId" = p."id"), 0)
+        END AS refunded
+      FROM "purchases" p
+      WHERE p."sellerCompanyId" = ${companyId}
+        AND p."status" IN ('PAID', 'REFUNDED') AND p."currency" = 'usd'
+    ) sold`;
+  return row;
+}
+
 /**
  * What staff see: the people in the company, and totals for artists who
  * accepted. Never fans, payout details or messages. Sales leave out full refunds
@@ -297,6 +332,10 @@ export async function getCompany(viewerId: string, companyId: string, now: Date 
   const role = await staffRole(prisma, companyId, viewerId);
   if (!role) throw new CompanyError('Company not found', 404);
 
+  const company = await prisma.companies.findUniqueOrThrow({
+    where: { id: companyId },
+    select: { internal: true },
+  });
   const people = await prisma.company_people.findMany({
     where: { companyId, ...openPlace(now) },
     select: {
@@ -363,6 +402,8 @@ export async function getCompany(viewerId: string, companyId: string, now: Date 
   return {
     role,
     roster,
+    // Only Streetlight's own company can be a seller.
+    ownSales: company.internal ? await companySales(companyId) : null,
     people: people.map(({ id, email, role: personRole, status }) => ({
       id,
       email,

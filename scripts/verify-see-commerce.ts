@@ -9,6 +9,7 @@ import { recordSettlement, summarizeSettlements } from '@/lib/see/settlements';
 import { POST } from '@/app/api/see/events/route';
 import { prisma } from '@/lib/prisma';
 import { updateDrop } from '@/lib/drops';
+import { getCompany } from '@/lib/companies';
 import { stripe } from '@/lib/stripe';
 import { completeHeldPayment, refundHeldPayment } from '@/lib/payment-review';
 import {
@@ -30,7 +31,12 @@ type Outcome =
   | 'concurrent'
   | 'late-refund-first';
 
-async function scenario(outcome: Outcome) {
+/** Streetlight's own company, opened by the migration. */
+const COMPANY = 'streetlight';
+
+async function scenario(outcome: Outcome, seller: 'artist' | 'company' = 'artist') {
+  const byCompany = seller === 'company';
+  const label = outcome + (byCompany ? ' (sold by the company)' : '');
   const url = new URL(process.env.DATABASE_URL || '');
   assert(['127.0.0.1', 'localhost'].includes(url.hostname));
   assert(/^\/see_commerce_[a-z0-9_]+$/.test(url.pathname));
@@ -65,7 +71,10 @@ async function scenario(outcome: Outcome) {
       displayName: 'Test artist',
       email: artistId + '@example.test',
       updatedAt: now,
-      artists: { create: { stripeAccountId: accountId, isStripeOnboarded: true } },
+      // An artist whose company sells for them needs no Stripe account of their own.
+      artists: {
+        create: byCompany ? {} : { stripeAccountId: accountId, isStripeOnboarded: true },
+      },
     },
   });
   await prisma.users.create({ data: { ...fan, updatedAt: now } });
@@ -166,6 +175,25 @@ async function scenario(outcome: Outcome) {
   status = 'blocked';
   await assert.rejects(updateDrop(artistId, drop.id, activation));
   status = 'cleared';
+  const place = {
+    id: randomUUID(),
+    companyId: COMPANY,
+    email: artistUser.email,
+    userId: artistId,
+    role: 'ARTIST',
+    expiresAt: now,
+  };
+  const viewer = { ...place, id: randomUUID(), userId: fan.id, email: fan.email, role: 'VIEWER' };
+  const setPlace = (id: string, status: string) =>
+    prisma.company_people.update({ where: { id }, data: { status } });
+  if (byCompany) {
+    const sell = () => updateDrop(artistId, drop.id, { sellerCompanyId: COMPANY });
+    await assert.rejects(sell(), /roster/);
+    await prisma.company_people.createMany({ data: [place, { ...viewer, status: 'ACCEPTED' }] });
+    await assert.rejects(sell(), /roster/, 'An open invite is not a place on the roster');
+    await setPlace(place.id, 'ACCEPTED');
+    assert.equal((await sell()).sellerCompanyId, COMPANY);
+  }
   assert.equal((await updateDrop(artistId, drop.id, activation)).status, 'PUBLISHED');
   await assert.rejects(resolvePurchaseItem('DROP', drop.id, { fanId: fan.id }));
   await assert.rejects(
@@ -181,12 +209,42 @@ async function scenario(outcome: Outcome) {
     },
     'admin'
   );
-  const { purchaseId } = await createPurchaseCheckout({
-    fan,
-    itemId: drop.id,
-    itemType: 'DROP',
-    baseUrl: 'https://app.example.test',
-  });
+  const buy = () =>
+    createPurchaseCheckout({
+      fan,
+      itemId: drop.id,
+      itemType: 'DROP',
+      baseUrl: 'https://app.example.test',
+    });
+  if (byCompany) {
+    await assert.rejects(updateDrop(artistId, drop.id, { sellerCompanyId: null }), /off sale/);
+    await prisma.companies.update({
+      where: { id: COMPANY },
+      data: { stripeAccountId: accountId, isStripeOnboarded: false },
+    });
+    await assert.rejects(buy(), /not set up to receive payments/);
+    await prisma.companies.update({ where: { id: COMPANY }, data: { isStripeOnboarded: true } });
+    await setPlace(place.id, 'ENDED');
+    await assert.rejects(buy(), /unavailable/, 'The company cannot sell for someone who left');
+    await setPlace(place.id, 'ACCEPTED');
+  }
+  const salesBefore = byCompany ? (await getCompany(fan.id, COMPANY)).ownSales! : null;
+  /** What this order added to the company's own totals. */
+  async function companyAdded() {
+    const after = (await getCompany(fan.id, COMPANY)).ownSales!;
+    return [
+      after.itemsSold - salesBefore!.itemsSold,
+      after.grossCents - salesBefore!.grossCents,
+      after.refundsCents - salesBefore!.refundsCents,
+      after.platformFeeCents - salesBefore!.platformFeeCents,
+    ];
+  }
+  const { purchaseId } = await buy();
+  const order = await prisma.purchases.findUniqueOrThrow({ where: { id: purchaseId } });
+  assert.deepEqual(
+    [order.stripeAccountId, order.sellerCompanyId, Number(order.platformFee)],
+    [accountId, byCompany ? COMPANY : null, 1]
+  );
   assert.equal(
     (await prisma.purchases.findUniqueOrThrow({ where: { id: purchaseId } })).seeReleaseId,
     releaseId
@@ -278,7 +336,7 @@ async function scenario(outcome: Outcome) {
       assert.deepEqual(rows.map(r => r.refundedMinor), [0, 1000]);
       await checkFullyReversed();
     }
-    process.stdout.write('PASS fully refunded purchase and inventory for ' + outcome + '\n');
+    process.stdout.write('PASS fully refunded purchase and inventory for ' + label + '\n');
     return;
   }
 
@@ -314,8 +372,18 @@ async function scenario(outcome: Outcome) {
       const artist = await prisma.artists.findUniqueOrThrow({ where: { userId: artistId } });
       assert.equal(
         Number(artist.totalEarnings),
-        hasAccess ? (1000 - ledger[0].platformFeeMinor) / 100 : 0
+        hasAccess && !byCompany ? (1000 - ledger[0].platformFeeMinor) / 100 : 0,
+        'A company sale never becomes the artist’s earnings'
       );
+      if (byCompany) {
+        const refunded = observations.at(-1)!;
+        assert.deepEqual(await companyAdded(), [
+          Number(hasAccess),
+          1000,
+          refunded,
+          100 - refunded / 10,
+        ]);
+      }
     }
     if (outcome === 'partial-first') {
       const wrong = { payment_intent: intent, amount_refunded: 1000, refunded: true } as Stripe.Charge;
@@ -330,7 +398,7 @@ async function scenario(outcome: Outcome) {
       await Promise.all([refund(1000), refund(100), pay()]);
       await check(false, [0, 100, 1000]);
       await checkFullyReversed();
-      process.stdout.write('PASS early partial, stale refunds, account scope and final reversal\n');
+      process.stdout.write('PASS early partial, stale refunds and account scope for ' + label + '\n');
       return;
     }
     await Promise.all([pay(), pay()]);
@@ -342,7 +410,7 @@ async function scenario(outcome: Outcome) {
     await pay();
     await check(false, [0, 100, 1000]);
     await checkFullyReversed();
-    process.stdout.write('PASS combined payment and refund scenario\n');
+    process.stdout.write('PASS combined payment and refund for ' + label + '\n');
     return;
   }
 
@@ -358,7 +426,7 @@ async function scenario(outcome: Outcome) {
       (await prisma.drops.findUniqueOrThrow({ where: { id: drop.id } })).reservedCount,
       0
     );
-    process.stdout.write('PASS payment review for ' + outcome + '\n');
+    process.stdout.write('PASS payment review for ' + label + '\n');
 
     // An admin settles it. Stripe is simulated; the database work is real.
     const country = outcome === 'late' ? 'US' : 'CA';
@@ -422,7 +490,7 @@ async function scenario(outcome: Outcome) {
         orderBy: { refundedMinor: 'asc' },
       });
       assert.deepEqual(ledger.map(row => row.refundedMinor), [0, 100]);
-      assert.equal(await credit(), 9);
+      assert.equal(await credit(), byCompany ? 0 : 9);
     } else {
       await assert.rejects(completeHeldPayment(purchaseId, 'admin'), /country/);
       await refundHeldPayment(purchaseId, 'admin');
@@ -448,7 +516,7 @@ async function scenario(outcome: Outcome) {
       (await prisma.purchases.findUniqueOrThrow({ where: { id: purchaseId } })).status,
       'REFUNDED'
     );
-    process.stdout.write('PASS review settled and platform fee returned for ' + outcome + '\n');
+    process.stdout.write('PASS review settled and platform fee returned for ' + label + '\n');
     return;
   }
 
@@ -497,6 +565,10 @@ scenario('review')
   .then(() => scenario('partial-first'))
   .then(() => scenario('concurrent'))
   .then(() => scenario('late-refund-first'))
+  .then(() => scenario('refund', 'company'))
+  .then(() => scenario('partial-first', 'company'))
+  .then(() => scenario('refund-first', 'company'))
+  .then(() => scenario('late', 'company'))
   .catch(error => {
     console.error(error);
     process.exitCode = 1;

@@ -99,6 +99,16 @@ describe('summarizeSales', () => {
     expect(s.buyers).toBe(1);
   });
 
+  it('counts a company sale as a unit but never as the artist’s money', () => {
+    const sold = { sellerCompanyId: 'co' };
+    const s = summarizeSales([
+      purchase(),
+      purchase({ ...sold, fanId: 'fan-2' }),
+      purchase({ ...sold, fanId: 'fan-3', status: 'REFUNDED' }),
+    ]);
+    expect(s).toEqual({ ...summarizeSales([purchase()]), unitsSold: 2, buyers: 2 });
+  });
+
   it('counts a fan who bought twice as one buyer', () => {
     const s = summarizeSales([purchase(), purchase()]);
     expect(s.unitsSold).toBe(2);
@@ -235,7 +245,7 @@ describe('buildReleaseReport', () => {
 describe('releaseReportToCsv', () => {
   it('writes one line per release in dollars and defuses spreadsheet formulas', () => {
     const report = buildReleaseReport(
-      [drop({ title: '=HYPERLINK("x")', costOther: 5 })],
+      [drop({ title: '=HYPERLINK("x")', costOther: 5, soldBy: 'Test Label' })],
       [purchase()],
       []
     );
@@ -244,7 +254,7 @@ describe('releaseReportToCsv', () => {
     expect(lines[0]).toContain('Gross sales');
     expect(lines[1].startsWith(`"'=HYPERLINK(""x"")"`)).toBe(true);
     expect(lines[1]).toContain(',10.00,0.00,1.00,0.59,8.41,');
-    expect(lines[1].endsWith(',5.00,0.00,5.00,3.41')).toBe(true);
+    expect(lines[1].endsWith(',5.00,0.00,5.00,3.41,Test Label')).toBe(true);
   });
 });
 

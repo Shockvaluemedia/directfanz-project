@@ -205,10 +205,13 @@ export async function completeHeldPayment(purchaseId: string, adminId: string): 
     if (!(await confirmDropUnit(purchase.itemId, false, tx))) {
       refuse('This drop is sold out, so refund the payment');
     }
-    await tx.artists.update({
-      where: { userId: purchase.artistId },
-      data: { totalEarnings: { increment: (amountMinor - cents(purchase.platformFee)) / 100 } },
-    });
+    // A company's sale is the company's money, not the artist's.
+    if (!purchase.sellerCompanyId) {
+      await tx.artists.update({
+        where: { userId: purchase.artistId },
+        data: { totalEarnings: { increment: (amountMinor - cents(purchase.platformFee)) / 100 } },
+      });
+    }
   };
   await prisma.$transaction(complete, { maxWait: 10_000, timeout: 30_000 });
 

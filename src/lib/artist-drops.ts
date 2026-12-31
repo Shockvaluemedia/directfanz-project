@@ -1,5 +1,6 @@
 import { claimedUnits, getDropAvailability, type DropAvailability } from '@/lib/drops';
 import { prisma } from '@/lib/prisma';
+import { sellingCompanies } from '@/lib/release-seller';
 
 /** An artist's own drops and the content they can put in one, for the page that manages them. */
 
@@ -27,19 +28,25 @@ export interface ManagedDrop {
   locked: boolean;
   /** Comes from a Sonic Launchpad release, whose publishing has its own checks. */
   linkedRelease: boolean;
+  /** The company that sells it. Null when the artist does. */
+  soldBy: { id: string; name: string } | null;
   /** Holds something an admin took down, so nobody can buy it. */
   blocked: boolean;
   items: SellableItem[];
 }
 
-export async function getArtistDrops(
-  artistId: string
-): Promise<{ drops: ManagedDrop[]; sellable: SellableItem[] }> {
-  const [rows, sellable] = await Promise.all([
+export async function getArtistDrops(artistId: string): Promise<{
+  drops: ManagedDrop[];
+  sellable: SellableItem[];
+  /** Companies that may sell this artist's releases for them. */
+  companies: { id: string; name: string }[];
+}> {
+  const [rows, sellable, companies] = await Promise.all([
     prisma.drops.findMany({
       where: { artistId },
       orderBy: { createdAt: 'desc' },
       include: {
+        sellerCompany: { select: { id: true, name: true } },
         drop_content: {
           select: { content: { select: { id: true, title: true, type: true, status: true } } },
         },
@@ -51,10 +58,12 @@ export async function getArtistDrops(
       orderBy: { createdAt: 'desc' },
       select: { id: true, title: true, type: true },
     }),
+    sellingCompanies(artistId),
   ]);
 
   return {
     sellable,
+    companies: companies.map(({ id, name }) => ({ id, name })),
     drops: rows.map(row => {
       const content = row.drop_content.map(link => link.content);
       return {
@@ -73,6 +82,7 @@ export async function getArtistDrops(
         soldCount: row.soldCount,
         locked: claimedUnits(row) > 0,
         linkedRelease: Boolean(row.seeReleaseId),
+        soldBy: row.sellerCompany,
         blocked: content.some(item => item.status === 'REJECTED'),
         items: content.map(({ id, title, type }) => ({ id, title, type })),
       };

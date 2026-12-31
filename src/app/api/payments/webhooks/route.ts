@@ -170,7 +170,7 @@ async function dispatchEvent(event: Stripe.Event, connectedAccountId: string | n
 }
 
 /**
- * account.updated on a connected account: keep the artist's "can take
+ * account.updated on a connected account: keep the seller's "can take
  * payments" flag in step with Stripe, so checkout opens as soon as onboarding
  * finishes and closes if Stripe disables charges.
  */
@@ -184,18 +184,22 @@ async function handleConnectedAccountUpdated(
     return;
   }
   const onboarded = Boolean(account.details_submitted && account.charges_enabled);
-  await prisma.artists.updateMany({
+  const change = {
     where: { stripeAccountId: accountId, isStripeOnboarded: !onboarded },
     data: { isStripeOnboarded: onboarded },
-  });
+  };
+  await prisma.artists.updateMany(change);
+  await prisma.companies.updateMany(change);
 }
 
-/** The artist disconnected their account from the platform: stop selling. */
+/** The artist or company disconnected their account from the platform: stop selling. */
 async function handleConnectedAccountDeauthorized(connectedAccountId: string) {
-  await prisma.artists.updateMany({
+  const change = {
     where: { stripeAccountId: connectedAccountId },
     data: { isStripeOnboarded: false },
-  });
+  };
+  await prisma.artists.updateMany(change);
+  await prisma.companies.updateMany(change);
 }
 
 async function handleCheckoutSessionCompleted(

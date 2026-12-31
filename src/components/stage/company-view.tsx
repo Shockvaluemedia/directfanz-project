@@ -30,6 +30,13 @@ export interface CompanyDetails {
     itemSalesCents: number;
     membershipCents: number;
   }[];
+  /** What the company sold itself. Null for a company that can't be a seller. */
+  ownSales: {
+    itemsSold: number;
+    grossCents: number;
+    refundsCents: number;
+    platformFeeCents: number;
+  } | null;
   people: { id: string; email: string; role: Role; pending: boolean }[];
   /** Roles this person may invite, which are also the ones they may remove. */
   manages: Role[];
@@ -176,11 +183,44 @@ export function CompanyView({
 
         {details && (
           <>
+            {details.ownSales && (
+              <section className={panelClass}>
+                <h2 className='text-xl font-semibold text-stage-text'>
+                  Sold by {current?.companyName}
+                </h2>
+                <p className='mt-2 text-sm text-stage-muted'>
+                  Releases your artists chose to have the company sell. All-time, before card fees,
+                  costs and any split with artists.
+                </p>
+                <dl className='mt-6 grid grid-cols-2 gap-4 border-t border-stage-line pt-5 sm:grid-cols-5'>
+                  {[
+                    ['Items sold', details.ownSales.itemsSold],
+                    ['Sales', money(details.ownSales.grossCents)],
+                    ['Refunds', money(details.ownSales.refundsCents)],
+                    ['DirectFanz fee', money(details.ownSales.platformFeeCents)],
+                    [
+                      'Left after these',
+                      money(
+                        details.ownSales.grossCents -
+                          details.ownSales.refundsCents -
+                          details.ownSales.platformFeeCents
+                      ),
+                    ],
+                  ].map(([label, value]) => (
+                    <div key={label}>
+                      <dt className='text-xs text-stage-subtle'>{label}</dt>
+                      <dd className='mt-1 font-mono text-stage-text'>{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            )}
+
             <section className={panelClass}>
               <h2 className='text-xl font-semibold text-stage-text'>Artist roster</h2>
               <p className='mt-2 text-sm text-stage-muted'>
                 All-time sales, without fully refunded items, before DirectFanz&apos;s share and
-                card fees.
+                card fees.{details.ownSales && ' Includes what the company sold for them.'}
               </p>
               {details.roster.length === 0 ? (
                 <p className='mt-6 text-stage-muted'>

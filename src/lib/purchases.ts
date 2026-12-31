@@ -1,5 +1,6 @@
 import { mayUseAccount } from '@/lib/account-status';
 import { feeRateFor } from '@/lib/artist-plan';
+import { sellingCompany } from '@/lib/release-seller';
 import { returnPlatformFee } from '@/lib/platform-fee-return';
 import crypto from 'crypto';
 import { checkRefundAmount, holdEarlyRefund, matchEarlyRefund } from '@/lib/see/early-refunds';
@@ -12,6 +13,7 @@ import {
   calculatePlatformFeeCents,
   createOneTimeCheckoutSession,
   createOrRetrieveCustomer,
+  PLATFORM_FEE_RATE,
   stripe,
 } from '@/lib/stripe';
 import {
@@ -39,7 +41,8 @@ import { emitMarketingEvent, type MarketingEventType } from '@/lib/marketing-eve
 
 /**
  * One-time purchases: a fan pays once for an item (a drop, a presale, a
- * listening-party ticket) on the artist's Stripe Connect account.
+ * listening-party ticket) on the seller's Stripe Connect account. The seller is
+ * the artist, except for a release their company sells (src/lib/release-seller.ts).
  *
  * The price always comes from the server (an item resolver), never from the
  * client. New item types (drops, presales) register a resolver below.
@@ -63,6 +66,8 @@ export type PurchaseItemType = (typeof PURCHASE_ITEM_TYPES)[number];
 export interface ResolvedPurchaseItem {
   seeReleaseId?: string;
   dropOffer?: DropOffer;
+  /** The company that sells it. Unset when the artist does. */
+  sellerCompanyId?: string;
   artistId: string;
   title: string;
   description?: string;
@@ -167,6 +172,7 @@ const itemResolvers: Record<PurchaseItemType, ItemResolver> = {
       ...(drop.seeReleaseId
         ? {
             seeReleaseId: drop.seeReleaseId,
+            ...(drop.sellerCompanyId ? { sellerCompanyId: drop.sellerCompanyId } : {}),
             dropOffer: {
               priceCents: decimalToCents(drop.price),
               contentKey: dropContentKey(
@@ -329,9 +335,21 @@ export async function createPurchaseCheckout(
   if (artist?.users && !mayUseAccount(artist.users.status)) {
     throw new PurchaseError('This artist is no longer selling', 409);
   }
-  if (!artist?.stripeAccountId || !artist.isStripeOnboarded) {
-    throw new PurchaseError('Artist is not set up to receive payments', 400);
+  const company = item.sellerCompanyId
+    ? await sellingCompany(item.artistId, item.sellerCompanyId)
+    : null;
+  if (item.sellerCompanyId && !company) {
+    // The artist left the roster, so the company can no longer sell for them.
+    throw new PurchaseError('This release is unavailable for purchase', 409);
   }
+  const seller = company ?? artist;
+  if (!artist || !seller?.stripeAccountId || !seller.isStripeOnboarded) {
+    throw new PurchaseError(
+      `${company?.name ?? 'Artist'} is not set up to receive payments`,
+      400
+    );
+  }
+  const sellerAccountId = seller.stripeAccountId;
 
   if (await hasPaidPurchase(fan.id, itemType, itemId)) {
     throw new PurchaseError('You already own this', 409);
@@ -384,7 +402,11 @@ export async function createPurchaseCheckout(
   }
 
   const purchaseId = crypto.randomUUID();
-  const platformFeeCents = calculatePlatformFeeCents(item.amountCents, feeRateFor(artist));
+  // An artist's plan lowers the fee on their own sales only. A company pays the standard rate.
+  const platformFeeCents = calculatePlatformFeeCents(
+    item.amountCents,
+    company ? PLATFORM_FEE_RATE : feeRateFor(artist)
+  );
 
   const releaseHold = async () => {
     if (holdsEventTicket) {
@@ -411,7 +433,8 @@ export async function createPurchaseCheckout(
       currency: item.currency,
       platformFee: platformFeeCents / 100,
       status: PURCHASE_STATUS.PENDING,
-      stripeAccountId: artist.stripeAccountId,
+      stripeAccountId: sellerAccountId,
+      ...(company ? { sellerCompanyId: company.id } : {}),
     };
     if (item.seeReleaseId && holdsDropUnit) {
       // Share the drop lock with content deletion so an order cannot appear after the
@@ -419,7 +442,10 @@ export async function createPurchaseCheckout(
       await prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM "drops" WHERE id = ${itemId} FOR UPDATE`;
         const offer = await tx.drop_content.findFirst({
-          where: { dropId: itemId, drops: { seeReleaseId: item.seeReleaseId } },
+          where: {
+            dropId: itemId,
+            drops: { seeReleaseId: item.seeReleaseId, sellerCompanyId: company?.id ?? null },
+          },
           select: { contentId: true },
         });
         if (!offer) throw new PurchaseError('This release is unavailable for purchase', 409);
@@ -437,7 +463,7 @@ export async function createPurchaseCheckout(
     const customerId = await createOrRetrieveCustomer(
       fan.email,
       fan.displayName,
-      artist.stripeAccountId
+      sellerAccountId
     );
 
     const session = await createOneTimeCheckoutSession({
@@ -449,7 +475,7 @@ export async function createPurchaseCheckout(
       platformFeeCents,
       currency: item.currency,
       customerId,
-      stripeAccountId: artist.stripeAccountId,
+      stripeAccountId: sellerAccountId,
       successUrl: `${baseUrl}/dashboard/fan?purchase=success&session_id={CHECKOUT_SESSION_ID}`,
       cancelUrl: `${baseUrl}${item.cancelPath}`,
       expiresAt: new Date(Date.now() + CHECKOUT_EXPIRY_MS),
@@ -647,6 +673,7 @@ export async function handlePurchaseCheckoutPaid(
 
   const isEventTicket = purchase.itemType === EVENT_TICKET;
   const creditArtist = async (db: Prisma.TransactionClient) => {
+    if (purchase.sellerCompanyId) return; // The company's money, not the artist's.
     const artistEarnings =
       (decimalToCents(purchase.amount) - decimalToCents(purchase.platformFee)) / 100;
 
@@ -918,6 +945,7 @@ async function applyChargeRefund(
         data: { soldCount: { decrement: 1 } },
       });
     }
+    if (purchase.sellerCompanyId) return; // Never credited to the artist.
     await db.artists.update({
       where: { userId: purchase.artistId },
       data: { totalEarnings: { decrement: artistEarnings } },

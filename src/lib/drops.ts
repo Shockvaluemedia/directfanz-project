@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import type { Prisma } from '@prisma/client';
+import { sellingCompany } from '@/lib/release-seller';
 import { canSellRelease } from '@/lib/see/eligibility';
 
 /**
@@ -79,6 +80,8 @@ export const updateDropSchema = z
   .object({
     ...dropFields,
     seeRecordingId: z.string().min(1),
+    /** Sonic Rights releases only: the company that sells it, or null for the artist. */
+    sellerCompanyId: z.string().min(1).nullable(),
     status: z.enum([DROP_STATUS.DRAFT, DROP_STATUS.PUBLISHED, DROP_STATUS.ARCHIVED]),
   })
   .partial()
@@ -170,6 +173,18 @@ export async function updateDrop(artistId: string, dropId: string, input: Update
     await assertSellableContent(artistId, input.contentIds);
   }
 
+  const sellerCompanyId =
+    input.sellerCompanyId === undefined ? drop.sellerCompanyId : input.sellerCompanyId;
+  if (input.sellerCompanyId !== undefined && input.sellerCompanyId !== drop.sellerCompanyId) {
+    if (!drop.seeReleaseId) {
+      throw new DropError('Only a release from Sonic Launchpad can be sold by a company', 400);
+    }
+    // Each order keeps the seller it was made with, so this only affects later sales.
+    if (drop.status === DROP_STATUS.PUBLISHED) {
+      throw new DropError('Take this release off sale before changing who sells it', 409);
+    }
+  }
+
   if (input.seeRecordingId && (!drop.seeReleaseId || !input.contentIds)) {
     throw new DropError('Confirm the recording together with its private audio', 400);
   }
@@ -197,7 +212,15 @@ export async function updateDrop(artistId: string, dropId: string, input: Update
     ) {
       throw new DropError('Price and media are locked after the first order', 409);
     }
-    if ((input.status ?? drop.status) === DROP_STATUS.PUBLISHED) {
+    const publishing = (input.status ?? drop.status) === DROP_STATUS.PUBLISHED;
+    if (
+      sellerCompanyId &&
+      (publishing || input.sellerCompanyId) &&
+      !(await sellingCompany(artistId, sellerCompanyId))
+    ) {
+      throw new DropError('You are not on the roster of the company that sells this release', 409);
+    }
+    if (publishing) {
       if (toCents(input.price ?? drop.price) < MIN_DROP_PRICE_CENTS) {
         throw new DropError('Set a price before publishing this release', 400);
       }
@@ -241,6 +264,7 @@ export async function updateDrop(artistId: string, dropId: string, input: Update
           ? { quantityLimit: input.quantityLimit ?? null }
           : {}),
         ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(input.sellerCompanyId !== undefined ? { sellerCompanyId } : {}),
         ...(input.contentIds
           ? {
               drop_content: {
