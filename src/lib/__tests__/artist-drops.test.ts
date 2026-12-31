@@ -3,6 +3,7 @@ jest.mock('@/lib/prisma', () => ({
     drops: { findMany: jest.fn() },
     content: { findMany: jest.fn() },
     companies: { findMany: jest.fn() },
+    purchases: { findMany: jest.fn() },
   },
 }));
 
@@ -27,6 +28,7 @@ const row = (overrides: Record<string, unknown> = {}) => ({
   reservedCount: 0,
   seeReleaseId: null,
   sellerCompany: null,
+  seeRelease: null,
   drop_content: [{ content: { id: 'c1', title: 'Song', type: 'AUDIO', status: 'PUBLISHED' } }],
   ...overrides,
 });
@@ -35,6 +37,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.content.findMany.mockResolvedValue([]);
   db.companies.findMany.mockResolvedValue([]);
+  db.purchases.findMany.mockResolvedValue([]);
 });
 
 describe('getArtistDrops', () => {
@@ -75,6 +78,32 @@ describe('getArtistDrops', () => {
       internal: true,
       people: { some: { userId: 'artist', role: 'ARTIST', status: 'ACCEPTED' } },
     });
+  });
+
+  it('offers a release only private audio, and says when an order fixed its price', async () => {
+    const audio = { type: 'AUDIO', visibility: 'PRIVATE', status: 'PUBLISHED' };
+    db.content.findMany.mockResolvedValue([
+      { ...audio, id: 'ok', title: 'Song' },
+      { ...audio, id: 'members', title: 'For members', visibility: 'SUBSCRIBERS_ONLY' },
+      { ...audio, id: 'video', title: 'Video', type: 'VIDEO' },
+      { ...audio, id: 'waiting', title: 'Waiting', status: 'PENDING' },
+    ]);
+    db.purchases.findMany.mockResolvedValue([{ seeReleaseId: 'rel_1' }]);
+    db.drops.findMany.mockResolvedValue([
+      row({ seeReleaseId: 'rel_1', seeRelease: { recordingId: 'rec_1' } }),
+      row({ id: 'd2', seeReleaseId: 'rel_2', seeRelease: { recordingId: 'rec_2' } }),
+      row({ id: 'd3' }),
+    ]);
+
+    const { recordings, sellable, drops } = await getArtistDrops('artist');
+
+    expect(recordings).toEqual([{ id: 'ok', title: 'Song', type: 'AUDIO' }]);
+    expect(sellable).toHaveLength(4);
+    expect(drops.map(drop => [drop.recordingId, drop.ordered])).toEqual([
+      ['rec_1', true],
+      ['rec_2', false],
+      [null, false],
+    ]);
   });
 
   it('locks a drop while a fan is paying for it', async () => {
