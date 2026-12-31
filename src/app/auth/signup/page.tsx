@@ -4,8 +4,8 @@ import React, { useState, useEffect } from 'react';
 import { signIn } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { EyeIcon, EyeSlashIcon, CheckCircleIcon, XCircleIcon } from '@heroicons/react/24/outline';
-import { UserIcon, MicrophoneIcon, HeartIcon, CameraIcon } from '@heroicons/react/24/solid';
+import { Check, Eye, EyeOff, X } from 'lucide-react';
+import { Eyebrow, fieldClass, primaryButton, secondaryButton } from '@/components/stage/primitives';
 import { getSafeCallbackUrl } from '@/lib/callback-url';
 import { readInviteFromHash } from '@/lib/invite-link';
 
@@ -21,10 +21,86 @@ const passwordChecks = {
 const getPasswordStrength = (password: string) => {
   const checks = Object.values(passwordChecks);
   const passedChecks = checks.filter(check => check(password)).length;
-  if (passedChecks <= 2) return { strength: 'weak', color: 'red', width: '33%' };
-  if (passedChecks <= 4) return { strength: 'medium', color: 'yellow', width: '66%' };
-  return { strength: 'strong', color: 'green', width: '100%' };
+  if (passedChecks <= 2) return { strength: 'weak', width: '33%' };
+  if (passedChecks <= 4) return { strength: 'medium', width: '66%' };
+  return { strength: 'strong', width: '100%' };
 };
+
+const PASSWORD_RULES: Record<keyof typeof passwordChecks, string> = {
+  minLength: '8 or more characters',
+  hasUpperCase: 'A capital letter',
+  hasLowerCase: 'A lowercase letter',
+  hasNumbers: 'A number',
+  hasSpecialChar: 'A symbol',
+};
+
+const STEP_TITLES = ['Your name and email', 'Choose a password', 'How will you use DirectFanz?'];
+
+const ROLES = [
+  {
+    value: 'FAN',
+    title: 'As a fan',
+    text: 'Join memberships, buy drops and go to listening parties.',
+  },
+  {
+    value: 'ARTIST',
+    title: 'As an artist',
+    text: 'Release music and film and sell straight to your fans. You need an invite.',
+  },
+] as const;
+
+const labelClass = 'block text-sm font-medium text-stage-text';
+const linkClass = 'font-semibold text-stage-pulse hover:underline';
+
+function PasswordField({
+  id,
+  label,
+  value,
+  shown,
+  describedBy,
+  onChange,
+  onToggle,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  shown: boolean;
+  describedBy?: string;
+  onChange: (value: string) => void;
+  onToggle: () => void;
+}) {
+  return (
+    <div>
+      <label htmlFor={id} className={labelClass}>
+        {label}
+      </label>
+      <div className='relative'>
+        <input
+          id={id}
+          type={shown ? 'text' : 'password'}
+          autoComplete='new-password'
+          required
+          aria-describedby={describedBy}
+          className={`${fieldClass} pr-12`}
+          value={value}
+          onChange={e => onChange(e.target.value)}
+        />
+        <button
+          type='button'
+          aria-label={`${shown ? 'Hide' : 'Show'} ${label.toLowerCase()}`}
+          className='absolute bottom-0 right-0 flex h-11 w-11 items-center justify-center rounded-control text-stage-subtle hover:text-stage-text'
+          onClick={onToggle}
+        >
+          {shown ? (
+            <EyeOff aria-hidden className='h-5 w-5' />
+          ) : (
+            <Eye aria-hidden className='h-5 w-5' />
+          )}
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export default function SignUpPage() {
   const [formData, setFormData] = useState({
@@ -36,7 +112,7 @@ export default function SignUpPage() {
     inviteCode: '',
     agreedToTerms: false,
   });
-  
+
   const [uiState, setUiState] = useState({
     isLoading: false,
     showPassword: false,
@@ -44,10 +120,10 @@ export default function SignUpPage() {
     currentStep: 1,
     maxSteps: 3,
   });
-  
+
   const [validation, setValidation] = useState({
     error: '',
-    passwordStrength: { strength: 'weak', color: 'red', width: '0%' },
+    passwordStrength: { strength: 'weak', width: '0%' },
     emailValid: false,
     passwordsMatch: false,
   });
@@ -70,7 +146,8 @@ export default function SignUpPage() {
       ...prev,
       passwordStrength: getPasswordStrength(formData.password),
       emailValid: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email),
-      passwordsMatch: formData.password === formData.confirmPassword && formData.confirmPassword.length > 0,
+      passwordsMatch:
+        formData.password === formData.confirmPassword && formData.confirmPassword.length > 0,
     }));
   }, [formData.password, formData.confirmPassword, formData.email]);
 
@@ -101,13 +178,13 @@ export default function SignUpPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+
     // Final validation
     if (!canProceedToNext()) {
       setValidation(prev => ({ ...prev, error: 'Please complete all required fields correctly.' }));
       return;
     }
-    
+
     setUiState(prev => ({ ...prev, isLoading: true }));
     setValidation(prev => ({ ...prev, error: '' }));
 
@@ -143,7 +220,10 @@ export default function SignUpPage() {
       });
 
       if (result?.error) {
-        setValidation(prev => ({ ...prev, error: 'Account created but failed to sign in. Please try signing in manually.' }));
+        setValidation(prev => ({
+          ...prev,
+          error: 'Account created but failed to sign in. Please try signing in manually.',
+        }));
       } else {
         // Redirect based on role with onboarding query
         if (formData.role === 'ARTIST') {
@@ -155,474 +235,274 @@ export default function SignUpPage() {
         }
       }
     } catch (error) {
-      setValidation(prev => ({ ...prev, error: error instanceof Error ? error.message : 'An error occurred. Please try again.' }));
+      setValidation(prev => ({
+        ...prev,
+        error: error instanceof Error ? error.message : 'An error occurred. Please try again.',
+      }));
     } finally {
       setUiState(prev => ({ ...prev, isLoading: false }));
     }
   };
 
-  // Step components
+  const { currentStep, maxSteps, isLoading } = uiState;
+
   const renderStep1 = () => (
-    <div className='space-y-6'>
-      <div className='text-center mb-8'>
-        <UserIcon className='mx-auto h-16 w-16 text-blue-600 mb-4' />
-        <h3 className='text-2xl font-bold text-gray-900'>Let's get to know you</h3>
-        <p className='text-gray-600 mt-2'>Tell us your name and email to get started</p>
+    <div className='space-y-5'>
+      <div>
+        <label htmlFor='displayName' className={labelClass}>
+          Display name
+        </label>
+        <input
+          id='displayName'
+          type='text'
+          autoComplete='nickname'
+          required
+          aria-describedby='displayName-hint'
+          className={fieldClass}
+          value={formData.displayName}
+          onChange={e => setFormData({ ...formData, displayName: e.target.value })}
+        />
+        <p id='displayName-hint' className='mt-1.5 text-sm text-stage-subtle'>
+          At least 2 characters. Other people on DirectFanz see this.
+        </p>
       </div>
-
-      <div className='space-y-4'>
-        <div>
-          <label htmlFor='displayName' className='block text-sm font-semibold text-gray-700 mb-2'>
-            Display Name
-          </label>
-          <input
-            id='displayName'
-            type='text'
-            required
-            className={`w-full px-4 py-3 border-2 rounded-xl focus:outline-none transition-all duration-200 ${
-              formData.displayName.trim().length >= 2
-                ? 'border-green-300 focus:border-green-500 bg-green-50'
-                : 'border-gray-300 focus:border-blue-500'
-            }`}
-            placeholder='Your display name'
-            value={formData.displayName}
-            onChange={e => setFormData({ ...formData, displayName: e.target.value })}
-          />
-          {formData.displayName.trim().length >= 2 && (
-            <div className='flex items-center mt-2 text-green-600'>
-              <CheckCircleIcon className='w-4 h-4 mr-1' />
-              <span className='text-sm'>Great name!</span>
-            </div>
-          )}
-        </div>
-
-        <div>
-          <label htmlFor='email' className='block text-sm font-semibold text-gray-700 mb-2'>
-            Email Address
-          </label>
-          <input
-            id='email'
-            type='email'
-            autoComplete='email'
-            required
-            className={`w-full px-4 py-3 border-2 rounded-xl focus:outline-none transition-all duration-200 ${
-              validation.emailValid
-                ? 'border-green-300 focus:border-green-500 bg-green-50'
-                : 'border-gray-300 focus:border-blue-500'
-            }`}
-            placeholder='your@email.com'
-            value={formData.email}
-            onChange={e => setFormData({ ...formData, email: e.target.value })}
-          />
-          {validation.emailValid && (
-            <div className='flex items-center mt-2 text-green-600'>
-              <CheckCircleIcon className='w-4 h-4 mr-1' />
-              <span className='text-sm'>Valid email format</span>
-            </div>
-          )}
-        </div>
+      <div>
+        <label htmlFor='email' className={labelClass}>
+          Email address
+        </label>
+        <input
+          id='email'
+          type='email'
+          autoComplete='email'
+          required
+          className={fieldClass}
+          value={formData.email}
+          onChange={e => setFormData({ ...formData, email: e.target.value })}
+        />
       </div>
     </div>
   );
 
   const renderStep2 = () => (
-    <div className='space-y-6'>
-      <div className='text-center mb-8'>
-        <div className='mx-auto h-16 w-16 bg-blue-100 rounded-full flex items-center justify-center mb-4'>
-          <span className='text-2xl'>🔐</span>
+    <div className='space-y-5'>
+      <div>
+        <PasswordField
+          id='password'
+          label='Password'
+          value={formData.password}
+          shown={uiState.showPassword}
+          describedBy='password-strength'
+          onChange={password => setFormData({ ...formData, password })}
+          onToggle={() => setUiState(prev => ({ ...prev, showPassword: !prev.showPassword }))}
+        />
+        <div aria-hidden className='mt-3 h-1 overflow-hidden rounded-full bg-stage-line'>
+          <div
+            className='h-full bg-stage-pulse transition-[width] duration-300 motion-reduce:transition-none'
+            style={{ width: formData.password ? validation.passwordStrength.width : '0%' }}
+          />
         </div>
-        <h3 className='text-2xl font-bold text-gray-900'>Create a secure password</h3>
-        <p className='text-gray-600 mt-2'>Your security is our priority</p>
+        <p id='password-strength' aria-live='polite' className='mt-2 text-sm text-stage-muted'>
+          {formData.password
+            ? `This password is ${validation.passwordStrength.strength}.`
+            : 'Use at least three of these:'}
+        </p>
+        <ul className='mt-2 grid gap-1.5 text-sm sm:grid-cols-2'>
+          {(Object.keys(passwordChecks) as (keyof typeof passwordChecks)[]).map(key => {
+            const met = passwordChecks[key](formData.password);
+            return (
+              <li
+                key={key}
+                className={`flex items-center gap-2 ${met ? 'text-stage-text' : 'text-stage-subtle'}`}
+              >
+                {met ? (
+                  <Check aria-hidden className='h-4 w-4 text-stage-pulse' />
+                ) : (
+                  <span aria-hidden className='mx-1.5 h-1 w-1 rounded-full bg-stage-subtle' />
+                )}
+                {PASSWORD_RULES[key]}
+                {met && <span className='sr-only'> (done)</span>}
+              </li>
+            );
+          })}
+        </ul>
       </div>
-
-      <div className='space-y-4'>
-        <div>
-          <label htmlFor='password' className='block text-sm font-semibold text-gray-700 mb-2'>
-            Password
-          </label>
-          <div className='relative'>
-            <input
-              id='password'
-              type={uiState.showPassword ? 'text' : 'password'}
-              autoComplete='new-password'
-              required
-              className='w-full px-4 py-3 pr-12 border-2 border-gray-300 rounded-xl focus:outline-none focus:border-blue-500 transition-all duration-200'
-              placeholder='Create a strong password'
-              value={formData.password}
-              onChange={e => setFormData({ ...formData, password: e.target.value })}
-            />
-            <button
-              type='button'
-              className='absolute inset-y-0 right-0 pr-3 flex items-center'
-              onClick={() => setUiState(prev => ({ ...prev, showPassword: !prev.showPassword }))}
-            >
-              {uiState.showPassword ? (
-                <EyeSlashIcon className='h-5 w-5 text-gray-400 hover:text-gray-600' />
-              ) : (
-                <EyeIcon className='h-5 w-5 text-gray-400 hover:text-gray-600' />
-              )}
-            </button>
-          </div>
-          
-          {/* Password Strength Indicator */}
-          {formData.password.length > 0 && (
-            <div className='mt-3'>
-              <div className='flex items-center justify-between mb-2'>
-                <span className='text-sm font-medium text-gray-700'>Password Strength:</span>
-                <span className={`text-sm font-semibold capitalize ${
-                  validation.passwordStrength.color === 'green' ? 'text-green-600' :
-                  validation.passwordStrength.color === 'yellow' ? 'text-yellow-600' : 'text-red-600'
-                }`}>
-                  {validation.passwordStrength.strength}
-                </span>
-              </div>
-              <div className='w-full bg-gray-200 rounded-full h-2'>
-                <div 
-                  className={`h-2 rounded-full transition-all duration-300 ${
-                    validation.passwordStrength.color === 'green' ? 'bg-green-500' :
-                    validation.passwordStrength.color === 'yellow' ? 'bg-yellow-500' : 'bg-red-500'
-                  }`}
-                  style={{ width: validation.passwordStrength.width }}
-                />
-              </div>
-            </div>
-          )}
-          
-          {/* Password Requirements */}
-          {formData.password.length > 0 && (
-            <div className='mt-3 space-y-1'>
-              <div className='grid grid-cols-2 gap-2 text-sm'>
-                {Object.entries(passwordChecks).map(([key, check]) => {
-                  const isValid = check(formData.password);
-                  const labels = {
-                    minLength: '8+ characters',
-                    hasUpperCase: 'Uppercase',
-                    hasLowerCase: 'Lowercase', 
-                    hasNumbers: 'Numbers',
-                    hasSpecialChar: 'Special chars'
-                  };
-                  
-                  return (
-                    <div key={key} className={`flex items-center ${
-                      isValid ? 'text-green-600' : 'text-gray-400'
-                    }`}>
-                      {isValid ? (
-                        <CheckCircleIcon className='w-4 h-4 mr-1' />
-                      ) : (
-                        <XCircleIcon className='w-4 h-4 mr-1' />
-                      )}
-                      <span>{labels[key as keyof typeof labels]}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div>
-          <label htmlFor='confirmPassword' className='block text-sm font-semibold text-gray-700 mb-2'>
-            Confirm Password
-          </label>
-          <div className='relative'>
-            <input
-              id='confirmPassword'
-              type={uiState.showConfirmPassword ? 'text' : 'password'}
-              required
-              className={`w-full px-4 py-3 pr-12 border-2 rounded-xl focus:outline-none transition-all duration-200 ${
-                validation.passwordsMatch && formData.confirmPassword.length > 0
-                  ? 'border-green-300 focus:border-green-500 bg-green-50'
-                  : 'border-gray-300 focus:border-blue-500'
-              }`}
-              placeholder='Confirm your password'
-              value={formData.confirmPassword}
-              onChange={e => setFormData({ ...formData, confirmPassword: e.target.value })}
-            />
-            <button
-              type='button'
-              className='absolute inset-y-0 right-0 pr-3 flex items-center'
-              onClick={() => setUiState(prev => ({ ...prev, showConfirmPassword: !prev.showConfirmPassword }))}
-            >
-              {uiState.showConfirmPassword ? (
-                <EyeSlashIcon className='h-5 w-5 text-gray-400 hover:text-gray-600' />
-              ) : (
-                <EyeIcon className='h-5 w-5 text-gray-400 hover:text-gray-600' />
-              )}
-            </button>
-          </div>
-          
-          {formData.confirmPassword.length > 0 && (
-            <div className='mt-2'>
-              {validation.passwordsMatch ? (
-                <div className='flex items-center text-green-600'>
-                  <CheckCircleIcon className='w-4 h-4 mr-1' />
-                  <span className='text-sm'>Passwords match!</span>
-                </div>
-              ) : (
-                <div className='flex items-center text-red-600'>
-                  <XCircleIcon className='w-4 h-4 mr-1' />
-                  <span className='text-sm'>Passwords don't match</span>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+      <div>
+        <PasswordField
+          id='confirmPassword'
+          label='Password again'
+          value={formData.confirmPassword}
+          shown={uiState.showConfirmPassword}
+          describedBy='password-match'
+          onChange={confirmPassword => setFormData({ ...formData, confirmPassword })}
+          onToggle={() =>
+            setUiState(prev => ({ ...prev, showConfirmPassword: !prev.showConfirmPassword }))
+          }
+        />
+        <p
+          id='password-match'
+          aria-live='polite'
+          className='mt-1.5 min-h-5 text-sm text-stage-muted'
+        >
+          {formData.confirmPassword &&
+            (validation.passwordsMatch ? 'The passwords match.' : 'The passwords don’t match yet.')}
+        </p>
       </div>
     </div>
   );
 
   const renderStep3 = () => (
     <div className='space-y-6'>
-      <div className='text-center mb-8'>
-        <div className='mx-auto h-16 w-16 bg-blue-100 rounded-full flex items-center justify-center mb-4'>
-          <span className='text-2xl'>🎯</span>
-        </div>
-        <h3 className='text-2xl font-bold text-gray-900'>What brings you to DirectFanZ?</h3>
-        <p className='text-gray-600 mt-2'>Choose your role to personalize your experience</p>
-      </div>
-
-      <div className='space-y-4'>
-        {/* Role Selection Cards */}
-        <div className='grid gap-4'>
-          <div 
-            className={`relative p-6 border-2 rounded-xl cursor-pointer transition-all duration-200 hover:shadow-lg ${
-              formData.role === 'FAN' 
-                ? 'border-blue-500 bg-blue-50 shadow-md' 
-                : 'border-gray-200 hover:border-gray-300'
-            }`}
-            onClick={() => setFormData({ ...formData, role: 'FAN' })}
+      <fieldset className='space-y-3'>
+        <legend className='sr-only'>{STEP_TITLES[2]}</legend>
+        {ROLES.map(role => (
+          <label
+            key={role.value}
+            className='flex cursor-pointer gap-3 rounded-control border border-stage-line-strong p-4 transition-colors hover:border-white/30 has-[:checked]:border-stage-pulse has-[:checked]:bg-stage-pulse/[0.06]'
           >
-            <div className='flex items-start space-x-4'>
-              <div className='flex-shrink-0'>
-                <HeartIcon className='w-8 h-8 text-red-500' />
-              </div>
-              <div className='flex-1'>
-                <div className='flex items-center'>
-                  <input
-                    type='radio'
-                    value='FAN'
-                    checked={formData.role === 'FAN'}
-                    onChange={() => setFormData({ ...formData, role: 'FAN' })}
-                    className='h-4 w-4 text-blue-600 border-gray-300 focus:ring-blue-500'
-                  />
-                  <h4 className='ml-3 text-lg font-semibold text-gray-900'>I'm a Fan</h4>
-                </div>
-                <p className='mt-2 text-gray-600 text-sm leading-relaxed'>
-                  I want to discover amazing creators, support their work, and get access to exclusive content
-                </p>
-                <div className='mt-3 flex flex-wrap gap-2'>
-                  <span className='inline-block px-2 py-1 text-xs bg-blue-100 text-blue-800 rounded-full'>
-                    Exclusive Content
-                  </span>
-                  <span className='inline-block px-2 py-1 text-xs bg-green-100 text-green-800 rounded-full'>
-                    Support Creators
-                  </span>
-                  <span className='inline-block px-2 py-1 text-xs bg-purple-100 text-purple-800 rounded-full'>
-                    Community Access
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div 
-            className={`relative p-6 border-2 rounded-xl cursor-pointer transition-all duration-200 hover:shadow-lg ${
-              formData.role === 'ARTIST' 
-                ? 'border-blue-500 bg-blue-50 shadow-md' 
-                : 'border-gray-200 hover:border-gray-300'
-            }`}
-            onClick={() => setFormData({ ...formData, role: 'ARTIST' })}
-          >
-            <div className='flex items-start space-x-4'>
-              <div className='flex-shrink-0'>
-                <MicrophoneIcon className='w-8 h-8 text-purple-500' />
-              </div>
-              <div className='flex-1'>
-                <div className='flex items-center'>
-                  <input
-                    type='radio'
-                    value='ARTIST'
-                    checked={formData.role === 'ARTIST'}
-                    onChange={() => setFormData({ ...formData, role: 'ARTIST' })}
-                    className='h-4 w-4 text-blue-600 border-gray-300 focus:ring-blue-500'
-                  />
-                  <h4 className='ml-3 text-lg font-semibold text-gray-900'>I'm a Creator</h4>
-                </div>
-                <p className='mt-2 text-gray-600 text-sm leading-relaxed'>
-                  I want to share my creative work, build a community of fans, and earn from my passion
-                </p>
-                <div className='mt-3 flex flex-wrap gap-2'>
-                  <span className='inline-block px-2 py-1 text-xs bg-yellow-100 text-yellow-800 rounded-full'>
-                    Monetize Content
-                  </span>
-                  <span className='inline-block px-2 py-1 text-xs bg-indigo-100 text-indigo-800 rounded-full'>
-                    Build Fanbase
-                  </span>
-                  <span className='inline-block px-2 py-1 text-xs bg-pink-100 text-pink-800 rounded-full'>
-                    Creative Tools
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Artists join by invite */}
-        {formData.role === 'ARTIST' && (
-          <div>
-            <label htmlFor='inviteCode' className='block text-sm font-semibold text-gray-700 mb-2'>
-              Artist invite code
-            </label>
             <input
-              id='inviteCode'
-              type='text'
-              autoComplete='off'
-              required
-              value={formData.inviteCode}
-              onChange={e => setFormData({ ...formData, inviteCode: e.target.value })}
-              className='w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500'
-              placeholder='From your invite'
+              type='radio'
+              name='role'
+              value={role.value}
+              checked={formData.role === role.value}
+              onChange={() => setFormData({ ...formData, role: role.value })}
+              className='mt-1 h-4 w-4 shrink-0 accent-stage-pulse'
             />
-            <p className='mt-1 text-xs text-gray-500'>Artist accounts are by invite.</p>
-          </div>
-        )}
+            <span>
+              <span className='block font-semibold text-stage-text'>{role.title}</span>
+              <span className='mt-1 block text-sm text-stage-muted'>{role.text}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
 
-        {/* Terms and Privacy */}
-        <div className='pt-4 space-y-4'>
-          <div className='flex items-start'>
-            <input
-              id='agreedToTerms'
-              type='checkbox'
-              checked={formData.agreedToTerms}
-              onChange={e => setFormData({ ...formData, agreedToTerms: e.target.checked })}
-              className='h-4 w-4 mt-1 text-blue-600 border-gray-300 rounded focus:ring-blue-500'
-            />
-            <label htmlFor='agreedToTerms' className='ml-3 text-sm text-gray-700 leading-relaxed'>
-              I agree to the{' '}
-              <Link
-                href='/terms'
-                target='_blank'
-                className='text-blue-600 hover:text-blue-700 underline'
-              >
-                Terms of Service
-              </Link>{' '}
-              and{' '}
-              <Link
-                href='/privacy'
-                target='_blank'
-                className='text-blue-600 hover:text-blue-700 underline'
-              >
-                Privacy Policy
-              </Link>
-            </label>
-          </div>
+      {formData.role === 'ARTIST' && (
+        <div>
+          <label htmlFor='inviteCode' className={labelClass}>
+            Artist invite code
+          </label>
+          <input
+            id='inviteCode'
+            type='text'
+            autoComplete='off'
+            required
+            aria-describedby='inviteCode-hint'
+            value={formData.inviteCode}
+            onChange={e => setFormData({ ...formData, inviteCode: e.target.value })}
+            className={fieldClass}
+          />
+          <p id='inviteCode-hint' className='mt-1.5 text-sm text-stage-subtle'>
+            It’s in the invite you were sent.
+          </p>
         </div>
+      )}
+
+      <div className='flex items-start gap-3'>
+        <input
+          id='agreedToTerms'
+          type='checkbox'
+          checked={formData.agreedToTerms}
+          onChange={e => setFormData({ ...formData, agreedToTerms: e.target.checked })}
+          className='mt-1 h-4 w-4 shrink-0 accent-stage-pulse'
+        />
+        <label htmlFor='agreedToTerms' className='text-sm leading-relaxed text-stage-muted'>
+          I agree to the{' '}
+          <Link href='/terms' target='_blank' className={linkClass}>
+            Terms of Service
+          </Link>{' '}
+          and{' '}
+          <Link href='/privacy' target='_blank' className={linkClass}>
+            Privacy Policy
+          </Link>
+        </label>
       </div>
     </div>
   );
 
   return (
-    <div className='min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50 py-12 px-4 sm:px-6 lg:px-8'>
-      <div className='max-w-2xl mx-auto'>
-        {/* Header */}
-        <div className='text-center mb-8'>
-          <h1 className='text-4xl font-bold text-gray-900 mb-2'>Join DirectFanZ</h1>
-          <p className='text-gray-600'>
-            Already have an account?{' '}
-            <Link href='/auth/signin' className='font-semibold text-blue-600 hover:text-blue-700 transition-colors'>
-              Sign in here
-            </Link>
-          </p>
-        </div>
-
-        {/* Progress Bar */}
-        <div className='mb-8'>
-          <div className='flex items-center justify-between mb-2'>
-            <span className='text-sm font-medium text-gray-700'>Step {uiState.currentStep} of {uiState.maxSteps}</span>
-            <span className='text-sm text-gray-500'>{Math.round((uiState.currentStep / uiState.maxSteps) * 100)}% complete</span>
+    <div className='stage min-h-screen'>
+      <div className='stage-spotlight min-h-screen'>
+        <div className='mx-auto grid max-w-6xl gap-10 px-4 pb-28 pt-12 sm:px-6 lg:grid-cols-2 lg:gap-16 lg:px-8 lg:pt-24'>
+          <div>
+            <Eyebrow>Create an account</Eyebrow>
+            <h1 className='stage-display mt-4 text-[clamp(2.75rem,7vw,5rem)] text-stage-text'>
+              Join DirectFanz
+            </h1>
+            <p className='mt-5 max-w-md text-lg leading-relaxed text-stage-muted'>
+              Music and film straight from the artist, released here first.
+            </p>
+            <p className='mt-6 text-stage-muted'>
+              Already have an account?{' '}
+              <Link href='/auth/signin' className={linkClass}>
+                Sign in
+              </Link>
+            </p>
           </div>
-          <div className='w-full bg-gray-200 rounded-full h-2'>
-            <div 
-              className='bg-gradient-to-r from-blue-500 to-purple-600 h-2 rounded-full transition-all duration-500 ease-out'
-              style={{ width: `${(uiState.currentStep / uiState.maxSteps) * 100}%` }}
-            />
-          </div>
-        </div>
 
-        {/* Form Card */}
-        <div className='bg-white rounded-2xl shadow-xl border border-gray-100 p-8'>
-          <form onSubmit={handleSubmit}>
-            {/* Error Display */}
+          <form
+            onSubmit={handleSubmit}
+            className='rounded-media border border-stage-line bg-stage-surface p-5 sm:p-8'
+          >
+            <p className='text-sm text-stage-subtle'>
+              Step {currentStep} of {maxSteps}
+            </p>
+            <div aria-hidden className='mt-3 flex gap-1.5'>
+              {STEP_TITLES.map((title, index) => (
+                <span
+                  key={title}
+                  className={`h-1 flex-1 rounded-full ${index < currentStep ? 'bg-stage-pulse' : 'bg-stage-line-strong'}`}
+                />
+              ))}
+            </div>
+            <h2 className='mb-6 mt-6 text-2xl font-semibold tracking-tight text-stage-text'>
+              {STEP_TITLES[currentStep - 1]}
+            </h2>
+
             {validation.error && (
-              <div className='mb-6 p-4 bg-red-50 border border-red-200 rounded-xl'>
-                <div className='flex items-center'>
-                  <XCircleIcon className='w-5 h-5 text-red-500 mr-2' />
-                  <span className='text-red-700 text-sm font-medium'>{validation.error}</span>
-                </div>
-              </div>
+              <p
+                role='alert'
+                className='mb-6 flex gap-2 rounded-control border border-stage-line-strong bg-stage-raised p-3 text-sm text-stage-text'
+              >
+                <X aria-hidden className='mt-0.5 h-4 w-4 shrink-0' />
+                {validation.error}
+              </p>
             )}
 
-            {/* Step Content */}
-            {uiState.currentStep === 1 && renderStep1()}
-            {uiState.currentStep === 2 && renderStep2()}
-            {uiState.currentStep === 3 && renderStep3()}
+            {currentStep === 1 && renderStep1()}
+            {currentStep === 2 && renderStep2()}
+            {currentStep === 3 && renderStep3()}
 
-            {/* Navigation Buttons */}
-            <div className='flex items-center justify-between pt-8 mt-8 border-t border-gray-200'>
-              <div>
-                {uiState.currentStep > 1 ? (
-                  <button
-                    type='button'
-                    onClick={prevStep}
-                    disabled={uiState.isLoading}
-                    className='flex items-center px-6 py-3 text-gray-700 bg-gray-100 border border-gray-300 rounded-xl hover:bg-gray-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed'
-                  >
-                    <svg className='w-5 h-5 mr-2' fill='none' stroke='currentColor' viewBox='0 0 24 24'>
-                      <path strokeLinecap='round' strokeLinejoin='round' strokeWidth={2} d='M15 19l-7-7 7-7' />
-                    </svg>
-                    Back
-                  </button>
-                ) : (
-                  <div /> // Empty div for spacing
-                )}
-              </div>
-
-              <div className='flex items-center gap-4'>
-                {uiState.currentStep < uiState.maxSteps ? (
-                  <button
-                    type='button'
-                    onClick={nextStep}
-                    disabled={!canProceedToNext() || uiState.isLoading}
-                    className='flex items-center px-8 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed font-semibold'
-                  >
-                    Continue
-                    <svg className='w-5 h-5 ml-2' fill='none' stroke='currentColor' viewBox='0 0 24 24'>
-                      <path strokeLinecap='round' strokeLinejoin='round' strokeWidth={2} d='M9 5l7 7-7 7' />
-                    </svg>
-                  </button>
-                ) : (
-                  <button
-                    type='submit'
-                    disabled={!canProceedToNext() || uiState.isLoading}
-                    className='flex items-center px-8 py-3 bg-gradient-to-r from-blue-600 to-purple-600 text-white rounded-xl hover:from-blue-700 hover:to-purple-700 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed font-semibold shadow-lg hover:shadow-xl'
-                  >
-                    {uiState.isLoading ? (
-                      <>
-                        <svg className='animate-spin -ml-1 mr-3 h-5 w-5 text-white' fill='none' viewBox='0 0 24 24'>
-                          <circle className='opacity-25' cx='12' cy='12' r='10' stroke='currentColor' strokeWidth='4' />
-                          <path className='opacity-75' fill='currentColor' d='M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z' />
-                        </svg>
-                        Creating Account...
-                      </>
-                    ) : (
-                      <>
-                        Create My Account
-                        <span className='ml-2 text-lg'>🎉</span>
-                      </>
-                    )}
-                  </button>
-                )}
-              </div>
+            <div className='mt-8 flex gap-3'>
+              {currentStep > 1 && (
+                <button
+                  type='button'
+                  onClick={prevStep}
+                  disabled={isLoading}
+                  className={secondaryButton}
+                >
+                  Back
+                </button>
+              )}
+              {currentStep < maxSteps ? (
+                // The key keeps React from turning this button into the submit button mid-click.
+                <button
+                  key='continue'
+                  type='button'
+                  onClick={nextStep}
+                  disabled={!canProceedToNext() || isLoading}
+                  className={`${primaryButton} min-h-12 flex-1`}
+                >
+                  Continue
+                </button>
+              ) : (
+                <button
+                  key='submit'
+                  type='submit'
+                  disabled={!canProceedToNext() || isLoading}
+                  className={`${primaryButton} min-h-12 flex-1`}
+                >
+                  {isLoading ? 'Creating your account…' : 'Create account'}
+                </button>
+              )}
             </div>
           </form>
         </div>
