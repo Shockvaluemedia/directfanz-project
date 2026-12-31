@@ -3,15 +3,18 @@ jest.mock('@/lib/stripe', () => ({
   calculatePlatformFeeCents: (cents: number, rate = 0.1) => Math.round(cents * rate),
   createOrRetrieveCustomer: jest.fn(),
   createOneTimeCheckoutSession: jest.fn(),
+  stripe: { checkout: { sessions: { list: jest.fn() } } },
 }));
 
+jest.mock('@/lib/platform-fee-return', () => ({ returnPlatformFee: jest.fn() }));
 jest.mock('@/lib/fan-list', () => ({ joinFanList: jest.fn() }));
 jest.mock('@/lib/marketing-events', () => ({ emitMarketingEvent: jest.fn() }));
 
 import { prisma } from '@/lib/prisma';
 import { joinFanList } from '@/lib/fan-list';
 import { emitMarketingEvent } from '@/lib/marketing-events';
-import { createOneTimeCheckoutSession, createOrRetrieveCustomer } from '@/lib/stripe';
+import { returnPlatformFee } from '@/lib/platform-fee-return';
+import { createOneTimeCheckoutSession, createOrRetrieveCustomer, stripe } from '@/lib/stripe';
 import {
   createPurchaseCheckout,
   handlePurchaseChargeRefunded,
@@ -192,7 +195,7 @@ describe('createPurchaseCheckout', () => {
         itemId: 'stream_1',
         baseUrl: '',
       })
-    ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('under review') });
+    ).rejects.toMatchObject({ status: 409, message: expect.stringContaining('checking your payment') });
     expect(mockCreateSession).not.toHaveBeenCalled();
   });
 
@@ -396,6 +399,20 @@ describe('purchase webhook handlers', () => {
     });
   });
 
+  it('returns the platform fee once access is gone, and only for our own sales', async () => {
+    const refund = { refunded: true, payment_intent: 'pi_test_1', application_fee: 'fee_1' } as any;
+    (returnPlatformFee as jest.Mock).mockImplementationOnce(async () => {
+      expect(db.purchases.updateMany).toHaveBeenCalled();
+    });
+    await handlePurchaseChargeRefunded(refund);
+    expect(returnPlatformFee).toHaveBeenCalledWith(refund);
+
+    (returnPlatformFee as jest.Mock).mockClear();
+    db.purchases.findUnique.mockResolvedValue(null);
+    await handlePurchaseChargeRefunded(refund);
+    expect(returnPlatformFee).not.toHaveBeenCalled();
+  });
+
   it('leaves a partially refunded purchase as it is', async () => {
     await handlePurchaseChargeRefunded({ refunded: false, payment_intent: 'pi_test_1' } as any);
 
@@ -439,14 +456,66 @@ describe('purchase webhook handlers on a Connect account', () => {
     expect(db.artists.update).not.toHaveBeenCalled();
   });
 
+  it('takes back a held order that an admin completed while its refund was arriving', async () => {
+    const held = { ...onArtistAccount, itemType: 'TRACK', itemId: 'item_1', status: 'REVIEW' };
+    db.$transaction.mockImplementation((callback: (tx: typeof db) => unknown) => callback(db));
+    db.purchases.findUnique.mockResolvedValue(held);
+    db.purchases.findUniqueOrThrow = jest.fn().mockResolvedValue({ ...held, status: 'PAID' });
+
+    await handlePurchaseChargeRefunded(
+      { refunded: true, payment_intent: 'pi_test_1' } as any,
+      'acct_artist'
+    );
+
+    expect(db.purchases.updateMany).toHaveBeenCalledWith({
+      where: { id: 'pur_1', status: 'PAID' },
+      data: expect.objectContaining({ status: 'REFUNDED' }),
+    });
+    expect(db.artists.update).toHaveBeenCalled();
+  });
+
+  it('returns the fee on a refund that beats its checkout, but never a membership fee', async () => {
+    const refund = {
+      refunded: true,
+      amount: 1250,
+      amount_refunded: 1250,
+      payment_intent: 'pi_test_1',
+      application_fee: 'fee_1',
+    } as any;
+    const list = stripe.checkout.sessions.list as jest.Mock;
+    db.$transaction.mockResolvedValue(null);
+    db.purchases.findUnique.mockImplementation(async ({ where }: any) =>
+      where.id === 'pur_1' ? onArtistAccount : null
+    );
+
+    // A renewal has no checkout; a first membership payment has one without a purchase.
+    for (const data of [[], [session({ metadata: { tierId: 'tier_1' } })]]) {
+      list.mockResolvedValueOnce({ data });
+      await handlePurchaseChargeRefunded(refund, 'acct_artist');
+    }
+    list.mockResolvedValue({ data: [session()] });
+    await handlePurchaseChargeRefunded(refund, 'acct_someone_else');
+    expect(returnPlatformFee).not.toHaveBeenCalled();
+
+    await handlePurchaseChargeRefunded(refund, 'acct_artist');
+    expect(list).toHaveBeenLastCalledWith(
+      { payment_intent: 'pi_test_1', limit: 1 },
+      { stripeAccount: 'acct_artist' }
+    );
+    expect(returnPlatformFee).toHaveBeenCalledWith(refund);
+  });
+
   it('refunds a mismatched pilot order in review against the amount actually charged', async () => {
-    db.purchases.findUnique.mockResolvedValue({
+    const held = {
       ...onArtistAccount,
       seeReleaseId: 'rel_synthetic',
       amount: 10,
       status: 'REVIEW',
       reviewReason: 'PAYMENT_MISMATCH',
-    });
+    };
+    db.$transaction.mockImplementation((callback: (tx: typeof db) => unknown) => callback(db));
+    db.purchases.findUnique.mockResolvedValue(held);
+    db.purchases.findUniqueOrThrow = jest.fn().mockResolvedValue(held);
 
     await handlePurchaseChargeRefunded(
       { refunded: true, amount: 1500, amount_refunded: 1500, payment_intent: 'pi_test_1' } as any,

@@ -1,5 +1,6 @@
 import { mayUseAccount } from '@/lib/account-status';
 import { feeRateFor } from '@/lib/artist-plan';
+import { returnPlatformFee } from '@/lib/platform-fee-return';
 import crypto from 'crypto';
 import { checkRefundAmount, holdEarlyRefund, matchEarlyRefund } from '@/lib/see/early-refunds';
 import { holdPeriodForReview, recordPaidDrop, recordRefund } from '@/lib/see/settlements';
@@ -11,6 +12,7 @@ import {
   calculatePlatformFeeCents,
   createOneTimeCheckoutSession,
   createOrRetrieveCustomer,
+  stripe,
 } from '@/lib/stripe';
 import {
   confirmDropUnit,
@@ -342,7 +344,10 @@ export async function createPurchaseCheckout(
       select: { id: true },
     })
   ) {
-    throw new PurchaseError('Your payment for this is under review. We will email you.', 409);
+    throw new PurchaseError(
+      'We are checking your payment for this. You will get it, or a full refund, within two business days.',
+      409
+    );
   }
 
   // A drop checkout holds one unit until it is paid, fails or expires, so the
@@ -760,7 +765,7 @@ export async function handlePurchaseCheckoutPaid(
 }
 
 /** The marketing feed event for a paid purchase of this kind of item. */
-function purchaseEventType(itemType: string): MarketingEventType {
+export function purchaseEventType(itemType: string): MarketingEventType {
   if (itemType === 'DROP') return 'drop.purchased';
   if (itemType === 'LIVE_STREAM_TICKET' || itemType === EVENT_TICKET) return 'ticket.purchased';
   return 'purchase.completed';
@@ -811,8 +816,42 @@ export async function handlePurchaseCheckoutExpired(
   await endPendingPurchase(session, PURCHASE_STATUS.EXPIRED, connectedAccountId);
 }
 
-/** charge.refunded: a full refund takes the item back. */
+/** charge.refunded: a full refund takes the item back, and the platform fee follows the refund. */
 export async function handlePurchaseChargeRefunded(
+  charge: Stripe.Charge,
+  connectedAccountId?: string | null
+): Promise<void> {
+  await applyChargeRefund(charge, connectedAccountId);
+  // Access and records come first. If the fee can't be returned now, this throws and
+  // Stripe's retry finds the records already settled and returns only the fee.
+  if (charge.application_fee && (await isOurCharge(charge, connectedAccountId))) {
+    await returnPlatformFee(charge);
+  }
+}
+
+/** A single purchase of ours on this account, whether or not its checkout has arrived yet. */
+async function isOurCharge(
+  charge: Stripe.Charge,
+  connectedAccountId?: string | null
+): Promise<boolean> {
+  const pi = charge.payment_intent;
+  const paymentIntentId = typeof pi === 'string' ? pi : pi?.id;
+  if (!paymentIntentId) return false;
+  const purchase = await prisma.purchases.findUnique({
+    where: { stripePaymentIntentId: paymentIntentId },
+  });
+  if (purchase) return belongsToAccount(purchase, connectedAccountId);
+  if (!connectedAccountId) return false;
+  // The refund came before its checkout. Memberships on the same account carry a platform
+  // fee too, so only a checkout that names one of our purchases counts.
+  const { data } = await stripe.checkout.sessions.list(
+    { payment_intent: paymentIntentId, limit: 1 },
+    { stripeAccount: connectedAccountId }
+  );
+  return Boolean(data[0] && (await findPurchaseForSession(data[0], connectedAccountId)));
+}
+
+async function applyChargeRefund(
   charge: Stripe.Charge,
   connectedAccountId?: string | null
 ): Promise<void> {
@@ -821,32 +860,44 @@ export async function handlePurchaseChargeRefunded(
   if (!piId) return;
 
   const existing = await prisma.purchases.findUnique({ where: { stripePaymentIntentId: piId } });
-  const purchase = existing ?? (connectedAccountId
+  const found = existing ?? (connectedAccountId
     ? await prisma.$transaction(tx =>
         holdEarlyRefund(tx, { stripeAccountId: connectedAccountId, paymentIntentId: piId }, charge)
       )
     : null);
-  if (!purchase || !belongsToAccount(purchase, connectedAccountId)) return;
-  if (purchase.seeReleaseId) {
+  if (!found || !belongsToAccount(found, connectedAccountId)) return;
+  if (found.seeReleaseId) {
     // An order routed to review (for example PAYMENT_MISMATCH) may have charged a
     // different amount than the purchase, also after it moved on to REFUNDED; refunds
     // are checked against the actual charge. Paid orders never carry a reviewReason.
     checkRefundAmount(
       charge.amount_refunded,
       charge.refunded,
-      purchase.reviewReason ? charge.amount : decimalToCents(purchase.amount)
+      found.reviewReason ? charge.amount : decimalToCents(found.amount)
     );
   }
 
-  if (purchase.status === PURCHASE_STATUS.REVIEW) {
-    // Review orders never granted an entitlement or credited the artist.
-    if (charge.refunded) {
-      await prisma.purchases.updateMany({
-        where: { id: purchase.id, status: 'REVIEW' },
-        data: { status: PURCHASE_STATUS.REFUNDED, refundedAt: new Date() },
-      });
-    }
-    return;
+  let purchase = found;
+  if (found.status === PURCHASE_STATUS.REVIEW) {
+    // Review orders never granted an entitlement or credited the artist. An admin may be
+    // completing this one right now: wait for that, and treat it as paid if it went through.
+    const completed = await prisma.$transaction(
+      async tx => {
+        await tx.$queryRaw`SELECT "id" FROM "purchases" WHERE "id" = ${found.id} FOR UPDATE`;
+        const current = await tx.purchases.findUniqueOrThrow({ where: { id: found.id } });
+        if (current.status !== PURCHASE_STATUS.REVIEW) return current;
+        if (charge.refunded) {
+          await tx.purchases.updateMany({
+            where: { id: found.id, status: PURCHASE_STATUS.REVIEW },
+            data: { status: PURCHASE_STATUS.REFUNDED, refundedAt: new Date() },
+          });
+        }
+        return null;
+      },
+      { maxWait: 10_000, timeout: 40_000 }
+    );
+    if (!completed) return;
+    purchase = completed;
   }
   if (!charge.refunded) {
     // Partial refunds retain the entitlement but reduce reportable principal.

@@ -9,6 +9,7 @@ import { POST } from '@/app/api/see/events/route';
 import { prisma } from '@/lib/prisma';
 import { updateDrop } from '@/lib/drops';
 import { stripe } from '@/lib/stripe';
+import { completeHeldPayment, refundHeldPayment } from '@/lib/payment-review';
 import {
   createPurchaseCheckout,
   handlePurchaseCheckoutPaid,
@@ -126,7 +127,7 @@ async function scenario(outcome: Outcome) {
     release_date: '2025-01-01',
     title: 'Pilot',
   });
-  assert.equal(await send(published), 409);
+  assert.equal(await send(published), 503);
   await prisma.see_artists.create({
     data: { artistId: externalArtist, localArtistId: artistId, tenantRef },
   });
@@ -328,6 +329,96 @@ async function scenario(outcome: Outcome) {
       0
     );
     process.stdout.write('PASS payment review for ' + outcome + '\n');
+
+    // An admin settles it. Stripe is simulated; the database work is real.
+    const country = outcome === 'late' ? 'US' : 'CA';
+    let feeReturned = 0;
+    Object.assign(stripe.paymentIntents, {
+      retrieve: async () => ({
+        status: 'succeeded',
+        amount_received: 1000,
+        currency: 'usd',
+        latest_charge: {
+          paid: true,
+          refunded: false,
+          amount_refunded: 0,
+          disputed: false,
+          billing_details: { address: { country } },
+        },
+      }),
+    });
+    Object.assign(stripe.refunds, { create: async () => ({ id: 're_test' }) });
+    Object.assign(stripe.applicationFees, {
+      retrieve: async () => ({ amount: 100, amount_refunded: feeReturned }),
+      createRefund: async (_id: string, params: { amount: number }) => {
+        feeReturned += params.amount;
+      },
+    });
+    const credit = async () =>
+      Number((await prisma.artists.findUniqueOrThrow({ where: { userId: artistId } })).totalEarnings);
+    if (outcome === 'late') {
+      status = 'blocked';
+      await assert.rejects(completeHeldPayment(purchaseId, 'admin'), /paused/);
+      status = 'cleared';
+      // A refund that arrives mid-completion waits, then takes the finished sale back.
+      const answer = stripe.paymentIntents.retrieve;
+      let race: Promise<void> | undefined;
+      Object.assign(stripe.paymentIntents, {
+        retrieve: async (...args: Parameters<typeof answer>) => {
+          race ??= handlePurchaseChargeRefunded(
+            {
+              payment_intent: intent,
+              amount: 1000,
+              amount_refunded: 100,
+              refunded: false,
+            } as Stripe.Charge,
+            accountId
+          );
+          await new Promise(resolve => setTimeout(resolve, 300));
+          return answer(...args);
+        },
+      });
+      const both = await Promise.allSettled([
+        completeHeldPayment(purchaseId, 'admin'),
+        completeHeldPayment(purchaseId, 'admin'),
+      ]);
+      assert.equal(both.filter(result => result.status === 'fulfilled').length, 1);
+      assert.equal(await hasPaidPurchase(fan.id, 'DROP', drop.id), true);
+      const counters = await prisma.drops.findUniqueOrThrow({ where: { id: drop.id } });
+      assert.deepEqual([counters.soldCount, counters.reservedCount], [1, 0]);
+      await race;
+      const ledger = await prisma.see_sales_ledger.findMany({
+        where: { purchaseId },
+        orderBy: { refundedMinor: 'asc' },
+      });
+      assert.deepEqual(ledger.map(row => row.refundedMinor), [0, 100]);
+      assert.equal(await credit(), 9);
+    } else {
+      await assert.rejects(completeHeldPayment(purchaseId, 'admin'), /country/);
+      await refundHeldPayment(purchaseId, 'admin');
+    }
+    const refund = (amount_refunded: number) =>
+      handlePurchaseChargeRefunded(
+        {
+          payment_intent: intent,
+          application_fee: 'fee_test',
+          amount: 1000,
+          amount_refunded,
+          refunded: amount_refunded === 1000,
+        } as Stripe.Charge,
+        accountId
+      );
+    await Promise.all([refund(250), refund(250)]);
+    assert.equal(feeReturned, 25);
+    await Promise.all([refund(1000), refund(250), refund(1000)]);
+    assert.equal(feeReturned, 100);
+    assert.equal(await credit(), 0);
+    assert.equal(await hasPaidPurchase(fan.id, 'DROP', drop.id), false);
+    assert.equal(
+      (await prisma.purchases.findUniqueOrThrow({ where: { id: purchaseId } })).status,
+      'REFUNDED'
+    );
+    process.stdout.write('PASS review settled and platform fee returned for ' + outcome + '\n');
     return;
   }
 
