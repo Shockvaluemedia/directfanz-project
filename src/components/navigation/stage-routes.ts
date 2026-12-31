@@ -1,5 +1,6 @@
 /** Pages drawn in the dark stage style; everything else stays light. */
 export const STAGE_PREFIXES = [
+  '/auth',
   '/admin/companies',
   '/community',
   '/company',
