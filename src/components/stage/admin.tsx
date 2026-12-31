@@ -7,6 +7,7 @@ const SECTIONS = [
   { href: '/admin/dashboard', label: 'Overview' },
   { href: '/admin/moderation', label: 'Reports' },
   { href: '/admin/payments', label: 'Payments' },
+  { href: '/admin/rights', label: 'Rights' },
   { href: '/admin/content', label: 'Content' },
   { href: '/admin/users', label: 'People' },
   { href: '/admin/companies', label: 'Companies' },
