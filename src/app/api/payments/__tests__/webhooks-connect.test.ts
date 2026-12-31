@@ -8,6 +8,7 @@ jest.mock('@/lib/prisma', () => ({
     subscriptions: { create: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
     tiers: { update: jest.fn(), findUnique: jest.fn() },
     artists: { update: jest.fn(), updateMany: jest.fn(), findUnique: jest.fn() },
+    companies: { updateMany: jest.fn() },
     users: { findUnique: jest.fn() },
     stripe_webhook_events: {
       create: jest.fn(),
@@ -92,7 +93,7 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
     signedWith(CONNECT_SECRET, {
       type: 'checkout.session.completed',
       created: 1764547800,
-      account: 'acct_nahvee',
+      account: 'acct_seller',
       data: { object: session },
     });
 
@@ -101,7 +102,7 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
     expect(res.status).toBe(200);
     expect(handlePurchaseCheckoutPaid).toHaveBeenCalledWith(
       session,
-      'acct_nahvee',
+      'acct_seller',
       new Date(1764547800 * 1000)
     );
   });
@@ -110,12 +111,12 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
     const charge = { id: 'ch_1', refunded: true, payment_intent: 'pi_1' };
     signedWith(CONNECT_SECRET, {
       type: 'charge.refunded',
-      account: 'acct_nahvee',
+      account: 'acct_seller',
       data: { object: charge },
     });
 
     expect((await post()).status).toBe(200);
-    expect(handlePurchaseChargeRefunded).toHaveBeenCalledWith(charge, 'acct_nahvee');
+    expect(handlePurchaseChargeRefunded).toHaveBeenCalledWith(charge, 'acct_seller');
   });
 
   it('works with only the Connect secret set', async () => {
@@ -123,7 +124,7 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
     signedWith(CONNECT_SECRET, {
       type: 'checkout.session.completed',
       created: 1764547800,
-      account: 'acct_nahvee',
+      account: 'acct_seller',
       data: { object: { id: 'cs_1', mode: 'payment', metadata: { purchaseId: 'pur_1' } } },
     });
 
@@ -166,15 +167,19 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
   it('marks the artist ready for payments when Stripe enables charges', async () => {
     signedWith(CONNECT_SECRET, {
       type: 'account.updated',
-      account: 'acct_nahvee',
+      account: 'acct_seller',
       data: {
-        object: { id: 'acct_nahvee', details_submitted: true, charges_enabled: true },
+        object: { id: 'acct_seller', details_submitted: true, charges_enabled: true },
       },
     });
 
     expect((await post()).status).toBe(200);
     expect(db.artists.updateMany).toHaveBeenCalledWith({
-      where: { stripeAccountId: 'acct_nahvee', isStripeOnboarded: false },
+      where: { stripeAccountId: 'acct_seller', isStripeOnboarded: false },
+      data: { isStripeOnboarded: true },
+    });
+    expect(db.companies.updateMany).toHaveBeenCalledWith({
+      where: { stripeAccountId: 'acct_seller', isStripeOnboarded: false },
       data: { isStripeOnboarded: true },
     });
   });
@@ -182,15 +187,19 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
   it('stops payments when Stripe disables charges', async () => {
     signedWith(CONNECT_SECRET, {
       type: 'account.updated',
-      account: 'acct_nahvee',
+      account: 'acct_seller',
       data: {
-        object: { id: 'acct_nahvee', details_submitted: true, charges_enabled: false },
+        object: { id: 'acct_seller', details_submitted: true, charges_enabled: false },
       },
     });
 
     expect((await post()).status).toBe(200);
     expect(db.artists.updateMany).toHaveBeenCalledWith({
-      where: { stripeAccountId: 'acct_nahvee', isStripeOnboarded: true },
+      where: { stripeAccountId: 'acct_seller', isStripeOnboarded: true },
+      data: { isStripeOnboarded: false },
+    });
+    expect(db.companies.updateMany).toHaveBeenCalledWith({
+      where: { stripeAccountId: 'acct_seller', isStripeOnboarded: true },
       data: { isStripeOnboarded: false },
     });
   });
@@ -198,24 +207,29 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
   it('ignores an account.updated about a different account than the sender', async () => {
     signedWith(CONNECT_SECRET, {
       type: 'account.updated',
-      account: 'acct_nahvee',
+      account: 'acct_seller',
       data: { object: { id: 'acct_other', details_submitted: true, charges_enabled: true } },
     });
 
     expect((await post()).status).toBe(200);
     expect(db.artists.updateMany).not.toHaveBeenCalled();
+    expect(db.companies.updateMany).not.toHaveBeenCalled();
   });
 
   it('stops payments when the artist disconnects from the platform', async () => {
     signedWith(CONNECT_SECRET, {
       type: 'account.application.deauthorized',
-      account: 'acct_nahvee',
+      account: 'acct_seller',
       data: { object: { id: 'ca_1' } },
     });
 
     expect((await post()).status).toBe(200);
     expect(db.artists.updateMany).toHaveBeenCalledWith({
-      where: { stripeAccountId: 'acct_nahvee' },
+      where: { stripeAccountId: 'acct_seller' },
+      data: { isStripeOnboarded: false },
+    });
+    expect(db.companies.updateMany).toHaveBeenCalledWith({
+      where: { stripeAccountId: 'acct_seller' },
       data: { isStripeOnboarded: false },
     });
   });
@@ -229,7 +243,7 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
     };
 
     it('creates the membership when the event comes from that artist’s account', async () => {
-      db.artists.findUnique.mockResolvedValue({ stripeAccountId: 'acct_nahvee' });
+      db.artists.findUnique.mockResolvedValue({ stripeAccountId: 'acct_seller' });
       db.subscriptions.findUnique.mockResolvedValue(null);
       db.subscriptions.create.mockResolvedValue({});
       db.tiers.update.mockResolvedValue({});
@@ -238,7 +252,7 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
       db.users.findUnique.mockResolvedValue({ id: 'fan_1', email: 'fan@example.com' });
       signedWith(CONNECT_SECRET, {
         type: 'checkout.session.completed',
-        account: 'acct_nahvee',
+        account: 'acct_seller',
         data: { object: session },
       });
 
@@ -251,7 +265,7 @@ describe('/api/payments/webhooks with a Connect endpoint', () => {
     });
 
     it('ignores a membership checkout from another artist’s account', async () => {
-      db.artists.findUnique.mockResolvedValue({ stripeAccountId: 'acct_nahvee' });
+      db.artists.findUnique.mockResolvedValue({ stripeAccountId: 'acct_seller' });
       signedWith(CONNECT_SECRET, {
         type: 'checkout.session.completed',
         account: 'acct_someone_else',

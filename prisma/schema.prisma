@@ -27,23 +27,23 @@ model accounts {
 }
 
 model artists {
-  id                String       @id @default(cuid())
-  userId            String       @unique
-  stripeAccountId   String?      @unique
-  isStripeOnboarded Boolean      @default(false)
-  totalEarnings     Decimal      @default(0)
-  totalSubscribers  Int          @default(0)
+  id                String        @id @default(cuid())
+  userId            String        @unique
+  stripeAccountId   String?       @unique
+  isStripeOnboarded Boolean       @default(false)
+  totalEarnings     Decimal       @default(0)
+  totalSubscribers  Int           @default(0)
   /// DirectFanz plan: free or plus (see src/lib/artist-plan.ts).
-  plan              String       @default("free")
+  plan              String        @default("free")
   planEndsAt        DateTime?
   /// The community the artist belongs to (see src/lib/community.ts).
   communityId       String?
   /// Place on the community home; 1 headlines. Null sorts last.
   featuredRank      Int?
-  createdAt         DateTime     @default(now())
-  updatedAt         DateTime     @updatedAt
-  users             users        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  communities       communities? @relation(fields: [communityId], references: [id], onDelete: SetNull)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  users             users         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  communities       communities?  @relation(fields: [communityId], references: [id], onDelete: SetNull)
   seeArtists        see_artists[]
 
   @@index([communityId, featuredRank])
@@ -758,30 +758,34 @@ model purchases {
   seeReleaseId            String?
   seeRelease              see_releases? @relation(fields: [seeReleaseId], references: [releaseId], onDelete: Restrict)
   reviewReason            String?
-  id                      String    @id
+  id                      String        @id
   fanId                   String
   artistId                String
   itemType                String
   itemId                  String
   title                   String
   amount                  Decimal
-  currency                String    @default("usd")
+  currency                String        @default("usd")
   platformFee             Decimal
-  status                  String    @default("PENDING")
+  status                  String        @default("PENDING")
   stripeAccountId         String
-  stripeCheckoutSessionId String?   @unique
-  stripePaymentIntentId   String?   @unique
+  /// The company that sold it, fixed at checkout. Null: the artist sold it.
+  sellerCompanyId         String?
+  sellerCompany           companies?    @relation(fields: [sellerCompanyId], references: [id], onDelete: Restrict)
+  stripeCheckoutSessionId String?       @unique
+  stripePaymentIntentId   String?       @unique
   paidAt                  DateTime?
   refundedAt              DateTime?
   /// Listening-party tickets: when the "starting soon" email went out.
   reminderSentAt          DateTime?
-  createdAt               DateTime  @default(now())
-  updatedAt               DateTime  @updatedAt
-  users                   users     @relation(fields: [fanId], references: [id], onDelete: Cascade)
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+  users                   users         @relation(fields: [fanId], references: [id], onDelete: Cascade)
 
   @@index([fanId, itemType, itemId, status])
   @@index([artistId, status])
   @@index([itemType, itemId, status])
+  @@index([sellerCompanyId, status])
 }
 
 /// Verified locally for the pilot. A checkout request cannot set its own market.
@@ -821,13 +825,13 @@ model see_releases {
 
 /// A receipt and a record of clearance signals. Consult Rights for current eligibility.
 model see_event_inbox {
-  eventId       String    @id
+  eventId       String   @id
   sourceApp     String
   eventType     String
   assetId       String
   bodyHash      String
   occurredAt    DateTime
-  receivedAt    DateTime  @default(now())
+  receivedAt    DateTime @default(now())
   territory     String?
   status        String?
   effectiveDate String?
@@ -841,6 +845,9 @@ model see_event_inbox {
 model drops {
   seeReleaseId          String?        @unique
   seeRelease            see_releases?  @relation(fields: [seeReleaseId], references: [releaseId], onDelete: Restrict)
+  /// The company that sells this release (src/lib/release-seller.ts). Null: the artist does.
+  sellerCompanyId       String?
+  sellerCompany         companies?     @relation(fields: [sellerCompanyId], references: [id], onDelete: Restrict)
   id                    String         @id
   artistId              String
   title                 String
@@ -1326,14 +1333,19 @@ model see_early_refunds {
 /// A label or manager with its own staff and artist roster (src/lib/companies.ts).
 /// internal marks Streetlight's own company; no screen or route changes it.
 model companies {
-  id        String           @id
-  name      String
-  internal  Boolean          @default(false)
+  id                String           @id
+  name              String
+  internal          Boolean          @default(false)
+  /// The Stripe Connect account that is paid when the company is the seller.
+  stripeAccountId   String?          @unique
+  isStripeOnboarded Boolean          @default(false)
   /// The admin who opened it. Not a foreign key, so the record outlives the account.
-  createdBy String?
-  createdAt DateTime         @default(now())
-  updatedAt DateTime         @updatedAt
-  people    company_people[]
+  createdBy         String?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  people            company_people[]
+  drops             drops[]
+  purchases         purchases[]
 }
 
 /// One row per invite. Ended rows stay as the record of who was on the roster and when.

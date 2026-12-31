@@ -309,6 +309,39 @@ describe('updateDrop', () => {
     expect(db.drops.update).not.toHaveBeenCalled();
   });
 
+  describe('choosing who sells a release', () => {
+    const release = {
+      ...baseDrop,
+      priceType: 'FIXED',
+      status: 'DRAFT',
+      seeReleaseId: 'rel_01ARZ3NDEKTSV4RRFFQ69G5FAV',
+      sellerCompanyId: null as string | null,
+    };
+    const choose = (drop: object, sellerCompanyId: string | null) => {
+      db.drops.findUnique.mockResolvedValue(drop);
+      return updateDrop('artist-1', 'drop-1', { sellerCompanyId });
+    };
+    beforeEach(() => db.companies.findMany.mockResolvedValue([{ id: 'co', name: 'Test Label' }]));
+
+    it('lets an artist on the roster choose the company, and take the sale back', async () => {
+      await choose(release, 'co');
+      expect(db.drops.update.mock.calls[0][0].data).toEqual({ sellerCompanyId: 'co' });
+
+      db.companies.findMany.mockResolvedValue([]); // They have left since.
+      await choose({ ...release, status: 'ARCHIVED', sellerCompanyId: 'co' }, null);
+      expect(db.drops.update.mock.calls[1][0].data).toEqual({ sellerCompanyId: null });
+    });
+
+    it.each([
+      ['a company whose roster they are not on', release, 'other', 409],
+      ['a release that is on sale', { ...release, status: 'PUBLISHED' }, 'co', 409],
+      ['an ordinary drop', { ...release, seeReleaseId: null }, 'co', 400],
+    ])('refuses %s', async (_label, drop, company, status) => {
+      await expect(choose(drop, company)).rejects.toMatchObject({ status });
+      expect(db.drops.update).not.toHaveBeenCalled();
+    });
+  });
+
   it('counts checkouts in progress as claimed', async () => {
     db.drops.findUnique.mockResolvedValue({ ...baseDrop, soldCount: 3, reservedCount: 2 });
 

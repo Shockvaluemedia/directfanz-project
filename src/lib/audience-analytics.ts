@@ -152,6 +152,8 @@ export async function getAudienceAnalytics(
 ): Promise<AudienceAnalytics> {
   const { start, end, previousStart } = getWindow(timeRange, now);
   const byArtist = artistId ? { artistId } : {};
+  // A company is paid for the releases it sells, so they are not the artist's revenue.
+  const ownSales = artistId ? { artistId, sellerCompanyId: null } : {};
   const subRelation = artistId ? { subscriptions: { artistId } } : {};
   const contentRelation = artistId ? { content: { artistId } } : {};
 
@@ -179,11 +181,11 @@ export async function getAudienceAnalytics(
       _sum: { amount: true },
     }),
     prisma.purchases.findMany({
-      where: { ...byArtist, status: 'PAID', paidAt: { gte: start, lte: end } },
+      where: { ...ownSales, status: 'PAID', paidAt: { gte: start, lte: end } },
       select: { amount: true, paidAt: true, itemType: true, itemId: true },
     }),
     prisma.purchases.aggregate({
-      where: { ...byArtist, status: 'PAID', paidAt: { gte: previousStart, lt: start } },
+      where: { ...ownSales, status: 'PAID', paidAt: { gte: previousStart, lt: start } },
       _sum: { amount: true },
     }),
     prisma.subscriptions.count({ where: { ...byArtist, status: 'ACTIVE' } }),

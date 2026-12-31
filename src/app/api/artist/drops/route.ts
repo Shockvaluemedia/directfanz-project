@@ -25,6 +25,7 @@ export async function GET(request: NextRequest) {
             ? {
                 seeReleaseId: drop.seeReleaseId,
                 seeRecordingId: drop.seeRelease.recordingId,
+                sellerCompanyId: drop.sellerCompanyId,
                 nextAction:
                   drop.status === 'DRAFT'
                     ? 'Confirm the recording, private audio and price to publish'

@@ -39,6 +39,8 @@ export interface ReportDrop {
   currency: string;
   startsAt: Date;
   presaleStartsAt?: Date | null;
+  /** The company that sells it now, if not the artist. */
+  soldBy?: string | null;
   costRecording?: Money;
   costVideo?: Money;
   costMarketing?: Money;
@@ -51,6 +53,8 @@ export interface ReportPurchase {
   amount: Money;
   platformFee: Money;
   status: string;
+  /** Set when a company sold it. Its money is not the artist's. */
+  sellerCompanyId?: string | null;
 }
 
 export interface ReportMembership {
@@ -95,6 +99,8 @@ export interface ReleaseReportRow {
   newMembers: number;
   costs: ReleaseCosts;
   profitCents: number;
+  /** The company that sells it. Its sales count as units and buyers, never as the artist's money. */
+  soldBy: string | null;
 }
 
 export interface ReleaseReportTotals {
@@ -148,7 +154,8 @@ export interface SalesSummary {
 /**
  * Sales for one drop. A refunded purchase counts in gross sales and again as a
  * refund. Stripe keeps its fee and, by default, the platform fee on a refund,
- * so both still count against the artist.
+ * so both still count against the artist. A sale made by a company adds to the
+ * units and buyers but to none of the money, which went to the company.
  */
 export function summarizeSales(purchases: ReportPurchase[]): SalesSummary {
   let grossSalesCents = 0;
@@ -160,13 +167,15 @@ export function summarizeSales(purchases: ReportPurchase[]): SalesSummary {
 
   for (const purchase of purchases) {
     if (!(COUNTED_PURCHASE_STATUSES as readonly string[]).includes(purchase.status)) continue;
-    const amount = toCents(purchase.amount);
-    grossSalesCents += amount;
-    platformFeeCents += toCents(purchase.platformFee);
-    stripeFeeEstimateCents += estimateStripeFeeCents(amount);
-    if (purchase.status === 'REFUNDED') {
-      refundsCents += amount;
-    } else {
+    const refunded = purchase.status === 'REFUNDED';
+    if (!purchase.sellerCompanyId) {
+      const amount = toCents(purchase.amount);
+      grossSalesCents += amount;
+      platformFeeCents += toCents(purchase.platformFee);
+      stripeFeeEstimateCents += estimateStripeFeeCents(amount);
+      if (refunded) refundsCents += amount;
+    }
+    if (!refunded) {
       unitsSold += 1;
       buyers.add(purchase.fanId);
     }
@@ -284,6 +293,7 @@ export function buildReleaseReport(
         newMembers: countNewMembers(memberships, drop.artistId, window),
         costs,
         profitCents: sales.artistNetCents - costs.totalCents,
+        soldBy: drop.soldBy ?? null,
       };
     })
     .sort((a, b) => b.releaseDate.localeCompare(a.releaseDate));
@@ -349,13 +359,15 @@ export async function loadReleaseReport(
       costMarketing: true,
       costOther: true,
       users: { select: { displayName: true } },
+      sellerCompany: { select: { name: true } },
     },
   });
 
   if (drops.length === 0) return buildReleaseReport([], [], [], options);
 
-  const reportDrops: ReportDrop[] = drops.map(({ users, ...d }) => ({
+  const reportDrops: ReportDrop[] = drops.map(({ users, sellerCompany, ...d }) => ({
     ...d,
+    soldBy: sellerCompany?.name ?? null,
     artistName: users?.displayName ?? null,
   }));
   const windows = reportDrops.map(releaseWindow);
@@ -370,7 +382,14 @@ export async function loadReleaseReport(
         itemId: { in: reportDrops.map(d => d.id) },
         status: { in: [...COUNTED_PURCHASE_STATUSES] },
       },
-      select: { itemId: true, fanId: true, amount: true, platformFee: true, status: true },
+      select: {
+        itemId: true,
+        fanId: true,
+        amount: true,
+        platformFee: true,
+        status: true,
+        sellerCompanyId: true,
+      },
     }),
     prisma.subscriptions.findMany({
       where: { artistId: { in: artistIds }, createdAt: { gte: earliest, lt: latest } },
@@ -465,6 +484,7 @@ export function releaseReportToCsv(report: ReleaseReport): string {
     'Fixed cost share',
     'Total costs',
     'Profit',
+    'Sold by company',
   ];
   const lines = report.rows.map(r =>
     [
@@ -490,6 +510,7 @@ export function releaseReportToCsv(report: ReleaseReport): string {
       dollars(r.costs.fixedShareCents),
       dollars(r.costs.totalCents),
       dollars(r.profitCents),
+      r.soldBy ?? '',
     ]
       .map(csvCell)
       .join(',')

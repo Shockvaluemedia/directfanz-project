@@ -23,7 +23,11 @@ interface DropPageProps {
 async function loadDrop(id: string) {
   const drop = await prisma.drops.findUnique({
     where: { id },
-    include: { drop_content: { select: { contentId: true } }, seeRelease: true },
+    include: {
+      drop_content: { select: { contentId: true } },
+      seeRelease: true,
+      sellerCompany: { select: { name: true } },
+    },
   });
   if (!drop || drop.status === DROP_STATUS.DRAFT) return null;
   const artist = await prisma.users.findUnique({
@@ -76,6 +80,7 @@ export default async function DropPage({ params }: DropPageProps) {
       paused={paused}
       items={items}
       tier={tier}
+      soldBy={drop.sellerCompany?.name}
     />
   );
 }

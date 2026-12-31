@@ -30,6 +30,7 @@ interface ReleaseRow {
   newMembers: number;
   costs: ReleaseCosts;
   profitCents: number;
+  soldBy?: string | null;
 }
 
 interface Totals {
@@ -328,6 +329,11 @@ function ReportRow({
             {admin && row.artistName ? `${row.artistName} · ` : ''}
             {formatDate(row.releaseDate)} · {row.status.toLowerCase()}
           </div>
+          {row.soldBy && (
+            <div className='mt-1 max-w-xs text-xs text-gray-400'>
+              Sold by {row.soldBy}, which is paid for each sale. That money isn&apos;t counted here.
+            </div>
+          )}
         </td>
         <td className='px-4 py-3 text-right'>{row.unitsSold}</td>
         <td className='px-4 py-3 text-right'>{row.buyers}</td>

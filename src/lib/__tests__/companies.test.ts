@@ -50,6 +50,7 @@ beforeEach(() => {
     return Promise.resolve(role ? { id: `place_${where.userId}`, role } : null);
   });
   db.company_people.create.mockImplementation(({ data }: any) => Promise.resolve(data));
+  db.companies.findUniqueOrThrow = jest.fn().mockResolvedValue({ internal: false });
   db.companies.create.mockImplementation(({ data }: any) => Promise.resolve(data));
 });
 
@@ -202,6 +203,7 @@ describe('the roster', () => {
       },
     ]);
     expect(company.people).toHaveLength(2);
+    expect(company.ownSales).toBeNull();
     expect(db.purchases.groupBy.mock.calls[0][0].where.artistId.in).toEqual(['artist']);
   });
 });

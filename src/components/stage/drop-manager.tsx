@@ -276,9 +276,12 @@ function statusPill(drop: ManagedDrop) {
 export function DropManager({
   drops,
   sellable,
+  companies = [],
 }: {
   drops: ManagedDrop[];
   sellable: SellableItem[];
+  /** Companies that may sell this artist's releases for them. */
+  companies?: { id: string; name: string }[];
 }) {
   const router = useRouter();
   /** The drop being edited, 'new' for a new one. */
@@ -306,6 +309,67 @@ export function DropManager({
     } finally {
       setBusy(null);
     }
+  };
+
+  const setSeller = async (drop: ManagedDrop, companyId: string | null) => {
+    setBusy(drop.id);
+    setNotice(null);
+    setError(null);
+    try {
+      await send(`/api/artist/drops/${drop.id}`, 'PATCH', { sellerCompanyId: companyId });
+      const name = companies.find(company => company.id === companyId)?.name;
+      done(
+        name ? `${name} now sells ${drop.title} and is paid for it.` : `You now sell ${drop.title}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'That did not save. Please try again.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** Who sells a release: a choice while it is off sale, a fact while it is on sale. */
+  const sellerOf = (drop: ManagedDrop) => {
+    if (!drop.linkedRelease) return null;
+    // A company the artist has left stays listed until they choose someone else.
+    const left = drop.soldBy && !companies.some(company => company.id === drop.soldBy?.id);
+    if (drop.status === 'PUBLISHED' || (companies.length === 0 && !drop.soldBy)) {
+      return (
+        drop.soldBy && (
+          <p className='mt-3 text-sm text-stage-muted'>
+            Sold by {drop.soldBy.name}, which is paid for each sale.
+            {left && ' You are no longer on its roster, so fans can’t buy it.'}
+          </p>
+        )
+      );
+    }
+    return (
+      <div className='mt-4 max-w-md'>
+        <Field
+          label={`Who sells ${drop.title}`}
+          hint='The seller is paid for each sale. If a company sells it, the company is paid, not you.'
+        >
+          <select
+            value={drop.soldBy?.id ?? ''}
+            disabled={busy === drop.id}
+            onChange={event => void setSeller(drop, event.target.value || null)}
+            className={fieldClass}
+          >
+            <option value=''>You</option>
+            {drop.soldBy && left && (
+              <option value={drop.soldBy.id} disabled>
+                {drop.soldBy.name} (you left its roster)
+              </option>
+            )}
+            {companies.map(company => (
+              <option key={company.id} value={company.id}>
+                {company.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+    );
   };
 
   return (
@@ -401,6 +465,7 @@ export function DropManager({
                     before it can go on sale.
                   </p>
                 )}
+                {sellerOf(drop)}
                 <div className='mt-5 flex flex-wrap gap-3'>
                   {drop.status !== 'DRAFT' && (
                     <Link href={`/drops/${drop.id}`} className={smallButton}>

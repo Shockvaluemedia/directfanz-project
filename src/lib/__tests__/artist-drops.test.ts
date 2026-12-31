@@ -1,5 +1,9 @@
 jest.mock('@/lib/prisma', () => ({
-  prisma: { drops: { findMany: jest.fn() }, content: { findMany: jest.fn() } },
+  prisma: {
+    drops: { findMany: jest.fn() },
+    content: { findMany: jest.fn() },
+    companies: { findMany: jest.fn() },
+  },
 }));
 
 import { getArtistDrops } from '@/lib/artist-drops';
@@ -22,6 +26,7 @@ const row = (overrides: Record<string, unknown> = {}) => ({
   soldCount: 0,
   reservedCount: 0,
   seeReleaseId: null,
+  sellerCompany: null,
   drop_content: [{ content: { id: 'c1', title: 'Song', type: 'AUDIO', status: 'PUBLISHED' } }],
   ...overrides,
 });
@@ -29,6 +34,7 @@ const row = (overrides: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   jest.clearAllMocks();
   db.content.findMany.mockResolvedValue([]);
+  db.companies.findMany.mockResolvedValue([]);
 });
 
 describe('getArtistDrops', () => {
@@ -50,6 +56,24 @@ describe('getArtistDrops', () => {
       blocked: false,
       linkedRelease: false,
       items: [{ id: 'c1', title: 'Song', type: 'AUDIO' }],
+    });
+  });
+
+  it('offers a roster company as seller without exposing its payment account', async () => {
+    db.companies.findMany.mockResolvedValue([
+      { id: 'co', name: 'Test Label', stripeAccountId: 'acct_co', isStripeOnboarded: true },
+    ]);
+    db.drops.findMany.mockResolvedValue([
+      row({ seeReleaseId: 'rel_1', sellerCompany: { id: 'co', name: 'Test Label' } }),
+    ]);
+
+    const result = await getArtistDrops('artist');
+
+    expect(result.companies).toEqual([{ id: 'co', name: 'Test Label' }]);
+    expect(result.drops[0].soldBy).toEqual({ id: 'co', name: 'Test Label' });
+    expect(db.companies.findMany.mock.calls[0][0].where).toEqual({
+      internal: true,
+      people: { some: { userId: 'artist', role: 'ARTIST', status: 'ACCEPTED' } },
     });
   });
 
