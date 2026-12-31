@@ -1,6 +1,6 @@
-import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { mayUseAccount } from '@/lib/account-status';
+import { findUserByLoginEmail } from '@/lib/find-user-by-login-email';
 import { logger } from '@/lib/logger';
 import { prisma } from '@/lib/prisma';
 import { isSeeId } from './contracts';
@@ -26,7 +26,7 @@ const DAY_MS = 86_400_000;
 /** A country check is good for a year at most. */
 export const MAX_CHECK_DAYS = 365;
 
-const email = z.string().trim().toLowerCase().email('Enter a valid email address');
+const email = z.string().trim().email('Enter a valid email address');
 const artistId = z
   .string()
   .trim()
@@ -67,21 +67,20 @@ const refuse = (message: string, status = 409): never => {
   throw new SeeAccessError(message, status);
 };
 
-async function openAccount(db: Prisma.TransactionClient, address: string) {
-  const user = await db.users.findUnique({
-    where: { email: address },
-    select: { id: true, status: true, artists: { select: { userId: true } } },
-  });
+/** Matches the way people sign in, so older addresses stored with capitals are found too. */
+async function openAccount(address: string) {
+  const user = await findUserByLoginEmail(address);
   if (!user || !mayUseAccount(user.status)) return refuse('No open account uses that email', 404);
   return user;
 }
 
 async function linkArtist(input: Extract<SeeAccessInput, { action: 'link' }>) {
+  const user = await openAccount(input.email);
   return prisma.$transaction(async tx => {
-    const user = await openAccount(tx, input.email);
-    if (!user.artists) return refuse('That account is not an artist account');
     // Two admins linking the same artist wait for each other here.
-    await tx.$queryRaw`SELECT "userId" FROM "artists" WHERE "userId" = ${user.id} FOR UPDATE`;
+    const artist = await tx.$queryRaw<unknown[]>`
+      SELECT "userId" FROM "artists" WHERE "userId" = ${user.id} FOR UPDATE`;
+    if (!artist.length) return refuse('That account is not an artist account');
     if (await tx.see_artists.findFirst({ where: { localArtistId: user.id } })) {
       return refuse('That artist is already linked');
     }
@@ -121,7 +120,7 @@ async function confirmCountry(
   if (validUntil.getTime() - now.getTime() > (MAX_CHECK_DAYS + 1) * DAY_MS) {
     return refuse('A check is good for a year at most', 400);
   }
-  const user = await openAccount(prisma, input.email);
+  const user = await openAccount(input.email);
   const record = { country: PILOT_TERRITORY, validUntil };
   await prisma.see_markets.upsert({
     where: { fanId: user.id },
@@ -181,11 +180,18 @@ export interface CheckedBuyer {
 
 const PAGE = 100;
 
-export async function listSeeAccess(now = new Date()): Promise<{
+/** Lists every link, and the buyers whose email contains `buyerEmail` (all when empty). */
+export async function listSeeAccess(
+  buyerEmail = '',
+  now = new Date()
+): Promise<{
   artists: LinkedArtist[];
   buyers: CheckedBuyer[];
   buyerTotal: number;
 }> {
+  const where = buyerEmail
+    ? { fan: { email: { contains: buyerEmail, mode: 'insensitive' as const } } }
+    : {};
   const person = { select: { displayName: true, email: true } };
   const [artists, buyers, buyerTotal] = await Promise.all([
     prisma.see_artists.findMany({
@@ -193,11 +199,12 @@ export async function listSeeAccess(now = new Date()): Promise<{
       include: { artist: { select: { users: person } }, _count: { select: { releases: true } } },
     }),
     prisma.see_markets.findMany({
+      where,
       orderBy: [{ validUntil: 'asc' }, { fanId: 'asc' }],
       take: PAGE,
       include: { fan: person },
     }),
-    prisma.see_markets.count(),
+    prisma.see_markets.count({ where }),
   ]);
   return {
     buyerTotal,

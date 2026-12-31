@@ -1,5 +1,5 @@
 import { prisma } from '@/lib/prisma';
-import { changeSeeAccess, seeAccessSchema } from '@/lib/see/access';
+import { changeSeeAccess, listSeeAccess, seeAccessSchema } from '@/lib/see/access';
 
 const db = prisma as any;
 const artistId = 'art_01ARZ3NDEKTSV4RRFFQ69G5FAV';
@@ -22,13 +22,18 @@ beforeEach(() => {
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
   };
-  db.see_markets = { upsert: jest.fn(), deleteMany: jest.fn() };
-  db.$queryRaw = jest.fn().mockResolvedValue([]);
+  db.see_markets = {
+    upsert: jest.fn(),
+    deleteMany: jest.fn(),
+    findMany: jest.fn().mockResolvedValue([]),
+    count: jest.fn().mockResolvedValue(0),
+  };
+  db.see_artists.findMany = jest.fn().mockResolvedValue([]);
+  db.$queryRaw = jest.fn().mockResolvedValue([{ userId: 'user_1' }]);
   db.$transaction = jest.fn((work: (tx: unknown) => unknown) => work(db));
   db.users.findUnique.mockResolvedValue({
     id: 'user_1',
     status: 'ACTIVE',
-    artists: { userId: 'user_1' },
   });
 });
 
@@ -42,22 +47,33 @@ describe('artist links', () => {
   });
 
   it.each([
-    ['nobody has the email', () => db.users.findUnique.mockResolvedValue(null), 404],
     [
-      'the account is banned',
-      () => db.users.findUnique.mockResolvedValue({ id: 'u', status: 'BANNED', artists: {} }),
+      'nobody has the email',
+      () => {
+        db.users.findUnique.mockResolvedValue(null);
+        db.$queryRaw.mockResolvedValue([]);
+      },
       404,
     ],
     [
-      'the account is a fan',
-      () => db.users.findUnique.mockResolvedValue({ id: 'u', status: 'ACTIVE', artists: null }),
-      409,
+      'the account is banned',
+      () => db.users.findUnique.mockResolvedValue({ id: 'u', status: 'BANNED' }),
+      404,
     ],
+    ['the account is a fan', () => db.$queryRaw.mockResolvedValue([]), 409],
     ['the artist is linked', () => db.see_artists.findFirst.mockResolvedValue({ artistId }), 409],
     ['the ID is taken', () => db.see_artists.createMany.mockResolvedValue({ count: 0 }), 409],
   ])('refuses when %s', async (_name, arrange, status) => {
     arrange();
     await expect(changeSeeAccess(link, 'admin_1')).rejects.toMatchObject({ status });
+  });
+
+  it('finds an account whose email was stored with capitals', async () => {
+    const stored = { id: 'user_1', status: 'ACTIVE' };
+    db.users.findUnique.mockImplementation(async ({ where }: any) => (where.id ? stored : null));
+    db.$queryRaw.mockResolvedValue([{ id: 'user_1' }]);
+    await changeSeeAccess(link, 'admin_1');
+    expect(db.see_artists.createMany).toHaveBeenCalled();
   });
 
   it('removes only a link that never had a release', async () => {
@@ -97,5 +113,12 @@ describe('buyer country checks', () => {
     expect(seeAccessSchema.safeParse({ ...check('2026-12-31'), country: 'CA' }).success).toBe(
       false
     );
+  });
+
+  it('can find any checked buyer by email', async () => {
+    await listSeeAccess('Fan@');
+    const where = { fan: { email: { contains: 'Fan@', mode: 'insensitive' } } };
+    expect(db.see_markets.findMany).toHaveBeenCalledWith(expect.objectContaining({ where }));
+    expect(db.see_markets.count).toHaveBeenCalledWith({ where });
   });
 });

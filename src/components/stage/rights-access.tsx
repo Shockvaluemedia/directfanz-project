@@ -21,10 +21,12 @@ export function RightsAccess({
   artists,
   buyers,
   buyerTotal,
+  buyerSearch,
 }: {
   artists: LinkedArtist[];
   buyers: CheckedBuyer[];
   buyerTotal: number;
+  buyerSearch: string;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -153,8 +155,27 @@ export function RightsAccess({
           Sonic Rights releases sell only in the United States for now. A buyer needs a current
           check here before they can pay.
         </p>
+        <form method='get' role='search' className='mt-6 flex flex-wrap items-end gap-3'>
+          <label className={`${label} w-full sm:w-80`}>
+            Find a buyer by email
+            <input
+              key={buyerSearch}
+              name='buyer'
+              type='search'
+              defaultValue={buyerSearch}
+              className={field}
+            />
+          </label>
+          <button type='submit' className={smallButton}>
+            Search
+          </button>
+        </form>
         <ul className='mt-6 divide-y divide-stage-line border-y border-stage-line'>
-          {buyers.length === 0 && <li className='py-5 text-stage-muted'>No buyers checked yet.</li>}
+          {buyers.length === 0 && (
+            <li className='py-5 text-stage-muted'>
+              {buyerSearch ? `No checked buyer matches ${buyerSearch}.` : 'No buyers checked yet.'}
+            </li>
+          )}
           {buyers.map(buyer => (
             <li
               key={buyer.fanId}
@@ -182,7 +203,8 @@ export function RightsAccess({
         </ul>
         {buyerTotal > buyers.length && (
           <p className='mt-4 text-sm text-stage-muted'>
-            Showing the {buyers.length} that end first, of {buyerTotal}.
+            Showing the {buyers.length} that end first, of {buyerTotal}. Search by email to find the
+            rest.
           </p>
         )}
         <form
