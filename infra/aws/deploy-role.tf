@@ -2,9 +2,10 @@
 # this repo's protected "production" environment can assume it, and it can
 # only push this app's image, run its tasks and update its service.
 
-# The account already has the GitHub OIDC provider (BridgePoint created it).
-data "aws_iam_openid_connect_provider" "github" {
-  url = "https://token.actions.githubusercontent.com"
+# directfanz-prod is a new account, so its GitHub sign-in provider is created here.
+resource "aws_iam_openid_connect_provider" "github" {
+  url            = "https://token.actions.githubusercontent.com"
+  client_id_list = ["sts.amazonaws.com"]
 }
 
 data "aws_iam_policy_document" "deploy_assume" {
@@ -12,7 +13,7 @@ data "aws_iam_policy_document" "deploy_assume" {
     actions = ["sts:AssumeRoleWithWebIdentity"]
     principals {
       type        = "Federated"
-      identifiers = [data.aws_iam_openid_connect_provider.github.arn]
+      identifiers = [aws_iam_openid_connect_provider.github.arn]
     }
     condition {
       test     = "StringEquals"
@@ -23,6 +24,12 @@ data "aws_iam_policy_document" "deploy_assume" {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
       values   = ["repo:${var.github_repository}:environment:${var.github_deploy_environment}"]
+    }
+    # The environment alone doesn't say which branch ran the job.
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:ref"
+      values   = ["refs/heads/main"]
     }
   }
 }

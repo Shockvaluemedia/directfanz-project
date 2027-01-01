@@ -56,10 +56,8 @@ RUN NODE_ENV=production \
     STRIPE_PUBLISHABLE_KEY=pk_test_placeholder \
     npm run build
 # `npm run build` also bundles server.ts (Next.js + socket.io) into
-# dist/server.cjs. That build step arrives with PR #54; stop here with a clear
-# message if this code predates it.
-RUN test -f dist/server.cjs \
-  || { echo "dist/server.cjs missing: this build needs PR #54's build:server step" >&2; exit 1; }
+# dist/server.cjs; stop here if it didn't.
+RUN test -f dist/server.cjs
 
 # --- runner: the image ECS runs ---
 FROM ${NODE_IMAGE} AS runner

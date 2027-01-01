@@ -11,10 +11,15 @@ resource "aws_secretsmanager_secret" "app" {
 }
 
 locals {
+  app_secret_keys = concat(
+    var.app_secret_keys,
+    var.see_integration_enabled ? ["SEE_EVENT_SIGNING_SECRETS", "SEE_RIGHTS_ACCESS_TOKEN"] : [],
+  )
+
   db_secret_arn = aws_db_instance.main.master_user_secret[0].secret_arn
 
   app_secrets = concat(
-    [for key in var.app_secret_keys : {
+    [for key in local.app_secret_keys : {
       name      = key
       valueFrom = "${aws_secretsmanager_secret.app.arn}:${key}::"
     }],
@@ -29,21 +34,28 @@ locals {
 
   app_env = merge(
     {
-      NODE_ENV           = "production"
-      PORT               = "3000"
-      HOSTNAME           = "0.0.0.0"
-      NEXTAUTH_URL       = local.site_url
-      AWS_REGION         = var.aws_region
-      DB_HOST            = aws_db_instance.main.address
-      DB_PORT            = tostring(aws_db_instance.main.port)
-      DB_NAME            = var.db_name
-      REDIS_URL          = "rediss://${aws_elasticache_replication_group.main.primary_endpoint_address}:6379"
-      AWS_S3_BUCKET_NAME = aws_s3_bucket.media.bucket
-      S3_BUCKET_NAME     = aws_s3_bucket.media.bucket
-      USE_LOCAL_STORAGE  = "false"
+      NODE_ENV     = "production"
+      PORT         = "3000"
+      HOSTNAME     = "0.0.0.0"
+      NEXTAUTH_URL = local.site_url
+      # The chat server and party links read this when they run, not from the build.
+      NEXT_PUBLIC_APP_URL = local.site_url
+      ALLOWED_ORIGINS     = local.site_url
+      AWS_REGION          = var.aws_region
+      DB_HOST             = aws_db_instance.main.address
+      DB_PORT             = tostring(aws_db_instance.main.port)
+      DB_NAME             = var.db_name
+      REDIS_URL           = "rediss://${aws_elasticache_replication_group.main.primary_endpoint_address}:6379"
+      AWS_S3_BUCKET_NAME  = aws_s3_bucket.media.bucket
+      S3_BUCKET_NAME      = aws_s3_bucket.media.bucket
+      USE_LOCAL_STORAGE   = "false"
       # Platform fee on every checkout path (owner's choice, Nov 22).
       PLATFORM_FEE_PERCENT = tostring(var.platform_fee_percent)
+
+      SEE_INTEGRATION_ENABLED = tostring(var.see_integration_enabled)
+      SEE_CHECKOUT_ENABLED    = tostring(var.see_checkout_enabled)
     },
+    var.see_api_origin == "" ? {} : { SEE_API_ORIGIN = var.see_api_origin },
     var.ivs_playback_key_pair_arn == "" ? {} : {
       IVS_PLAYBACK_KEY_PAIR_ARN = var.ivs_playback_key_pair_arn
     },
@@ -314,10 +326,22 @@ resource "aws_lb_listener" "http" {
   protocol          = "HTTP"
 
   dynamic "default_action" {
-    for_each = var.enable_https ? [] : [1]
+    for_each = !var.enable_https && var.public_access ? [1] : []
     content {
       type             = "forward"
       target_group_arn = aws_lb_target_group.app.arn
+    }
+  }
+
+  dynamic "default_action" {
+    for_each = !var.enable_https && !var.public_access ? [1] : []
+    content {
+      type = "fixed-response"
+      fixed_response {
+        content_type = "text/plain"
+        message_body = local.closed_message
+        status_code  = "403"
+      }
     }
   }
 
@@ -343,7 +367,77 @@ resource "aws_lb_listener" "https" {
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
   certificate_arn   = aws_acm_certificate_validation.site[0].certificate_arn
 
-  default_action {
+  dynamic "default_action" {
+    for_each = var.public_access ? [1] : []
+    content {
+      type             = "forward"
+      target_group_arn = aws_lb_target_group.app.arn
+    }
+  }
+
+  dynamic "default_action" {
+    for_each = var.public_access ? [] : [1]
+    content {
+      type = "fixed-response"
+      fixed_response {
+        content_type = "text/plain"
+        message_body = local.closed_message
+        status_code  = "403"
+      }
+    }
+  }
+}
+
+# --- While the site is private (public_access = false) ----------------------
+# The listener refuses everyone; these rules let in the addresses in
+# allowed_cidrs, and the scheduled calls, which carry their own secret.
+
+locals {
+  closed_message   = "DirectFanz is not open yet."
+  serving_listener = var.enable_https ? aws_lb_listener.https[0].arn : aws_lb_listener.http.arn
+
+  # A load balancer rule holds five condition values at most.
+  allowed_cidr_groups = var.public_access ? [] : chunklist(var.allowed_cidrs, 5)
+  # Exact paths, not wildcards, so nothing else fits through.
+  machine_paths = concat([for job in local.cron_jobs : job.path], ["/api/webhooks/ivs"])
+}
+
+resource "aws_lb_listener_rule" "allowed_visitors" {
+  count = length(local.allowed_cidr_groups)
+
+  listener_arn = local.serving_listener
+  priority     = 100 + count.index
+
+  condition {
+    source_ip {
+      values = local.allowed_cidr_groups[count.index]
+    }
+  }
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.app.arn
+  }
+}
+
+resource "aws_lb_listener_rule" "scheduled_calls" {
+  count = !var.public_access && var.enable_schedules ? 1 : 0
+
+  listener_arn = local.serving_listener
+  priority     = 20
+
+  condition {
+    path_pattern {
+      values = local.machine_paths
+    }
+  }
+  condition {
+    http_request_method {
+      values = ["POST"]
+    }
+  }
+
+  action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.app.arn
   }

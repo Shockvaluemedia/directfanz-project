@@ -69,7 +69,7 @@ output "db_secret_arn" {
 }
 
 output "db_access_task_definition_family" {
-  description = "One-off tunnel task for the move-day data copy (scripts/db-tunnel.sh)."
+  description = "One-off tunnel task for reaching the private database (scripts/db-tunnel.sh)."
   value       = aws_ecs_task_definition.db_access.family
 }
 

@@ -7,6 +7,10 @@ enable_https     = false
 site_on_aws      = false
 enable_schedules = false
 
+# The site answers 403 to everyone but these addresses until public_access is true.
+public_access = false
+allowed_cidrs = [] # for example ["203.0.113.7/32"]
+
 # Copy today's records from the current DNS host before switching name servers.
 # Example shapes only; replace with the real records.
 existing_dns_records = {
@@ -22,6 +26,7 @@ ivs_playback_key_pair_arn = ""
 # Extra non-secret settings for the app.
 # Full list of setting names: "Environment variables the app receives" in README.md.
 app_environment = {
+  # COMMUNITY_SLUG             = "your-community"
   # FROM_EMAIL                 = "hello@directfanz.io"
   # FROM_NAME                  = "DirectFanz"
   # SMS_PROVIDER               = ""   # unset = texts off

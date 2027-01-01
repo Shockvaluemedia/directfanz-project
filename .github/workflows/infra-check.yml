@@ -1,0 +1,52 @@
+name: Infrastructure check
+
+# Checks the AWS setup files and the app image on pull requests that touch them.
+# It has no AWS credentials, pushes nothing and deploys nothing.
+on:
+  pull_request:
+    branches: [integration-testing, main]
+    paths:
+      - 'infra/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'docker/**'
+      - 'prisma/**'
+      - 'package-lock.json'
+      - 'server.ts'
+      - '.github/workflows/infra-check.yml'
+      - '.github/workflows/deploy-aws.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    name: Terraform format, validate, offline plans
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: infra/aws
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.17.3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -lockfile=readonly
+      - run: terraform validate
+      - run: terraform test
+      - run: bash -n scripts/db-tunnel.sh
+
+  image:
+    name: Build and start the app image (ARM64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: docker build -t directfanz:check .
+      - run: infra/aws/scripts/check-image.sh directfanz:check

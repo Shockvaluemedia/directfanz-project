@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.80"
+      version = "~> 6.75"
     }
   }
 
@@ -18,7 +18,7 @@ terraform {
 provider "aws" {
   region = var.aws_region
 
-  # Refuse to run against any account but Shock Value.
+  # Refuse to run against any account but directfanz-prod.
   allowed_account_ids = [var.aws_account_id]
 
   default_tags {

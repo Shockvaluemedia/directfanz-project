@@ -1,7 +1,7 @@
 variable "aws_account_id" {
-  description = "AWS account the stack may run in (Shock Value)."
+  description = "The directfanz-prod AWS account. The provider refuses any other."
   type        = string
-  default     = "958972795537"
+  default     = "776498672997"
 }
 
 variable "aws_region" {
@@ -75,6 +75,26 @@ variable "enable_https" {
   default     = false
 }
 
+variable "public_access" {
+  description = <<-EOT
+    Opening switch. false: the load balancer answers 403 to everyone except the
+    addresses in allowed_cidrs (and the scheduled calls). true: open to the public.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "allowed_cidrs" {
+  description = "Addresses that may open the site while public_access is false, for example [\"203.0.113.7/32\"]. Empty means nobody."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for c in var.allowed_cidrs : can(cidrhost(c, 0)) && tonumber(try(split("/", c)[1], 0)) >= 16])
+    error_message = "Use CIDR blocks of /16 or smaller. To open the site to everyone, set public_access instead."
+  }
+}
+
 variable "site_on_aws" {
   description = "Cutover switch. true points directfanz.io and www at the load balancer in Route 53."
   type        = bool
@@ -135,6 +155,40 @@ variable "app_secret_keys" {
     "SMS_INBOUND_TOKEN",
     "IVS_PLAYBACK_PRIVATE_KEY",
   ]
+}
+
+# --- Links to the other Streetlight apps -----------------------------------
+
+variable "see_integration_enabled" {
+  description = <<-EOT
+    Turn on signed events with Sonic Launchpad and Sonic Rights. Adds
+    SEE_EVENT_SIGNING_SECRETS and SEE_RIGHTS_ACCESS_TOKEN to the keys the app
+    secret must hold.
+  EOT
+  type        = bool
+  default     = false
+}
+
+variable "see_checkout_enabled" {
+  description = "Let releases cleared by Sonic Rights be bought. Needs see_integration_enabled."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.see_checkout_enabled || var.see_integration_enabled
+    error_message = "see_checkout_enabled needs see_integration_enabled."
+  }
+}
+
+variable "see_api_origin" {
+  description = "Public https origin of the service that links the apps (SEE_API_ORIGIN), no path."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.see_api_origin == "" ? !var.see_integration_enabled : can(regex("^https://[a-z0-9.-]+$", var.see_api_origin))
+    error_message = "An https origin with no path or trailing slash; required when see_integration_enabled is true."
+  }
 }
 
 variable "log_retention_days" {
@@ -198,7 +252,7 @@ variable "cache_node_type" {
 variable "media_bucket_name" {
   description = "Private S3 bucket for music, video and art. Bucket names are global."
   type        = string
-  default     = "directfanz-media-958972795537"
+  default     = "directfanz-media-776498672997"
 }
 
 variable "media_cors_origins" {
@@ -253,7 +307,7 @@ variable "github_deploy_environment" {
   default     = "production"
 }
 
-# --- Move-day database tunnel (db-access.tf) -------------------------------
+# --- Database tunnel (db-access.tf) ----------------------------------------
 
 variable "db_access_image" {
   description = "Small public image the one-off tunnel task runs. It only needs `sleep`; ECS adds the SSM agent."

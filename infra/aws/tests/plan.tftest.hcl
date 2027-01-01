@@ -2,9 +2,9 @@
 # no AWS calls, nothing created.
 
 mock_provider "aws" {
-  mock_data "aws_iam_openid_connect_provider" {
+  mock_resource "aws_iam_openid_connect_provider" {
     defaults = {
-      arn = "arn:aws:iam::958972795537:oidc-provider/token.actions.githubusercontent.com"
+      arn = "arn:aws:iam::776498672997:oidc-provider/token.actions.githubusercontent.com"
     }
   }
   mock_data "aws_iam_policy_document" {
@@ -22,7 +22,7 @@ mock_provider "aws" {
       address = "directfanz-prod-db.example.us-east-1.rds.amazonaws.com"
       port    = 5432
       master_user_secret = [{
-        secret_arn    = "arn:aws:secretsmanager:us-east-1:958972795537:secret:rds!db-mock"
+        secret_arn    = "arn:aws:secretsmanager:us-east-1:776498672997:secret:rds!db-mock"
         kms_key_id    = "mock"
         secret_status = "active"
       }]
@@ -30,7 +30,7 @@ mock_provider "aws" {
   }
   mock_resource "aws_acm_certificate" {
     defaults = {
-      arn = "arn:aws:acm:us-east-1:958972795537:certificate/mock"
+      arn = "arn:aws:acm:us-east-1:776498672997:certificate/mock"
       domain_validation_options = [
         {
           domain_name           = "directfanz.io"
@@ -49,7 +49,7 @@ mock_provider "aws" {
   }
   mock_resource "aws_lb" {
     defaults = {
-      arn      = "arn:aws:elasticloadbalancing:us-east-1:958972795537:loadbalancer/app/directfanz-prod-alb/mock"
+      arn      = "arn:aws:elasticloadbalancing:us-east-1:776498672997:loadbalancer/app/directfanz-prod-alb/mock"
       dns_name = "directfanz-prod-alb-123.us-east-1.elb.amazonaws.com"
       zone_id  = "Z35SXDOTRQ7X7K"
     }
@@ -119,11 +119,11 @@ run "phase_2_https_and_cutover" {
     error_message = "Cutover must alias apex and www (A and AAAA)."
   }
   assert {
-    condition     = length(aws_cloudwatch_event_rule.cron) == 2
-    error_message = "Both cron schedules must exist."
+    condition     = length(aws_cloudwatch_event_rule.cron) == 3
+    error_message = "All three cron schedules must exist."
   }
   assert {
-    condition     = aws_cloudwatch_event_rule.cron["marketing-events"].schedule_expression == "rate(5 minutes)" && aws_cloudwatch_event_rule.cron["party-reminders"].schedule_expression == "rate(10 minutes)"
+    condition     = aws_cloudwatch_event_rule.cron["marketing-events"].schedule_expression == "rate(5 minutes)" && aws_cloudwatch_event_rule.cron["party-reminders"].schedule_expression == "rate(10 minutes)" && aws_cloudwatch_event_rule.cron["account-deletions"].schedule_expression == "rate(1 hour)"
     error_message = "Cron cadence must match the plan."
   }
   assert {
@@ -134,4 +134,88 @@ run "phase_2_https_and_cutover" {
     condition     = aws_cloudwatch_event_api_destination.ivs_events[0].invocation_endpoint == "https://directfanz.io/api/webhooks/ivs" && aws_cloudwatch_event_api_destination.ivs_events[0].http_method == "POST"
     error_message = "IVS events must POST to /api/webhooks/ivs."
   }
+}
+
+run "closed_by_default" {
+  command = plan
+
+  assert {
+    condition     = aws_lb_listener.http.default_action[0].type == "fixed-response" && aws_lb_listener.http.default_action[0].fixed_response[0].status_code == "403"
+    error_message = "The site must refuse visitors until it is opened."
+  }
+  assert {
+    condition     = length(aws_lb_listener_rule.allowed_visitors) == 0 && length(aws_lb_listener_rule.scheduled_calls) == 0
+    error_message = "With no allowed addresses, nobody gets in."
+  }
+  assert {
+    condition     = local.app_env["SEE_INTEGRATION_ENABLED"] == "false" && local.app_env["SEE_CHECKOUT_ENABLED"] == "false" && !contains(local.app_secret_keys, "SEE_RIGHTS_ACCESS_TOKEN")
+    error_message = "The links to the other apps start switched off."
+  }
+}
+
+run "private_production" {
+  command = plan
+
+  variables {
+    enable_https     = true
+    site_on_aws      = true
+    enable_schedules = true
+    allowed_cidrs    = ["203.0.113.1/32", "203.0.113.2/32", "203.0.113.3/32", "203.0.113.4/32", "203.0.113.5/32", "203.0.113.6/32"]
+  }
+
+  assert {
+    condition     = aws_lb_listener.https[0].default_action[0].type == "fixed-response" && aws_lb_listener.http.default_action[0].type == "redirect"
+    error_message = "HTTPS must refuse unknown visitors and HTTP must only redirect."
+  }
+  assert {
+    condition     = length(aws_lb_listener_rule.allowed_visitors) == 2
+    error_message = "Six addresses need two rules (five values each)."
+  }
+  assert {
+    condition     = length(local.machine_paths) == 4 && alltrue([for p in local.machine_paths : !strcontains(p, "*")])
+    error_message = "Scheduled calls: four exact paths plus the method is the most one rule can hold."
+  }
+}
+
+run "public" {
+  command = plan
+
+  variables {
+    enable_https     = true
+    site_on_aws      = true
+    enable_schedules = true
+    public_access    = true
+    allowed_cidrs    = ["203.0.113.1/32"]
+  }
+
+  assert {
+    condition     = aws_lb_listener.https[0].default_action[0].type == "forward" && length(aws_lb_listener_rule.allowed_visitors) == 0 && length(aws_lb_listener_rule.scheduled_calls) == 0
+    error_message = "Once public, everyone is forwarded and the private rules go away."
+  }
+}
+
+run "linked_to_the_other_apps" {
+  command = plan
+
+  variables {
+    see_integration_enabled = true
+    see_checkout_enabled    = true
+    see_api_origin          = "https://see-api.example.com"
+  }
+
+  assert {
+    condition     = contains(local.app_secret_keys, "SEE_EVENT_SIGNING_SECRETS") && contains(local.app_secret_keys, "SEE_RIGHTS_ACCESS_TOKEN") && local.app_env["SEE_API_ORIGIN"] == "https://see-api.example.com"
+    error_message = "Linking needs its two secrets and the origin."
+  }
+}
+
+run "refuses_open_ranges_and_half_links" {
+  command = plan
+
+  variables {
+    allowed_cidrs        = ["0.0.0.0/0"]
+    see_checkout_enabled = true
+  }
+
+  expect_failures = [var.allowed_cidrs, var.see_checkout_enabled]
 }

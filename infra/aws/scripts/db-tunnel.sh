@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Opens a temporary tunnel from this machine to the private RDS database, for
-# the move-day data copy (docs/migration/DATABASE_COPY.md, "A route to RDS").
+# a practice restore or making the first admin (infra/aws/README.md).
 #
 #   infra/aws/scripts/db-tunnel.sh [minutes]      # default 120, max set in Terraform
 #

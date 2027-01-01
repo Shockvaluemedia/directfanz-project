@@ -1,13 +1,15 @@
 # DirectFanz on AWS (Terraform)
 
-Infrastructure as code for running DirectFanz in the Shock Value AWS account
-(958972795537, us-east-1), built the way BridgePoint runs. Nothing in this
-folder has been applied. Every step below that creates, changes or pays for
-something in AWS, DNS or GitHub needs the owner's yes first.
+Infrastructure as code for running DirectFanz in its own AWS account,
+directfanz-prod (776498672997, us-east-1). **Nothing in this folder has been
+applied and production is not approved.** Every step below that creates,
+changes or pays for something in AWS, DNS or GitHub needs the owner's yes
+first, with a fresh price.
 
-Plan and costs: the "DirectFanz on AWS: setup plan and monthly cost" doc
-(about $73 a month at launch, plus $16 to $33 per 90-minute listening party
-on IVS).
+The site starts closed: until `public_access = true`, the load balancer
+answers 403 to everyone except the addresses in `allowed_cidrs`. Payments stay
+off while the Stripe keys in the app secret are empty strings, and the links to
+Sonic Launchpad and Sonic Rights stay off until `see_integration_enabled`.
 
 ## What it builds
 
@@ -15,32 +17,34 @@ on IVS).
 | --- | --- | --- |
 | Network | `network.tf` | Own VPC, 2 zones. Public subnets for the load balancer and the task (public IP, no NAT gateway). Private subnets for Postgres and Valkey. Free S3 gateway endpoint. |
 | App | `app.tf` | ECR image, ECS Fargate ARM64, 0.5 vCPU / 1 GB, 1 task, rolling deploys with automatic rollback. Logs 30 days. |
-| Load balancer | `app.tf` | Idle timeout 300 s for chat, health check `/api/health`, sticky sessions. HTTP only in phase 1; HTTPS (TLS 1.3 policy) and redirects in phase 2. |
+| Load balancer | `app.tf` | Idle timeout 300 s for chat, health check `/api/health`, sticky sessions. HTTP only in phase 1; HTTPS (TLS 1.3 policy) and redirects in phase 2. Closed to the public until `public_access = true`. |
 | Secrets | `app.tf` | Secrets Manager `directfanz-prod/app` (JSON, values set by hand) plus the RDS-managed database login. Injected when the task starts. |
 | Database | `data.tf` | RDS Postgres 16, db.t4g.micro, 20 GB gp3 growing to 100 GB, encrypted, TLS forced, private, 7-day backups, deletion protection, final snapshot. |
 | Cache | `data.tf` | ElastiCache Valkey 8, cache.t4g.micro, encrypted at rest and in transit (`rediss://`). |
 | Files | `storage.tf` | Private S3 bucket, all public access blocked, TLS only, encrypted, versioned (old versions gone after 30 days), CORS for signed browser uploads. |
 | Listening parties | `app.tf` | Task role may create and manage only IVS channels tagged `Project=directfanz`. Playback key pair is made by hand (below). |
 | Domain | `dns.tf` | Route 53 zone for directfanz.io, copied records, ACM certificate for apex and www, CAA, and (at cutover) apex/www aliases to the load balancer. www redirects to the apex. |
-| Scheduled calls and IVS events | `schedules.tf` | EventBridge POSTs `/api/cron/marketing-events` every 5 min and `/api/cron/party-reminders` every 10 min, and forwards IVS "Stream Start"/"Stream End" events to `/api/webhooks/ivs` (so OBS-only parties go live and end by themselves), all with `Authorization: Bearer <CRON_SECRET>`. Off until switched on. |
-| Move-day database tunnel | `db-access.tf` + `scripts/db-tunnel.sh` | No standing access. A one-off ARM task (no secrets, SSM-only role, own security group) that the script starts with ECS Exec, port-forwards to RDS through, and stops on exit. It also stops itself after the time given (4 hours at most). |
+| Scheduled calls and IVS events | `schedules.tf` | EventBridge POSTs `/api/cron/marketing-events` every 5 min, `/api/cron/party-reminders` every 10 min and `/api/cron/account-deletions` every hour, and forwards IVS "Stream Start"/"Stream End" events to `/api/webhooks/ivs` (so OBS-only parties go live and end by themselves), all with `Authorization: Bearer <CRON_SECRET>`. Off until switched on. |
+| Database tunnel | `db-access.tf` + `scripts/db-tunnel.sh` | No standing access. A one-off ARM task (no secrets, SSM-only role, own security group) that the script starts with ECS Exec, port-forwards to RDS through, and stops on exit. It also stops itself after the time given (4 hours at most). |
 | Alerts | `monitoring.tf` | $100 monthly budget (80% actual, 100% forecast) and alarms for no healthy task, memory over 85%, 5xx bursts and low database storage, by email. |
-| Deploys | `deploy-role.tf` + `.github/workflows/deploy-aws.yml` | GitHub OIDC role usable only from this repo's `production` environment. Manual workflow from `main` only. |
+| Deploys | `deploy-role.tf` + `.github/workflows/deploy-aws.yml` | GitHub OIDC role usable only from this repo's `production` environment on `main`. Manual workflow only. |
 
 ## Environment variables the app receives
 
 Plain settings (set by Terraform): `NODE_ENV`, `PORT`, `HOSTNAME`,
-`NEXTAUTH_URL`, `AWS_REGION`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `REDIS_URL`,
+`NEXTAUTH_URL`, `NEXT_PUBLIC_APP_URL`, `ALLOWED_ORIGINS`, `AWS_REGION`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `REDIS_URL`,
 `AWS_S3_BUCKET_NAME` (and the same value as `S3_BUCKET_NAME`),
 `USE_LOCAL_STORAGE=false`, `PLATFORM_FEE_PERCENT` (10, from
-`platform_fee_percent`), `IVS_PLAYBACK_KEY_PAIR_ARN` (once set), plus
-anything in `app_environment` (for example `FROM_EMAIL`).
+`platform_fee_percent`), `SEE_INTEGRATION_ENABLED`, `SEE_CHECKOUT_ENABLED`
+(both `false`), `SEE_API_ORIGIN` and `IVS_PLAYBACK_KEY_PAIR_ARN` (once set), plus
+anything in `app_environment` (for example `FROM_EMAIL` or `COMMUNITY_SLUG`).
 
 From the app secret (JSON keys, `app_secret_keys`): `NEXTAUTH_SECRET`,
 `JWT_SECRET`, `ENCRYPTION_KEY`, `TOKEN_ENCRYPTION_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`,
 `STRIPE_WEBHOOK_SECRET`, `STRIPE_CONNECT_WEBHOOK_SECRET`, `SENDGRID_API_KEY`,
 `CRON_SECRET`, `MARKETING_WEBHOOK_SECRET`, `SMS_INBOUND_TOKEN`,
-`IVS_PLAYBACK_PRIVATE_KEY`. Every key listed must exist in the secret (an
+`IVS_PLAYBACK_PRIVATE_KEY`, and with `see_integration_enabled` also
+`SEE_EVENT_SIGNING_SECRETS` and `SEE_RIGHTS_ACCESS_TOKEN`. Every key listed must exist in the secret (an
 empty string is fine for features that are off) or ECS won't start the task.
 
 From the RDS-managed secret: `DB_USERNAME`, `DB_PASSWORD`. The container's
@@ -56,16 +60,16 @@ the site's own address, which is right here because one task serves both.
 
 1. **State bucket.** Create the S3 bucket named in `backend.hcl.example` with
    versioning and encryption on, then `cp backend.hcl.example backend.hcl` and
-   `terraform init -backend-config=backend.hcl`. Commit the generated
-   `.terraform.lock.hcl`.
+   `terraform init -backend-config=backend.hcl`. Use an administrator sign-in
+   for the directfanz-prod account; Terraform refuses any other account.
 2. **Variables.** `cp terraform.tfvars.example terraform.tfvars`, set
-   `alert_email`, and copy every current directfanz.io DNS record (site, mail,
+   `alert_email`, put the testers' addresses in `allowed_cidrs`, and copy every current directfanz.io DNS record (site, mail,
    verification TXT) into `existing_dns_records`.
 3. **Phase 1 apply.** `terraform plan`, review, then `terraform apply`. This
    creates everything (the bill starts here) with the site on the load
    balancer's own HTTP address. It changes nothing at the registrar.
-4. **Secrets.** Generate fresh values on your own computer (per the key
-   rotation plan) and save the whole JSON straight into the
+4. **Secrets.** Generate fresh values on your own computer, leave the Stripe
+   keys as empty strings, and save the whole JSON straight into the
    `directfanz-prod/app` secret, for example with
    `aws secretsmanager put-secret-value --secret-id directfanz-prod/app --secret-string file://app-secret.json`,
    then delete the local file. Never reuse the leaked values.
@@ -78,7 +82,7 @@ the site's own address, which is right here because one task serves both.
    output. Optional variables: `NEXT_PUBLIC_APP_URL`,
    `NEXT_PUBLIC_SENTRY_DSN`.
 7. **First deploy.** Run "Deploy to AWS (manual)" from `main`. It builds the
-   image, runs `prisma migrate deploy`, and rolls the service. Test on the
+   image, starts it once against a throwaway database, pushes it, runs `prisma migrate deploy`, and rolls the service. Test on the
    `load_balancer_url` output.
 8. **Name servers.** At the registrar, replace directfanz.io's name servers
    with the four in the `route53_name_servers` output. The site keeps working
@@ -95,38 +99,50 @@ the site's own address, which is right here because one task serves both.
       --authorization-type API_KEY \
       --auth-parameters "{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"Authorization\",\"ApiKeyValue\":\"Bearer $(aws secretsmanager get-secret-value --secret-id directfanz-prod/app --query SecretString --output text | jq -r .CRON_SECRET)\"}}"
     ```
-12. **Budget tag.** In Billing, activate the `Project` cost allocation tag so
+12. **Opening.** Only after the security test is closed and a restore has
+    worked: set `public_access = true` and apply.
+13. **Budget tag.** In Billing, activate the `Project` cost allocation tag so
     the budget counts DirectFanz resources.
 
-## Reaching the database (move day)
+## Reaching the database
 
-RDS has no public address, and the app service has no shell access. For the
-data copy in `docs/migration/DATABASE_COPY.md`, open a tunnel from your own
-machine (needs the AWS CLI v2, the Session Manager plugin, terraform and jq):
+RDS has no public address, and the app service has no shell access. To check a
+practice restore or make the first admin, open a tunnel from your own machine
+(needs the AWS CLI v2, the Session Manager plugin, terraform and jq):
 
 ```bash
 infra/aws/scripts/db-tunnel.sh 120     # minutes; Ctrl-C closes it early
 ```
 
 While it runs, Postgres answers on `127.0.0.1:5432` (set `LOCAL_PORT` to use
-another). `TARGET_DATABASE_URL` then uses host `127.0.0.1`, database
-`directfanz` and `sslmode=require`, with the login from the RDS-managed secret
+another). Connect to host `127.0.0.1`, database
+`directfanz`, with `sslmode=require` and the login from the RDS-managed secret
 (`db_secret_arn` output), read into your own shell only. Closing the script
 stops the task; nothing keeps listening. Each run costs a few cents.
 
 ## Checks you can run without AWS access
 
 ```bash
+cd infra/aws
 terraform fmt -check -recursive
-terraform init -backend=false
+terraform init -backend=false -lockfile=readonly
 terraform validate
-terraform test   # mocked AWS provider; plans phase 1 and phase 2 offline
+terraform test   # mocked AWS provider; plans every phase offline
+cd ../..
+docker build -t directfanz:check .
+infra/aws/scripts/check-image.sh directfanz:check   # migrations, then the site, all local
 ```
+
+`.github/workflows/infra-check.yml` runs the same checks on pull requests. It
+has no AWS credentials.
 
 ## Known limits
 
-- The image runs `node dist/server.cjs` (Next.js plus socket.io on one port),
-  which `npm run build` makes only once PR #54 is merged; the chat sign-in fix
-  is in PR #57. Until #54 is in, the Docker build stops with a clear message.
+- Nothing has run against real AWS: permissions, the certificate wait, the
+  tunnel and Valkey over TLS are first proven by the phase 1 apply.
 - One task only. A second copy needs a socket.io Redis adapter first.
-- `REDIS_URL` uses TLS (`rediss://`); the app's Redis client must accept it.
+- In phase 1 the site is plain HTTP on a test address, so use made-up accounts
+  only. Email links still point at the address baked into the image.
+- While the site is closed, Stripe and the other apps can't reach it either.
+  Before test payments or the app links are turned on, either open the site or
+  add their exact paths to the load balancer rules in `app.tf`.

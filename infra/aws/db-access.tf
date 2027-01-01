@@ -1,4 +1,5 @@
-# Short-lived route to the private database, for the data copy on move day.
+# Short-lived route to the private database, for a practice restore or for
+# making the first admin.
 #
 # Nothing here runs or listens by itself. `scripts/db-tunnel.sh` starts one
 # small Fargate task from this definition with ECS Exec on, opens an SSM port

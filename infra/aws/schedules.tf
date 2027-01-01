@@ -1,4 +1,4 @@
-# EventBridge calls the two cron routes on the public site with
+# EventBridge calls the three cron routes on the public site with
 # `Authorization: Bearer <CRON_SECRET>`, and forwards IVS stream start and end
 # events to /api/webhooks/ivs over the same connection, so a party broadcast
 # from OBS turns live and ended by itself. All of it is off until
@@ -32,6 +32,8 @@ locals {
   cron_jobs = {
     marketing-events = { path = "/api/cron/marketing-events", schedule = "rate(5 minutes)" }
     party-reminders  = { path = "/api/cron/party-reminders", schedule = "rate(10 minutes)" }
+    # Deletes accounts 30 days after their owners asked for it.
+    account-deletions = { path = "/api/cron/account-deletions", schedule = "rate(1 hour)" }
   }
 }
 
