@@ -191,6 +191,7 @@ describe('Payment Flow Integration Tests', () => {
           artistId: 'artist-123',
           tierId: 'tier-123',
           stripeSubscriptionId: args.where.stripeSubscriptionId,
+          currentPeriodEnd: new Date(),
         });
       }
       return Promise.resolve(null); // No existing subscription for fanId_tierId lookup
@@ -376,7 +377,19 @@ describe('Payment Flow Integration Tests', () => {
         subscription: 'sub_test_123',
         amount_paid: 2999, // $29.99 in cents
         period_start: Math.floor(Date.now() / 1000),
-        period_end: Math.floor(Date.now() / 1000) + 2592000, // 30 days later
+        period_end: Math.floor(Date.now() / 1000),
+        lines: {
+          data: [
+            {
+              type: 'subscription',
+              amount: 2999,
+              period: {
+                start: Math.floor(Date.now() / 1000),
+                end: Math.floor(Date.now() / 1000) + 2592000, // 30 days later
+              },
+            },
+          ],
+        },
       });
 
       // The global mock will handle this subscription lookup
@@ -410,6 +423,7 @@ describe('Payment Flow Integration Tests', () => {
           status: 'ACTIVE',
           currentPeriodStart: expect.any(Date),
           currentPeriodEnd: expect.any(Date),
+          updatedAt: expect.any(Date),
         },
       });
 

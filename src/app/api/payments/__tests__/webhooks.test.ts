@@ -101,7 +101,11 @@ describe('/api/payments/webhooks', () => {
       mockPrisma.tiers.update.mockResolvedValue({} as any);
       mockPrisma.tiers.findUnique.mockResolvedValue({ id: 'tier123', name: 'Gold' } as any);
       mockPrisma.artists.update.mockResolvedValue({} as any);
-      mockPrisma.users.findUnique.mockResolvedValue({ id: 'fan123', email: 'fan@test.com', displayName: 'Test Artist' } as any);
+      mockPrisma.users.findUnique.mockResolvedValue({
+        id: 'fan123',
+        email: 'fan@test.com',
+        displayName: 'Test Artist',
+      } as any);
 
       const request = createMockRequest('http://localhost:3000/api/payments/webhooks', {
         method: 'POST',
@@ -138,7 +142,16 @@ describe('/api/payments/webhooks', () => {
             subscription: 'sub_test123',
             amount_paid: 1000, // $10.00 in cents
             period_start: 1640995200, // Jan 1, 2022
-            period_end: 1643673600, // Feb 1, 2022
+            period_end: 1640995200, // the invoice's own period looks back
+            lines: {
+              data: [
+                {
+                  type: 'subscription',
+                  amount: 1000,
+                  period: { start: 1640995200, end: 1643673600 }, // to Feb 1, 2022
+                },
+              ],
+            },
             status_transitions: { paid_at: 1641000000 },
           },
         },
@@ -147,6 +160,8 @@ describe('/api/payments/webhooks', () => {
       const mockSubscription = {
         id: 'subscription123',
         artistId: 'artist123',
+        status: 'PAST_DUE',
+        currentPeriodEnd: new Date(1640995200 * 1000),
       };
 
       mockStripe.webhooks.constructEvent.mockReturnValue(mockEvent as any);
@@ -170,6 +185,7 @@ describe('/api/payments/webhooks', () => {
           status: 'ACTIVE',
           currentPeriodStart: new Date(1640995200 * 1000),
           currentPeriodEnd: new Date(1643673600 * 1000),
+          updatedAt: expect.any(Date),
         },
       });
       // The paid invoice is recorded (idempotently) for revenue reports.
