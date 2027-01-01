@@ -7,7 +7,7 @@ the platform (`NEXT_STEPS.md`, `PRODUCTION_STATUS_REPORT.md`) are out of date.
 
 ## Verdict
 
-**Not launch-ready.** Nothing is deployed from this repo: no hosting target
+**Not launch-ready.** Nothing is deployed from this repo: no production hosting
 has been provisioned. Vercel config and its deploy workflow were removed
 (Vercel was only an initial setup). Code-side, most of the July blockers are fixed. What is
 left: sign-in brute-force protection (#55), high `npm audit` advisories, and
@@ -20,7 +20,7 @@ owner actions (secret rotation, hosting, production config).
 | Leaked secrets (`NEXTAUTH_SECRET`, `JWT_SECRET`, `ENCRYPTION_KEY`, DB password) rotated; sessions invalidated; resets forced for accounts in the old committed `*.db` files | **Unverified.** Nothing in the repo shows it happened | Values remain in git history | Owner |
 | Sign-in rate limit and account lockout | **Open.** The `/api/auth/*` limiter in `src/middleware.ts` still uses test values (100/min, burst and adaptive off). `AuthSecurityManager` in `src/lib/auth-security.ts` is not called from the sign-in path | [#55](https://github.com/Shockvaluemedia/directfanz-project/pull/55) (draft, being finished) | Engineering |
 | High `npm audit` advisories (11 high, 0 critical) | **Open.** The Security Scanning "Dependency Audit" job fails on `integration-testing` | `.github/workflows/security.yml`; fix PR in preparation | Engineering |
-| Hosting target chosen and provisioned | **Open.** Undecided; nothing provisioned | [#56](https://github.com/Shockvaluemedia/directfanz-project/pull/56) (draft) | Owner |
+| Hosting target chosen and provisioned | **Chosen, not provisioned.** AWS, in the directfanz-prod account. Setup files are written; running them needs the owner's approval | [`infra/aws/README.md`](infra/aws/README.md) | Owner |
 | Production database migrated (Prisma migrations through `20261124000001_release_costs`) | **Open.** No production database is confirmed | `prisma/migrations/`; [#58](https://github.com/Shockvaluemedia/directfanz-project/pull/58) (draft) | Owner + Engineering |
 | Production services configured (Stripe live keys and webhook, SendGrid sender, Redis, private S3 bucket, IVS key pair) | **Unverified** | `.env.example`, `docs/stripe-webhooks.md`, `docs/aws-s3-setup.md` | Owner |
 | Simulated subscriptions off in production | **Done in code.** Always off when `NODE_ENV=production`, whatever `ALLOW_SIMULATED_SUBSCRIPTIONS` says; a `true` value only logs a `[SECURITY]` error | `src/lib/subscription-mode.ts` | Engineering |
@@ -73,14 +73,12 @@ exercised in a production environment.
   `src/lib/auth-production.ts` (the latter is still imported by
   `src/app/api/data-export/route.ts`).
 - Email verification is not enforced at sign-in.
-- `.env.example` points to `infra/aws`, which exists only in draft #56.
 
 ## Open PRs relevant to launch
 
 | PR | What | State |
 | --- | --- | --- |
 | [#55](https://github.com/Shockvaluemedia/directfanz-project/pull/55) | Redis-backed sign-in rate limit and account lockout | Draft; being finished. **Blocker** |
-| [#56](https://github.com/Shockvaluemedia/directfanz-project/pull/56) | AWS Terraform, Dockerfile, manual deploy workflow | Draft. Nothing applied; merging it provisions nothing |
 | [#58](https://github.com/Shockvaluemedia/directfanz-project/pull/58) | Database copy scripts, AWS runbook, key checklist | Draft |
 | [#45](https://github.com/Shockvaluemedia/directfanz-project/pull/45) | Password recovery (older attempt) | Merge conflicts. Looks superseded by merged #49; close or rebase |
 | [#46](https://github.com/Shockvaluemedia/directfanz-project/pull/46) | Protect local env files (`.gitignore`) | Open, mergeable |
@@ -106,10 +104,9 @@ exercised in a production environment.
 2. **Leave `ALLOW_SIMULATED_SUBSCRIPTIONS` out** of the production
    environment. The code ignores it there, but a `[SECURITY]` log line means
    someone set it.
-3. **Choose hosting.** The recommendation is AWS ECS Fargate in a dedicated
-   AWS account, since storage and IVS already need AWS. AWS is the
-   target; **nothing is provisioned yet.** Until it is, the AWS files in the
-   repo are history.
+3. **Approve hosting.** AWS ECS Fargate in the directfanz-prod account is the
+   target, described in `infra/aws`. **Nothing is provisioned yet.** The AWS
+   files outside that folder are history.
 4. **Turn on the dependency graph** (repo Settings → Security / Code security)
    so Dependency Review can run on PRs.
 5. After hosting is chosen: set Stripe live keys and the webhook

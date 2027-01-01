@@ -22,12 +22,15 @@ import { v4 as uuidv4 } from 'uuid';
 import { logger } from '../logger';
 import { ContentType } from '../types/enums';
 
-// Configure FFmpeg paths
-if (ffmpegStatic) {
-  ffmpeg.setFfmpegPath(ffmpegStatic);
+// Configure FFmpeg paths. The environment wins: the npm packages don't carry a
+// binary for every platform (ffprobe-static has none for Linux ARM64).
+const ffmpegPath = process.env.FFMPEG_PATH || ffmpegStatic;
+if (ffmpegPath) {
+  ffmpeg.setFfmpegPath(ffmpegPath);
 }
-if (ffprobeStatic) {
-  (ffmpeg as any).setFfprobePath(ffprobeStatic.path);
+const ffprobePath = process.env.FFPROBE_PATH || ffprobeStatic?.path;
+if (ffprobePath) {
+  (ffmpeg as any).setFfprobePath(ffprobePath);
 }
 
 // Processing Configuration
