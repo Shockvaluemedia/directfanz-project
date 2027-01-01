@@ -196,6 +196,10 @@ run "closed_by_default" {
     error_message = "With no allowed addresses, nobody gets in."
   }
   assert {
+    condition     = aws_lb_listener_rule.keep_attached.action[0].type == "forward" && [for c in aws_lb_listener_rule.keep_attached.condition : one([for s in c.source_ip : s.values])] == [toset(["192.0.2.1/32"])]
+    error_message = "The service needs its target group on the load balancer even while nobody is let in."
+  }
+  assert {
     condition     = local.app_env["SEE_INTEGRATION_ENABLED"] == "false" && local.app_env["SEE_CHECKOUT_ENABLED"] == "false" && !contains(local.app_secret_keys, "SEE_RIGHTS_ACCESS_TOKEN")
     error_message = "The links to the other apps start switched off."
   }

@@ -321,7 +321,8 @@ resource "aws_ecs_service" "app" {
     ignore_changes = [task_definition]
   }
 
-  depends_on = [aws_lb_listener.http]
+  # ECS refuses a service whose target group no load balancer rule uses yet.
+  depends_on = [aws_lb_listener_rule.keep_attached]
 }
 
 # --- Load balancer ---------------------------------------------------------
@@ -433,6 +434,26 @@ resource "aws_lb_listener" "https" {
         status_code  = "403"
       }
     }
+  }
+}
+
+# Ties the target group to the load balancer in every phase, also while the site
+# is closed to everyone: ECS needs that to create the service, and the health
+# checks need it to run. It lets nobody in: 192.0.2.1 is reserved for
+# documentation, so no visitor can have it.
+resource "aws_lb_listener_rule" "keep_attached" {
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 1
+
+  condition {
+    source_ip {
+      values = ["192.0.2.1/32"]
+    }
+  }
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.app.arn
   }
 }
 

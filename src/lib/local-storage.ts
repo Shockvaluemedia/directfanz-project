@@ -8,8 +8,9 @@ import { v4 as uuidv4 } from 'uuid';
 import { ContentType } from '@/lib/types/enums';
 
 // Set ffmpeg binary path
-if (ffmpegStatic) {
-  ffmpeg.setFfmpegPath(ffmpegStatic);
+const ffmpegPath = process.env.FFMPEG_PATH || ffmpegStatic;
+if (ffmpegPath) {
+  ffmpeg.setFfmpegPath(ffmpegPath);
 }
 
 // Local storage configuration

@@ -63,10 +63,14 @@ RUN test -f dist/server.cjs
 FROM ${NODE_IMAGE} AS runner
 WORKDIR /app
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends openssl ca-certificates \
+  && apt-get install -y --no-install-recommends openssl ca-certificates ffmpeg \
   && rm -rf /var/lib/apt/lists/*
+# ffprobe-static has no Linux ARM64 binary, and the audio code calls ffmpeg and
+# ffprobe from the PATH, so the image uses Debian's.
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
+    FFMPEG_PATH=/usr/bin/ffmpeg \
+    FFPROBE_PATH=/usr/bin/ffprobe \
     PORT=3000 \
     HOSTNAME=0.0.0.0
 

@@ -70,6 +70,14 @@ as_site 'SELECT count(*) FROM users' | grep -qx 0 || fail "the site's login can'
 refusal=$(as_site 'DROP TABLE users' || true)
 [[ "$refusal" == *'must be owner'* ]] || fail "dropping a table as the site's login answered: $refusal"
 echo "ok: the site's login reads rows and can't drop tables"
+# The media code's own library, with the paths the image gives it.
+duration=$(docker exec "$ID-app" sh -c '"$FFMPEG_PATH" -loglevel error -f lavfi -i sine=duration=2 -y /tmp/tone.mp3 && node -e "
+  const ffmpeg = require(\"fluent-ffmpeg\");
+  ffmpeg.setFfprobePath(process.env.FFPROBE_PATH);
+  ffmpeg.ffprobe(\"/tmp/tone.mp3\", (error, data) => console.log(error ? error.message : Math.round(data.format.duration)));
+"' 2>&1 || true)
+[ "$duration" = 2 ] || fail "reading a made-up 2 second audio file answered: $duration"
+echo "ok: audio files can be made and read"
 [ "$(docker exec "$ID-app" id -un)" = node ] || fail "the app does not run as the node user"
 if docker logs "$ID-app" 2>&1 | grep -qF -e 'made-up-nextauth' -e 'made-up-jwt' -e "$CRON_SECRET" -e 'p@ss/w:rd' -e 'p%40ss' -e "app'\"p@ss"; then fail "a secret is in the log"; fi
 docker stop -t 35 "$ID-app" >/dev/null
