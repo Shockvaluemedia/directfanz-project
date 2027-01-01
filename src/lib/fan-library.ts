@@ -16,6 +16,8 @@ export interface LibraryDrop {
   dropId: string;
   title: string;
   artistName: string;
+  /** Who sold it: the artist, or the company that did. Kept from the order itself. */
+  soldBy: string;
   artwork: string | null;
   boughtAt: string;
   items: LibraryItem[];
@@ -26,6 +28,7 @@ export interface LibraryTicket {
   kind: 'party' | 'event';
   title: string;
   artistName: string;
+  soldBy: string;
   startsAt: string | null;
   /** The venue's time zone for an in-person event; a party uses the fan's own. */
   timeZone: string | null;
@@ -62,7 +65,14 @@ export async function getFanLibrary(fanId: string, now = new Date()): Promise<Fa
     prisma.purchases.findMany({
       where: { fanId, status: PURCHASE_STATUS.PAID },
       orderBy: { createdAt: 'desc' },
-      select: { id: true, itemType: true, itemId: true, artistId: true, createdAt: true },
+      select: {
+        id: true,
+        itemType: true,
+        itemId: true,
+        artistId: true,
+        createdAt: true,
+        sellerCompany: { select: { name: true } },
+      },
     }),
     prisma.subscriptions.findMany({
       where: { fanId, status: 'ACTIVE', currentPeriodEnd: { gte: now } },
@@ -157,6 +167,7 @@ export async function getFanLibrary(fanId: string, now = new Date()): Promise<Fa
   for (const purchase of purchases) {
     const artist = artists.get(purchase.artistId);
     const artistName = artist?.displayName ?? '';
+    const soldBy = purchase.sellerCompany?.name ?? artistName;
 
     const drop = purchase.itemType === 'DROP' ? dropById.get(purchase.itemId) : undefined;
     if (drop) {
@@ -166,6 +177,7 @@ export async function getFanLibrary(fanId: string, now = new Date()): Promise<Fa
         dropId: drop.id,
         title: drop.title,
         artistName,
+        soldBy,
         artwork: content.find(item => item.thumbnailUrl)?.thumbnailUrl ?? artist?.avatar ?? null,
         boughtAt: purchase.createdAt.toISOString(),
         items: content.map(({ id, title, type }) => ({ id, title, type })),
@@ -180,6 +192,7 @@ export async function getFanLibrary(fanId: string, now = new Date()): Promise<Fa
         kind: 'party',
         title: party.title,
         artistName,
+        soldBy,
         startsAt: party.scheduledAt?.toISOString() ?? null,
         timeZone: null,
         live: party.status === 'LIVE',
@@ -196,6 +209,7 @@ export async function getFanLibrary(fanId: string, now = new Date()): Promise<Fa
         kind: 'event',
         title: event.title,
         artistName,
+        soldBy,
         startsAt: event.startsAt.toISOString(),
         timeZone: event.timezone,
         live: false,
