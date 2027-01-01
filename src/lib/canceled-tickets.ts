@@ -47,7 +47,7 @@ export async function refundCanceledTickets(itemId?: string): Promise<TicketRefu
         ],
         ...(after ? { id: { gt: after } } : {}),
       },
-      select: { id: true, stripePaymentIntentId: true, stripeAccountId: true },
+      select: { id: true, stripePaymentIntentId: true, stripeAccountId: true, platformFee: true },
       orderBy: { id: 'asc' },
       take: BATCH,
     });
@@ -64,12 +64,14 @@ async function refundTicket(ticket: {
   id: string;
   stripePaymentIntentId: string | null;
   stripeAccountId: string;
+  platformFee: { toString(): string };
 }): Promise<boolean> {
   try {
     await stripe.refunds.create(
       {
         payment_intent: ticket.stripePaymentIntentId!,
-        refund_application_fee: true,
+        // Stripe refuses this flag on a payment that carried no fee.
+        ...(Number(ticket.platformFee) > 0 ? { refund_application_fee: true } : {}),
         metadata: { purchaseId: ticket.id, reason: 'canceled_by_artist' },
       },
       {

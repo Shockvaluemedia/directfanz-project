@@ -20,6 +20,7 @@ const ticket = (id: string) => ({
   id,
   stripePaymentIntentId: `pi_${id}`,
   stripeAccountId: 'acct_artist',
+  platformFee: '1',
 });
 
 beforeEach(() => {
@@ -38,6 +39,12 @@ describe('refundCanceledTickets', () => {
       expect.objectContaining({ payment_intent: 'pi_a', refund_application_fee: true }),
       { stripeAccount: 'acct_artist', idempotencyKey: 'canceled-ticket-refund-a' }
     );
+  });
+
+  it('leaves our fee out when there was none, since Stripe would refuse the refund', async () => {
+    db.purchases.findMany.mockResolvedValue([{ ...ticket('a'), platformFee: '0' }]);
+    await refundCanceledTickets('show');
+    expect(refund.mock.calls[0][0]).not.toHaveProperty('refund_application_fee');
   });
 
   it('only looks at paid tickets of canceled shows and of parties that never started', async () => {

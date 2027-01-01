@@ -241,7 +241,8 @@ export async function refundHeldPayment(purchaseId: string, adminId: string): Pr
     await stripe.refunds.create(
       {
         payment_intent: purchase.stripePaymentIntentId,
-        refund_application_fee: true,
+        // Stripe refuses this flag on a payment that carried no fee.
+        ...(Number(purchase.platformFee) > 0 ? { refund_application_fee: true } : {}),
         metadata: { purchaseId, reason: 'payment_review' },
       },
       {
