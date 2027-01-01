@@ -177,7 +177,7 @@ run "private_production" {
     enable_https     = true
     site_on_aws      = true
     enable_schedules = true
-    allowed_cidrs    = ["203.0.113.1/32", "203.0.113.2/32", "203.0.113.3/32", "203.0.113.4/32", "203.0.113.5/32", "203.0.113.6/32"]
+    allowed_cidrs    = ["203.0.113.1/32", "203.0.113.2/32", "203.0.113.3/32", "203.0.113.4/32", "203.0.113.5/32", "203.0.113.6/32", "203.0.113.7/32"]
   }
 
   assert {
@@ -185,12 +185,16 @@ run "private_production" {
     error_message = "HTTPS must refuse unknown visitors and HTTP must only redirect."
   }
   assert {
-    condition     = length(aws_lb_listener_rule.allowed_visitors) == 2
-    error_message = "Six addresses need two rules (five values each)."
+    condition     = length(aws_lb_listener_rule.allowed_visitors) == 3 && alltrue([for g in local.allowed_cidr_groups : length(g) <= 3])
+    error_message = "Seven addresses need three rules: AWS takes three values per condition."
   }
   assert {
     condition     = length(local.machine_paths) == 4 && alltrue([for p in local.machine_paths : !strcontains(p, "*")])
-    error_message = "Scheduled calls: four exact paths plus the method is the most one rule can hold."
+    error_message = "Scheduled calls: four exact paths, no wildcards."
+  }
+  assert {
+    condition     = length(aws_lb_listener_rule.scheduled_calls) == 2 && alltrue([for g in local.machine_path_groups : length(g) <= 3]) && toset(flatten(local.machine_path_groups)) == toset(local.machine_paths)
+    error_message = "Every scheduled path needs a rule, with at most three per condition."
   }
 }
 

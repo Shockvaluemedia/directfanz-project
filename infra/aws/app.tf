@@ -444,10 +444,11 @@ locals {
   closed_message   = "DirectFanz is not open yet."
   serving_listener = var.enable_https ? aws_lb_listener.https[0].arn : aws_lb_listener.http.arn
 
-  # A load balancer rule holds five condition values at most.
-  allowed_cidr_groups = var.public_access ? [] : chunklist(var.allowed_cidrs, 5)
+  # A load balancer condition holds three values at most, and a rule five.
+  allowed_cidr_groups = var.public_access ? [] : chunklist(var.allowed_cidrs, 3)
   # Exact paths, not wildcards, so nothing else fits through.
-  machine_paths = concat([for job in local.cron_jobs : job.path], ["/api/webhooks/ivs"])
+  machine_paths       = concat([for job in local.cron_jobs : job.path], ["/api/webhooks/ivs"])
+  machine_path_groups = !var.public_access && var.enable_schedules ? chunklist(local.machine_paths, 3) : []
 }
 
 resource "aws_lb_listener_rule" "allowed_visitors" {
@@ -469,14 +470,14 @@ resource "aws_lb_listener_rule" "allowed_visitors" {
 }
 
 resource "aws_lb_listener_rule" "scheduled_calls" {
-  count = !var.public_access && var.enable_schedules ? 1 : 0
+  count = length(local.machine_path_groups)
 
   listener_arn = local.serving_listener
-  priority     = 20
+  priority     = 20 + count.index
 
   condition {
     path_pattern {
-      values = local.machine_paths
+      values = local.machine_path_groups[count.index]
     }
   }
   condition {
