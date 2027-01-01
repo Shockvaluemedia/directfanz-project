@@ -1,3 +1,4 @@
+import { onArtistAccount } from './artist-stripe-account';
 import { prisma } from './prisma';
 import { stripe } from './stripe';
 import { sendEmail } from './notifications';
@@ -102,7 +103,8 @@ export async function retryPayment(paymentFailureId: string): Promise<RetryResul
     }
 
     // Get the invoice from Stripe
-    const invoice = await stripe.invoices.retrieve(failure.stripeInvoiceId);
+    const account = await onArtistAccount(failure.subscriptions.artistId);
+    const invoice = await stripe.invoices.retrieve(failure.stripeInvoiceId, account);
 
     if (invoice.status === 'paid') {
       // Payment was already successful, mark as resolved
@@ -129,7 +131,7 @@ export async function retryPayment(paymentFailureId: string): Promise<RetryResul
 
     // Try to pay the invoice
     try {
-      await stripe.invoices.pay(failure.stripeInvoiceId);
+      await stripe.invoices.pay(failure.stripeInvoiceId, account);
 
       // Payment successful, mark as resolved
       await prisma.payment_failures.update({
@@ -177,7 +179,7 @@ export async function retryPayment(paymentFailureId: string): Promise<RetryResul
       // Check if we've reached max attempts
       if (attemptCount >= 3) {
         // Cancel subscription
-        await stripe.subscriptions.cancel(failure.subscriptions.stripeSubscriptionId);
+        await stripe.subscriptions.cancel(failure.subscriptions.stripeSubscriptionId, account);
 
         await prisma.subscriptions.update({
           where: { id: failure.subscriptionId },

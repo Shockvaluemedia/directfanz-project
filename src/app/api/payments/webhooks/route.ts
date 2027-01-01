@@ -149,19 +149,19 @@ async function dispatchEvent(event: Stripe.Event, connectedAccountId: string | n
       break;
 
     case 'invoice.payment_succeeded':
-      await handleInvoicePaymentSucceeded(event.data.object as Stripe.Invoice);
+      await handleInvoicePaymentSucceeded(event.data.object as Stripe.Invoice, connectedAccountId);
       break;
 
     case 'invoice.payment_failed':
-      await handleInvoicePaymentFailed(event.data.object as Stripe.Invoice);
+      await handleInvoicePaymentFailed(event.data.object as Stripe.Invoice, connectedAccountId);
       break;
 
     case 'customer.subscription.updated':
-      await handleSubscriptionUpdated(event.data.object as Stripe.Subscription);
+      await handleSubscriptionUpdated(event.data.object as Stripe.Subscription, connectedAccountId);
       break;
 
     case 'customer.subscription.deleted':
-      await handleSubscriptionDeleted(event.data.object as Stripe.Subscription);
+      await handleSubscriptionDeleted(event.data.object as Stripe.Subscription, connectedAccountId);
       break;
 
     default:
@@ -329,6 +329,33 @@ async function handleCheckoutSessionCompleted(
   }
 }
 
+/** False when the event came from a connected account that isn't the membership's artist's. */
+async function isFromArtist(artistId: string, connectedAccountId: string | null) {
+  if (!connectedAccountId) return true;
+  const artist = await prisma.artists.findUnique({
+    where: { userId: artistId },
+    select: { stripeAccountId: true },
+  });
+  if (artist?.stripeAccountId === connectedAccountId) return true;
+  console.error(`Membership event from an account that is not artist ${artistId}'s; ignoring`);
+  return false;
+}
+
+/**
+ * The time an invoice pays for. The invoice's own period_start and period_end look back at the
+ * time before it, so on a first invoice they are both the moment it was made.
+ */
+function paidPeriod(invoice: Stripe.Invoice): { start: Date; end: Date } | null {
+  const lines = (invoice.lines?.data ?? []).filter(
+    line => line.type === 'subscription' && !line.proration && line.period
+  );
+  if (lines.length === 0) return null;
+  return {
+    start: new Date(Math.min(...lines.map(line => line.period.start)) * 1000),
+    end: new Date(Math.max(...lines.map(line => line.period.end)) * 1000),
+  };
+}
+
 async function recordPaidInvoice(invoice: Stripe.Invoice, subscriptionId: string) {
   const now = new Date();
   const paidAtSeconds = invoice.status_transitions?.paid_at;
@@ -338,6 +365,7 @@ async function recordPaidInvoice(invoice: Stripe.Invoice, subscriptionId: string
     description: line.description ?? null,
     amount: line.amount / 100,
   }));
+  const period = paidPeriod(invoice);
   await prisma.invoices.upsert({
     where: { stripeInvoiceId: invoice.id },
     create: {
@@ -348,8 +376,8 @@ async function recordPaidInvoice(invoice: Stripe.Invoice, subscriptionId: string
       status: 'PAID',
       dueDate: invoice.due_date ? new Date(invoice.due_date * 1000) : paidAt,
       paidAt,
-      periodStart: new Date(invoice.period_start * 1000),
-      periodEnd: new Date(invoice.period_end * 1000),
+      periodStart: period?.start ?? new Date(invoice.period_start * 1000),
+      periodEnd: period?.end ?? new Date(invoice.period_end * 1000),
       items,
       updatedAt: now,
     },
@@ -357,7 +385,10 @@ async function recordPaidInvoice(invoice: Stripe.Invoice, subscriptionId: string
   });
 }
 
-async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
+async function handleInvoicePaymentSucceeded(
+  invoice: Stripe.Invoice,
+  connectedAccountId: string | null
+) {
   try {
     const subscriptionId = invoice.subscription as string;
 
@@ -370,13 +401,25 @@ async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
       where: { stripeSubscriptionId: subscriptionId },
     });
 
-    if (subscription) {
+    if (!subscription && connectedAccountId && invoice.billing_reason === 'subscription_create') {
+      // The checkout event that creates the membership hasn't arrived. Fail, so Stripe sends
+      // this again and the first payment is counted.
+      throw new Error(`No membership yet for first invoice ${invoice.id}`);
+    }
+
+    if (subscription && (await isFromArtist(subscription.artistId, connectedAccountId))) {
+      // Events can arrive late or out of order. An invoice for a time that was over before the
+      // current one began is old news, and a membership that has ended is never reopened. The
+      // first invoice does replace the 30 days that checkout guessed.
+      const period = paidPeriod(invoice);
       await prisma.subscriptions.update({
         where: { id: subscription.id },
         data: {
-          status: 'ACTIVE',
-          currentPeriodStart: new Date(invoice.period_start * 1000),
-          currentPeriodEnd: new Date(invoice.period_end * 1000),
+          ...(subscription.status === 'CANCELED' ? {} : { status: 'ACTIVE' }),
+          ...(period && period.end > subscription.currentPeriodStart
+            ? { currentPeriodStart: period.start, currentPeriodEnd: period.end }
+            : {}),
+          updatedAt: new Date(),
         },
       });
 
@@ -411,7 +454,10 @@ async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
   }
 }
 
-async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
+async function handleInvoicePaymentFailed(
+  invoice: Stripe.Invoice,
+  connectedAccountId: string | null
+) {
   try {
     const subscriptionId = invoice.subscription as string;
 
@@ -432,7 +478,7 @@ async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
       },
     });
 
-    if (subscription) {
+    if (subscription && (await isFromArtist(subscription.artistId, connectedAccountId))) {
       await prisma.subscriptions.update({
         where: { id: subscription.id },
         data: { status: 'PAST_DUE', updatedAt: new Date() },
@@ -489,13 +535,19 @@ async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
   }
 }
 
-async function handleSubscriptionUpdated(subscription: Stripe.Subscription) {
+async function handleSubscriptionUpdated(
+  subscription: Stripe.Subscription,
+  connectedAccountId: string | null
+) {
   try {
     const subscriptionRecord = await prisma.subscriptions.findUnique({
       where: { stripeSubscriptionId: subscription.id },
     });
 
-    if (subscriptionRecord) {
+    if (
+      subscriptionRecord &&
+      (await isFromArtist(subscriptionRecord.artistId, connectedAccountId))
+    ) {
       await prisma.subscriptions.update({
         where: { id: subscriptionRecord.id },
         data: {
@@ -512,13 +564,19 @@ async function handleSubscriptionUpdated(subscription: Stripe.Subscription) {
   }
 }
 
-async function handleSubscriptionDeleted(subscription: Stripe.Subscription) {
+async function handleSubscriptionDeleted(
+  subscription: Stripe.Subscription,
+  connectedAccountId: string | null
+) {
   try {
     const subscriptionRecord = await prisma.subscriptions.findUnique({
       where: { stripeSubscriptionId: subscription.id },
     });
 
-    if (subscriptionRecord) {
+    if (
+      subscriptionRecord &&
+      (await isFromArtist(subscriptionRecord.artistId, connectedAccountId))
+    ) {
       // Update subscription status
       await prisma.subscriptions.update({
         where: { id: subscriptionRecord.id },

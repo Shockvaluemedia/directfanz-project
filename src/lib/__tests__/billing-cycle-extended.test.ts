@@ -1,4 +1,10 @@
 // Mock dependencies first
+jest.mock('@/lib/artist-stripe-account', () => ({
+  onArtistAccount: jest.fn(async (artistId: string) => {
+    if (!artistId) throw new Error('No artist given');
+    return { stripeAccount: 'acct_artist' };
+  }),
+}));
 jest.mock('@/lib/prisma', () => ({
   prisma: {
     subscriptions: {
@@ -144,7 +150,7 @@ describe('Extended Billing Cycle Functions', () => {
 
       mockSendEmail.mockResolvedValue(undefined);
 
-      const result = await processScheduledTierChanges();
+      const result = await processScheduledTierChanges('artist1');
 
       expect(result).toHaveLength(1);
       expect(result[0].type).toBe('renewal');
@@ -226,7 +232,7 @@ describe('Extended Billing Cycle Functions', () => {
         });
       });
 
-      const result = await processScheduledTierChanges();
+      const result = await processScheduledTierChanges('artist1');
 
       expect(result).toHaveLength(1); // Only one successful change
       expect(result[0].subscriptionId).toBe('sub1');
@@ -276,6 +282,7 @@ describe('Extended Billing Cycle Functions', () => {
       const mockSubscription = {
         id: 'sub123',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
       };
 
       const mockStripeInvoices = {
@@ -349,6 +356,7 @@ describe('Extended Billing Cycle Functions', () => {
       const mockSubscription = {
         id: 'sub123',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
       };
 
       const mockStripeInvoices1 = {
