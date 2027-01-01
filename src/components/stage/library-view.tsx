@@ -37,6 +37,12 @@ export function OwnedItems({ items, className }: { items: LibraryItem[]; classNa
   );
 }
 
+/** Who the fan bought it from, and so who owes them a refund. */
+function SoldBy({ name }: { name: string }) {
+  if (!name) return null;
+  return <p className='mt-1 text-sm text-stage-muted'>Sold by {name}</p>;
+}
+
 function OwnedDrop({ drop }: { drop: LibraryDrop }) {
   return (
     <article className='flex h-full flex-col rounded-media border border-stage-line bg-stage-surface p-5'>
@@ -51,6 +57,7 @@ function OwnedDrop({ drop }: { drop: LibraryDrop }) {
               {drop.title}
             </Link>
           </h3>
+          <SoldBy name={drop.soldBy} />
         </div>
       </div>
       {drop.items.length > 0 ? (
@@ -99,6 +106,7 @@ function Ticket({ ticket }: { ticket: LibraryTicket }) {
           {ticketTime(ticket)}
           {ticket.place && <span className='block'>{ticket.place}</span>}
         </p>
+        <SoldBy name={ticket.soldBy} />
       </div>
       <ArrowUpRight
         aria-hidden

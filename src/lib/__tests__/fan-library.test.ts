@@ -26,6 +26,7 @@ const purchase = (id: string, itemType: string, itemId: string) => ({
   itemId,
   artistId: 'artist',
   createdAt: bought,
+  sellerCompany: null as { name: string } | null,
 });
 
 beforeEach(() => {
@@ -56,11 +57,33 @@ describe('getFanLibrary', () => {
         dropId: 'd1',
         title: 'First Light',
         artistName: 'Nova',
+        soldBy: 'Nova',
         artwork: '/art.png',
         boughtAt: bought.toISOString(),
         items: [{ id: 'c1', title: 'Song', type: 'AUDIO' }],
       },
     ]);
+  });
+
+  it('names the company that sold an order, not who sells the drop now', async () => {
+    db.purchases.findMany.mockResolvedValue([
+      { ...purchase('p1', 'DROP', 'd1'), sellerCompany: { name: 'Example Label' } },
+      purchase('p2', 'DROP', 'd2'),
+    ]);
+    db.drops.findMany.mockResolvedValue([
+      { id: 'd1', title: 'First Light', drop_content: [] },
+      { id: 'd2', title: 'Second Light', drop_content: [] },
+    ]);
+
+    const { drops } = await getFanLibrary('fan', NOW);
+
+    expect(drops.map(drop => [drop.artistName, drop.soldBy])).toEqual([
+      ['Nova', 'Example Label'],
+      ['Nova', 'Nova'],
+    ]);
+    expect(db.purchases.findMany.mock.calls[0][0].select.sellerCompany).toEqual({
+      select: { name: true },
+    });
   });
 
   it('only reads paid purchases and memberships that are still running', async () => {
@@ -113,7 +136,11 @@ describe('getFanLibrary', () => {
     const { tickets } = await getFanLibrary('fan', NOW);
 
     expect(tickets.map(ticket => ticket.title)).toEqual(['Now', 'Club Night', 'Later']);
-    expect(tickets[1]).toMatchObject({ place: 'The Room, Chicago', timeZone: 'America/Chicago' });
+    expect(tickets[1]).toMatchObject({
+      place: 'The Room, Chicago',
+      timeZone: 'America/Chicago',
+      soldBy: 'Nova',
+    });
     expect(tickets.map(ticket => ticket.href)).toEqual(['/stream/s2', '/events/e1', '/parties/s1']);
   });
 });
