@@ -592,6 +592,7 @@ describe('Payment Flow Integration Tests', () => {
           status: 'ACTIVE',
           currentPeriodStart: expect.any(Date),
           currentPeriodEnd: expect.any(Date),
+          cancelAt: null,
           updatedAt: expect.any(Date),
         },
       });

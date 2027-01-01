@@ -49,8 +49,8 @@ export default function TermsPage() {
         <ul>
           <li>
             <strong>Memberships</strong> renew every month and charge your card until you cancel.
-            You can cancel at any time from your memberships page. Canceling ends the membership
-            right away, and the rest of the month is not refunded.
+            You can cancel at any time from your memberships page. You keep the membership until the
+            end of the month you paid for, and then it does not renew.
           </li>
           <li>
             <strong>Drops</strong> stay in your library after you buy them. We may have to remove
