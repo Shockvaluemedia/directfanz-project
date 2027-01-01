@@ -191,6 +191,7 @@ describe('Payment Flow Integration Tests', () => {
           artistId: 'artist-123',
           tierId: 'tier-123',
           stripeSubscriptionId: args.where.stripeSubscriptionId,
+          currentPeriodStart: new Date(),
           currentPeriodEnd: new Date(),
         });
       }

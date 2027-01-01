@@ -161,6 +161,7 @@ describe('/api/payments/webhooks', () => {
         id: 'subscription123',
         artistId: 'artist123',
         status: 'PAST_DUE',
+        currentPeriodStart: new Date('2021-12-01'),
         currentPeriodEnd: new Date(1640995200 * 1000),
       };
 

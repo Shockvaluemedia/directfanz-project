@@ -408,14 +408,15 @@ async function handleInvoicePaymentSucceeded(
     }
 
     if (subscription && (await isFromArtist(subscription.artistId, connectedAccountId))) {
-      // Events can arrive late or out of order: never shorten the paid time, and never
-      // reopen a membership that has ended.
+      // Events can arrive late or out of order. An invoice for a time that was over before the
+      // current one began is old news, and a membership that has ended is never reopened. The
+      // first invoice does replace the 30 days that checkout guessed.
       const period = paidPeriod(invoice);
       await prisma.subscriptions.update({
         where: { id: subscription.id },
         data: {
           ...(subscription.status === 'CANCELED' ? {} : { status: 'ACTIVE' }),
-          ...(period && period.end > subscription.currentPeriodEnd
+          ...(period && period.end > subscription.currentPeriodStart
             ? { currentPeriodStart: period.start, currentPeriodEnd: period.end }
             : {}),
           updatedAt: new Date(),

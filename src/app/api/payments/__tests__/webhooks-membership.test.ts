@@ -62,6 +62,7 @@ const member = (over = {}) =>
     fanId: 'fan_1',
     tierId: 'tier_1',
     status: 'ACTIVE',
+    currentPeriodStart: new Date('2027-01-01'),
     currentPeriodEnd: new Date('2027-02-01'),
     ...over,
   });
@@ -85,7 +86,16 @@ describe('membership events', () => {
     expect(db.invoices.upsert.mock.calls[0][0].create.periodEnd).toEqual(new Date('2027-03-01'));
   });
 
-  it('never shortens the paid time when an invoice has no later period', async () => {
+  it('replaces the 30 days checkout guessed with the month that was paid', async () => {
+    member({
+      currentPeriodStart: new Date('2027-02-01T00:01:00Z'),
+      currentPeriodEnd: new Date('2027-03-03T00:01:00Z'),
+    });
+    await send('invoice.payment_succeeded', invoice('2027-02-01', '2027-03-01'));
+    expect(change().currentPeriodEnd).toEqual(new Date('2027-03-01'));
+  });
+
+  it('leaves the paid time alone when an old invoice arrives late', async () => {
     await send('invoice.payment_succeeded', invoice('2026-12-01', '2027-01-01'));
     expect(change()).not.toHaveProperty('currentPeriodEnd');
   });
