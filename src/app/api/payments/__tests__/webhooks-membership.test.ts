@@ -123,6 +123,21 @@ describe('membership events', () => {
     expect((await send('invoice.payment_succeeded', later)).status).toBe(200);
   });
 
+  it('follows a cancellation made or undone on Stripe’s own page', async () => {
+    const at = seconds('2027-03-01');
+    const subscription = {
+      id: 'sub_stripe',
+      status: 'active',
+      current_period_start: seconds('2027-02-01'),
+      current_period_end: at,
+    };
+    await send('customer.subscription.updated', { ...subscription, cancel_at: at });
+    expect(change()).toMatchObject({ status: 'ACTIVE', cancelAt: new Date('2027-03-01') });
+    db.subscriptions.update.mockClear();
+    await send('customer.subscription.updated', { ...subscription, cancel_at: null });
+    expect(change().cancelAt).toBeNull();
+  });
+
   it.each([
     ['invoice.payment_succeeded', invoice('2027-02-01', '2027-03-01')],
     ['invoice.payment_failed', invoice('2027-02-01', '2027-03-01')],

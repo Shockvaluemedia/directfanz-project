@@ -144,6 +144,7 @@ export async function processBillingRenewals(artistId: string): Promise<BillingC
       where: {
         artistId,
         status: 'ACTIVE',
+        cancelAt: null, // one set to end doesn't renew
         currentPeriodEnd: {
           gte: now,
           lte: tomorrow,
@@ -360,6 +361,7 @@ export async function sendBillingReminders(artistId: string): Promise<number> {
       where: {
         artistId,
         status: 'ACTIVE',
+        cancelAt: null, // one set to end doesn't renew
         currentPeriodEnd: {
           gte: twoDaysFromNow,
           lte: threeDaysFromNow,
@@ -885,6 +887,7 @@ export async function getArtistBillingSummary(artistId: string): Promise<{
       where: {
         artistId,
         status: 'ACTIVE',
+        cancelAt: null, // one set to end doesn't renew
         currentPeriodEnd: {
           gte: now,
           lte: nextWeek,

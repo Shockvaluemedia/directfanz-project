@@ -251,6 +251,7 @@ async function handleCheckoutSessionCompleted(
           status: 'ACTIVE',
           currentPeriodStart: new Date(),
           currentPeriodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+          cancelAt: null,
           updatedAt: new Date(),
         },
       });
@@ -554,6 +555,7 @@ async function handleSubscriptionUpdated(
           status: subscription.status.toUpperCase() as any,
           currentPeriodStart: new Date(subscription.current_period_start * 1000),
           currentPeriodEnd: new Date(subscription.current_period_end * 1000),
+          cancelAt: subscription.cancel_at ? new Date(subscription.cancel_at * 1000) : null,
           updatedAt: new Date(),
         },
       });

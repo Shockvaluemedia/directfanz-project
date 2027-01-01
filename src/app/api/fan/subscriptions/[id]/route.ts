@@ -176,23 +176,43 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ id
     if (subscription.status === 'CANCELED') {
       return NextResponse.json({ error: 'Subscription is already canceled' }, { status: 400 });
     }
+    if (subscription.cancelAt) {
+      return NextResponse.json({ error: 'This membership is already set to end' }, { status: 400 });
+    }
+
+    // What the fan has paid for stays theirs. With nothing paid ahead, it ends now.
+    const paidAhead =
+      subscription.status === 'ACTIVE' && subscription.currentPeriodEnd > new Date();
+    let endsAt = paidAhead ? subscription.currentPeriodEnd : null;
 
     // Cancel subscription in Stripe, on the artist's own account
     try {
       // A simulated one (before payments are set up) was never on Stripe.
       if (!subscription.stripeSubscriptionId.startsWith('sim_')) {
         const stripeAccount = await getMemberPortalAccount(session.user.id, subscription.artistId);
-        await stripe.subscriptions.cancel(subscription.stripeSubscriptionId, { stripeAccount });
+        if (paidAhead) {
+          const ending = await stripe.subscriptions.update(
+            subscription.stripeSubscriptionId,
+            { cancel_at_period_end: true },
+            { stripeAccount }
+          );
+          if (ending.cancel_at) endsAt = new Date(ending.cancel_at * 1000);
+        } else {
+          await stripe.subscriptions.cancel(subscription.stripeSubscriptionId, { stripeAccount });
+        }
       }
 
-      // Update local database (webhook will handle the final status update)
+      // The webhook ends it when Stripe does.
       await prisma.subscriptions.update({
         where: { id: subscription.id },
-        data: { status: 'CANCELED', updatedAt: new Date() },
+        data: endsAt
+          ? { cancelAt: endsAt, updatedAt: new Date() }
+          : { status: 'CANCELED', updatedAt: new Date() },
       });
 
       return NextResponse.json({
         message: 'Subscription canceled successfully',
+        endsAt: endsAt?.toISOString() ?? null,
       });
     } catch (stripeError) {
       console.error('Stripe cancellation error:', stripeError);

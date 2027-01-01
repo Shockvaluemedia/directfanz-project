@@ -132,6 +132,7 @@ export async function POST(request: NextRequest) {
           amount: tier.minimumPrice,
           currentPeriodStart: now,
           currentPeriodEnd: periodEnd,
+          cancelAt: null,
           updatedAt: now,
         },
         create: {

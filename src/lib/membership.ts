@@ -72,15 +72,14 @@ export interface FanMembership {
   /** PAST_DUE: not canceled, but the last payment has not come through. */
   status: 'ACTIVE' | 'PAST_DUE' | 'ENDED';
   paidUntil: string;
+  /** Set when the fan canceled: when it ends instead of renewing. */
+  endsAt: string | null;
   /** Paid through Stripe, so there is a card and receipts to manage. */
   billed: boolean;
 }
 
 /** Every membership a fan has or had, current ones first. */
-export async function getFanMemberships(
-  fanId: string,
-  now = new Date()
-): Promise<FanMembership[]> {
+export async function getFanMemberships(fanId: string, now = new Date()): Promise<FanMembership[]> {
   const rows = await prisma.subscriptions.findMany({
     where: { fanId },
     orderBy: { createdAt: 'desc' },
@@ -100,16 +99,18 @@ export async function getFanMemberships(
       amount: Number(row.amount.toString()),
       status: membershipStatus(row, now),
       paidUntil: row.currentPeriodEnd.toISOString(),
+      endsAt: row.cancelAt?.toISOString() ?? null,
       billed: !row.stripeSubscriptionId.startsWith('sim_'),
     }))
     .sort((a, b) => Number(a.status === 'ENDED') - Number(b.status === 'ENDED'));
 }
 
 function membershipStatus(
-  row: { status: string; currentPeriodEnd: Date },
+  row: { status: string; currentPeriodEnd: Date; cancelAt: Date | null },
   now: Date
 ): FanMembership['status'] {
   if (row.status === 'CANCELED' || row.status === 'INCOMPLETE_EXPIRED') return 'ENDED';
+  if (row.cancelAt && row.cancelAt <= now) return 'ENDED';
   // Stripe still renews one whose time just ran out, so it can still be canceled.
   return row.status === 'ACTIVE' && row.currentPeriodEnd >= now ? 'ACTIVE' : 'PAST_DUE';
 }

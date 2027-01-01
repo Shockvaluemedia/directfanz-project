@@ -14,15 +14,17 @@ const FAILED = 'That did not work. Please try again.';
 
 function Membership({
   membership,
-  onCanceled,
+  onChanged,
 }: {
   membership: FanMembership;
-  onCanceled: () => void;
+  /** What just happened, for the fan to read at the top. */
+  onChanged: (notice: string) => void;
 }) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { artistId, artistName, status } = membership;
+  const { artistId, artistName, status, endsAt } = membership;
+  const ending = status === 'ACTIVE' && endsAt !== null;
 
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
@@ -39,7 +41,20 @@ function Membership({
     run(async () => {
       const response = await fetch(`/api/fan/subscriptions/${membership.id}`, { method: 'DELETE' });
       if (!response.ok) throw new Error(await readError(response, FAILED));
-      onCanceled();
+      onChanged(
+        status === 'ACTIVE'
+          ? `Your ${artistName} membership will not renew.`
+          : `Your ${artistName} membership is canceled.`
+      );
+    });
+
+  const keep = () =>
+    run(async () => {
+      const response = await fetch(`/api/fan/subscriptions/${membership.id}/resume`, {
+        method: 'POST',
+      });
+      if (!response.ok) throw new Error(await readError(response, FAILED));
+      onChanged(`Your ${artistName} membership renews again.`);
     });
 
   const openBilling = () =>
@@ -70,13 +85,26 @@ function Membership({
           </p>
         </div>
         <StagePill
-          tone={status === 'ACTIVE' ? 'pulse' : status === 'PAST_DUE' ? 'ember' : 'neutral'}
+          tone={
+            status === 'ENDED' ? 'neutral' : status === 'PAST_DUE' || ending ? 'ember' : 'pulse'
+          }
         >
-          {status === 'ACTIVE' ? 'Active' : status === 'PAST_DUE' ? 'Payment due' : 'Ended'}
+          {status === 'ENDED'
+            ? 'Ended'
+            : status === 'PAST_DUE'
+              ? 'Payment due'
+              : ending
+                ? 'Ending'
+                : 'Active'}
         </StagePill>
       </div>
 
-      {status === 'ACTIVE' && (
+      {ending && (
+        <p className='mt-4 text-sm text-stage-muted'>
+          Yours until <LocalTime iso={endsAt} dayOnly />. It will not renew.
+        </p>
+      )}
+      {status === 'ACTIVE' && !ending && (
         <p className='mt-4 text-sm text-stage-muted'>
           Paid until <LocalTime iso={membership.paidUntil} dayOnly />, then it renews.
         </p>
@@ -96,8 +124,16 @@ function Membership({
         (asking ? (
           <div className='mt-5'>
             <p className='text-stage-text'>
-              Cancel your {artistName} membership? It ends right away, and what only members can
-              open will be locked. Drops you bought stay yours.
+              Cancel your {artistName} membership?{' '}
+              {status === 'ACTIVE' ? (
+                <>
+                  You keep it until <LocalTime iso={membership.paidUntil} dayOnly />, and it will
+                  not renew.
+                </>
+              ) : (
+                'It ends right away.'
+              )}{' '}
+              Drops you bought stay yours.
             </p>
             <div className='mt-4 flex flex-wrap gap-3'>
               <button type='button' disabled={busy} onClick={cancel} className={smallButton}>
@@ -120,9 +156,15 @@ function Membership({
                 Card and receipts
               </button>
             )}
-            <button type='button' onClick={() => setAsking(true)} className={smallButton}>
-              Cancel membership
-            </button>
+            {ending ? (
+              <button type='button' disabled={busy} onClick={keep} className={smallButton}>
+                Keep my membership
+              </button>
+            ) : (
+              <button type='button' onClick={() => setAsking(true)} className={smallButton}>
+                Cancel membership
+              </button>
+            )}
           </div>
         ))}
     </li>
@@ -138,7 +180,7 @@ export function FanMemberships({
   justPaid: boolean;
 }) {
   const router = useRouter();
-  const [canceled, setCanceled] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   return (
     <div className='stage min-h-screen'>
@@ -150,11 +192,10 @@ export function FanMemberships({
           Your memberships
         </h1>
 
-        {(canceled || justPaid) && (
+        {(notice || justPaid) && (
           <p role='status' className='mt-6 text-stage-pulse'>
-            {canceled
-              ? `Your ${canceled} membership is canceled.`
-              : 'Thank you. A new membership shows up here as soon as the payment is confirmed.'}
+            {notice ??
+              'Thank you. A new membership shows up here as soon as the payment is confirmed.'}
           </p>
         )}
 
@@ -170,10 +211,10 @@ export function FanMemberships({
             {memberships.map(membership => (
               <Membership
                 // A new status starts the card afresh.
-                key={`${membership.id}-${membership.status}`}
+                key={`${membership.id}-${membership.status}-${membership.endsAt}`}
                 membership={membership}
-                onCanceled={() => {
-                  setCanceled(membership.artistName);
+                onChanged={message => {
+                  setNotice(message);
                   router.refresh();
                 }}
               />
