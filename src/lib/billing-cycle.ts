@@ -1,4 +1,5 @@
 import { prisma } from './prisma';
+import { onArtistAccount } from './artist-stripe-account';
 import { stripe } from './stripe';
 import { sendEmail } from './notifications';
 import { generateInvoiceData } from './billing';
@@ -46,7 +47,8 @@ export async function getBillingCycleInfo(subscriptionId: string): Promise<Billi
     }
 
     const stripeSubscription = await stripe.subscriptions.retrieve(
-      subscription.stripeSubscriptionId
+      subscription.stripeSubscriptionId,
+      await onArtistAccount(subscription.artistId)
     );
 
     const currentPeriodStart = new Date(stripeSubscription.current_period_start * 1000);
@@ -99,9 +101,10 @@ export async function getUpcomingInvoices(artistId?: string): Promise<UpcomingIn
 
     for (const subscription of activeSubscriptions) {
       try {
-        const upcomingInvoice = await stripe.invoices.retrieveUpcoming({
-          subscription: subscription.stripeSubscriptionId,
-        });
+        const upcomingInvoice = await stripe.invoices.retrieveUpcoming(
+          { subscription: subscription.stripeSubscriptionId },
+          await onArtistAccount(subscription.artistId)
+        );
 
         upcomingInvoices.push({
           subscriptionId: subscription.id,
@@ -130,7 +133,7 @@ export async function getUpcomingInvoices(artistId?: string): Promise<UpcomingIn
 /**
  * Process billing cycle renewals
  */
-export async function processBillingRenewals(): Promise<BillingCycleEvent[]> {
+export async function processBillingRenewals(artistId: string): Promise<BillingCycleEvent[]> {
   try {
     const events: BillingCycleEvent[] = [];
     const now = new Date();
@@ -139,6 +142,7 @@ export async function processBillingRenewals(): Promise<BillingCycleEvent[]> {
     // Get subscriptions that are due for renewal in the next 24 hours
     const subscriptionsToRenew = await prisma.subscriptions.findMany({
       where: {
+        artistId,
         status: 'ACTIVE',
         currentPeriodEnd: {
           gte: now,
@@ -159,7 +163,8 @@ export async function processBillingRenewals(): Promise<BillingCycleEvent[]> {
       try {
         // Get the latest Stripe subscription data
         const stripeSubscription = await stripe.subscriptions.retrieve(
-          subscription.stripeSubscriptionId
+          subscription.stripeSubscriptionId,
+          await onArtistAccount(subscription.artistId)
         );
 
         // Update local subscription with latest period info
@@ -218,7 +223,7 @@ export async function processBillingRenewals(): Promise<BillingCycleEvent[]> {
 /**
  * Handle failed payment retries
  */
-export async function processFailedPaymentRetries(): Promise<BillingCycleEvent[]> {
+export async function processFailedPaymentRetries(artistId: string): Promise<BillingCycleEvent[]> {
   try {
     const events: BillingCycleEvent[] = [];
     const now = new Date();
@@ -233,14 +238,16 @@ export async function processFailedPaymentRetries(): Promise<BillingCycleEvent[]
       JOIN "users" f ON s."fanId" = f.id
       JOIN "tiers" t ON s."tierId" = t.id
       JOIN "users" a ON t."artistId" = a.id
-      WHERE pf."isResolved" = false
+      WHERE s."artistId" = ${artistId}
+      AND pf."isResolved" = false
       AND pf."nextRetryAt" <= ${now}
     `) as any[];
 
     for (const failure of failuresToRetry) {
       try {
         // Get the latest invoice from Stripe
-        const invoice = await stripe.invoices.retrieve(failure.stripeInvoiceId);
+        const account = await onArtistAccount(failure.artistId);
+        const invoice = await stripe.invoices.retrieve(failure.stripeInvoiceId, account);
 
         if (invoice.status === 'paid') {
           // Payment was successful, mark as resolved
@@ -269,7 +276,7 @@ export async function processFailedPaymentRetries(): Promise<BillingCycleEvent[]
           });
         } else if (invoice.attempt_count && invoice.attempt_count >= 3) {
           // Max attempts reached, cancel subscription
-          await stripe.subscriptions.cancel(failure.stripeSubscriptionId);
+          await stripe.subscriptions.cancel(failure.stripeSubscriptionId, account);
 
           await prisma.subscriptions.update({
             where: { id: failure.subscriptionId },
@@ -342,7 +349,7 @@ export async function processFailedPaymentRetries(): Promise<BillingCycleEvent[]
 /**
  * Send billing reminders for upcoming renewals
  */
-export async function sendBillingReminders(): Promise<number> {
+export async function sendBillingReminders(artistId: string): Promise<number> {
   try {
     let remindersSent = 0;
     const threeDaysFromNow = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
@@ -351,6 +358,7 @@ export async function sendBillingReminders(): Promise<number> {
     // Get subscriptions that will renew in 3 days
     const subscriptionsToRemind = await prisma.subscriptions.findMany({
       where: {
+        artistId,
         status: 'ACTIVE',
         currentPeriodEnd: {
           gte: twoDaysFromNow,
@@ -406,7 +414,7 @@ export async function sendBillingReminders(): Promise<number> {
 /**
  * Get billing cycle statistics
  */
-export async function getBillingCycleStats(): Promise<{
+export async function getBillingCycleStats(artistId: string): Promise<{
   activeSubscriptions: number;
   upcomingRenewals: number;
   failedPayments: number;
@@ -419,10 +427,11 @@ export async function getBillingCycleStats(): Promise<{
     const [activeSubscriptions, upcomingRenewals, failedPayments, revenueResult] =
       await Promise.all([
         prisma.subscriptions.count({
-          where: { status: 'ACTIVE' },
+          where: { artistId, status: 'ACTIVE' },
         }),
         prisma.subscriptions.count({
           where: {
+            artistId,
             status: 'ACTIVE',
             currentPeriodEnd: {
               gte: now,
@@ -430,11 +439,11 @@ export async function getBillingCycleStats(): Promise<{
             },
           },
         }),
-        prisma.$queryRaw`SELECT COUNT(*) as count FROM "payment_failures" WHERE "isResolved" = false`.then(
-          (result: any) => parseInt(result[0].count)
-        ),
+        prisma.payment_failures.count({
+          where: { isResolved: false, subscriptions: { artistId } },
+        }),
         prisma.subscriptions.aggregate({
-          where: { status: 'ACTIVE' },
+          where: { artistId, status: 'ACTIVE' },
           _sum: { amount: true },
         }),
       ]);
@@ -453,7 +462,7 @@ export async function getBillingCycleStats(): Promise<{
  *
  Process scheduled tier changes that are due
  */
-export async function processScheduledTierChanges(): Promise<BillingCycleEvent[]> {
+export async function processScheduledTierChanges(artistId: string): Promise<BillingCycleEvent[]> {
   try {
     const events: BillingCycleEvent[] = [];
     const now = new Date();
@@ -467,7 +476,8 @@ export async function processScheduledTierChanges(): Promise<BillingCycleEvent[]
       JOIN "subscriptions" s ON i."subscriptionId" = s.id
       JOIN "users" f ON s."fanId" = f.id
       JOIN "tiers" t ON s."tierId" = t.id
-      WHERE i.status = 'PAID'
+      WHERE s."artistId" = ${artistId}
+      AND i.status = 'PAID'
       AND i."periodEnd" <= ${now}
       AND i.items::jsonb ? 'scheduledTierChange'
     `) as any[];
@@ -696,17 +706,21 @@ export async function syncSubscriptionInvoices(subscriptionId: string): Promise<
     let hasMore = true;
     let startingAfter: string | undefined;
     const limit = 100;
+    const account = await onArtistAccount(subscription.artistId);
 
     while (hasMore) {
-      const stripeInvoices = await stripe.invoices.list({
-        subscription: subscription.stripeSubscriptionId,
-        limit,
-        ...(startingAfter ? { starting_after: startingAfter } : {}),
-      });
+      const stripeInvoices = await stripe.invoices.list(
+        {
+          subscription: subscription.stripeSubscriptionId,
+          limit,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        },
+        account
+      );
 
       for (const invoice of stripeInvoices.data) {
         try {
-          const invoiceData = await generateInvoiceData(invoice.id);
+          const invoiceData = await generateInvoiceData(invoice.id, account);
 
           // Check if invoice already exists
           const existingInvoice = (await prisma.$queryRaw`

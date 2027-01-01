@@ -27,7 +27,15 @@ function EntryArea({ party, viewer, hasTicket, canWatch }: Omit<PartyViewProps, 
   if (ended) {
     return (
       <div className='rounded-media border border-stage-line bg-white/[0.02] p-5'>
-        <p className='font-semibold text-stage-text'>This party has wrapped.</p>
+        <p className='font-semibold text-stage-text'>
+          {party.status === 'CANCELLED' ? 'This party was canceled.' : 'This party has wrapped.'}
+        </p>
+        {party.status === 'CANCELLED' && hasTicket && (
+          <p className='mt-2 text-sm text-stage-muted'>
+            Your ticket is being refunded in full to the card you paid with. Your bank can take 5 to
+            10 days to show it.
+          </p>
+        )}
         <Link
           href='/community'
           className='mt-3 inline-block text-sm font-semibold text-stage-pulse underline-offset-4 hover:underline'
@@ -116,7 +124,7 @@ export function PartyView({ party, artistAvatar, viewer, hasTicket, canWatch }: 
                   <LocalTime iso={party.scheduledAt} />
                 </p>
               )}
-              {!live && party.scheduledAt && (
+              {!live && party.status === 'SCHEDULED' && party.scheduledAt && (
                 <Countdown
                   to={party.scheduledAt}
                   label='Doors in'

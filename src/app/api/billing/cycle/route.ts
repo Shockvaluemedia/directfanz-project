@@ -69,7 +69,7 @@ export async function GET(request: NextRequest) {
           );
         }
 
-        const stats = await getBillingCycleStats();
+        const stats = await getBillingCycleStats(session.user.id);
         return NextResponse.json({ stats });
 
       case 'summary':
@@ -101,8 +101,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    // Only allow admin users to trigger billing processes
-    // For now, we'll allow artists to trigger these for their own data
+    // Artists run these for their own members only.
     if (session.user.role !== 'ARTIST') {
       return NextResponse.json(
         { error: 'Only artists can trigger billing processes' },
@@ -115,28 +114,28 @@ export async function POST(request: NextRequest) {
 
     switch (action) {
       case 'process-renewals':
-        const renewalEvents = await processBillingRenewals();
+        const renewalEvents = await processBillingRenewals(session.user.id);
         return NextResponse.json({
           message: 'Billing renewals processed',
           events: renewalEvents,
         });
 
       case 'process-retries':
-        const retryEvents = await processFailedPaymentRetries();
+        const retryEvents = await processFailedPaymentRetries(session.user.id);
         return NextResponse.json({
           message: 'Payment retries processed',
           events: retryEvents,
         });
 
       case 'send-reminders':
-        const reminderCount = await sendBillingReminders();
+        const reminderCount = await sendBillingReminders(session.user.id);
         return NextResponse.json({
           message: 'Billing reminders sent',
           count: reminderCount,
         });
 
       case 'process-scheduled-changes':
-        const tierChangeEvents = await processScheduledTierChanges();
+        const tierChangeEvents = await processScheduledTierChanges(session.user.id);
         return NextResponse.json({
           message: 'Scheduled tier changes processed',
           events: tierChangeEvents,

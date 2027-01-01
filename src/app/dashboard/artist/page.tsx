@@ -25,6 +25,7 @@ function toolsFor(artistId: string): ArtistTool[] {
     ...(isFeatureParked('campaigns')
       ? []
       : [tool('/dashboard/artist/campaigns', 'Campaigns', 'Run a fan challenge')]),
+    tool('/dashboard/artist/payouts', 'Payouts', 'Where your money goes'),
     tool('/messages', 'Messages', 'Chat with your fans'),
     tool('/dashboard/artist/analytics', 'Analytics', 'Members, sales and views over time'),
     tool('/dashboard/artist/reports', 'Release report', 'Sales, costs and profit for each drop'),

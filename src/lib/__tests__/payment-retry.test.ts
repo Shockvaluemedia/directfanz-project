@@ -1,4 +1,10 @@
 // Mock dependencies first
+jest.mock('@/lib/artist-stripe-account', () => ({
+  onArtistAccount: jest.fn(async (artistId: string) => {
+    if (!artistId) throw new Error('No artist given');
+    return { stripeAccount: 'acct_artist' };
+  }),
+}));
 jest.mock('@/lib/prisma', () => ({
   prisma: {
     payment_failures: {
@@ -167,6 +173,7 @@ describe('Payment Retry Functions', () => {
         subscriptionId: 'sub_123',
         subscriptions: {
           id: 'sub_123',
+          artistId: 'artist1',
         },
       };
 
@@ -207,6 +214,7 @@ describe('Payment Retry Functions', () => {
         amount: new Decimal(10.0),
         subscriptions: {
           id: 'sub_123',
+          artistId: 'artist1',
           users: {
             email: 'fan@example.com',
             notificationPreferences: { billing: true },
@@ -235,7 +243,9 @@ describe('Payment Retry Functions', () => {
       expect(result.success).toBe(true);
       expect(result.resolved).toBe(true);
       expect(result.attemptCount).toBe(2);
-      expect(mockStripe.invoices.pay).toHaveBeenCalledWith('in_123');
+      expect(mockStripe.invoices.pay).toHaveBeenCalledWith('in_123', {
+        stripeAccount: 'acct_artist',
+      });
       expect(mockPrisma.payment_failures.update).toHaveBeenCalledWith({
         where: { id: 'pf_123' },
         data: {
@@ -255,6 +265,7 @@ describe('Payment Retry Functions', () => {
         subscriptionId: 'sub_123',
         subscriptions: {
           id: 'sub_123',
+          artistId: 'artist1',
           stripeSubscriptionId: 'stripe_sub_123',
           users: {
             email: 'fan@example.com',
@@ -286,7 +297,9 @@ describe('Payment Retry Functions', () => {
       expect(result.success).toBe(false);
       expect(result.resolved).toBe(true);
       expect(result.attemptCount).toBe(3);
-      expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('stripe_sub_123');
+      expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('stripe_sub_123', {
+        stripeAccount: 'acct_artist',
+      });
       expect(mockPrisma.subscriptions.update).toHaveBeenCalledWith({
         where: { id: 'sub_123' },
         data: { status: 'CANCELED', updatedAt: expect.any(Date) },
@@ -303,6 +316,7 @@ describe('Payment Retry Functions', () => {
         subscriptionId: 'sub_123',
         subscriptions: {
           id: 'sub_123',
+          artistId: 'artist1',
         },
       };
 

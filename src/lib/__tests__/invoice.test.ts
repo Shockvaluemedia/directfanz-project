@@ -1,4 +1,10 @@
 // Mock dependencies first
+jest.mock('@/lib/artist-stripe-account', () => ({
+  onArtistAccount: jest.fn(async (artistId: string) => {
+    if (!artistId) throw new Error('No artist given');
+    return { stripeAccount: 'acct_artist' };
+  }),
+}));
 jest.mock('@/lib/prisma', () => ({
   prisma: {
     invoices: {
@@ -246,7 +252,7 @@ describe('Invoice Functions', () => {
       const mockInvoice = {
         id: 'inv_123',
         amount: new Decimal(10.0),
-        subscription: {
+        subscriptions: {
           fan: { id: 'fan_123', email: 'fan@example.com' },
           tier: { name: 'Premium' },
         },
@@ -302,6 +308,7 @@ describe('Invoice Functions', () => {
       const mockSubscription = {
         id: 'sub_123',
         stripeSubscriptionId: 'stripe_sub_123',
+        artistId: 'artist1',
       };
 
       mockGenerateInvoiceData.mockResolvedValue(mockInvoiceData as any);
@@ -309,7 +316,7 @@ describe('Invoice Functions', () => {
       mockPrisma.invoices.findUnique.mockResolvedValue(null);
       mockPrisma.invoices.create.mockResolvedValue({ id: 'inv_123' } as any);
 
-      const result = await generateAndStoreInvoice('in_stripe_123');
+      const result = await generateAndStoreInvoice('in_stripe_123', 'artist1');
 
       expect(result).toEqual({ id: 'inv_123' });
       expect(mockPrisma.invoices.create).toHaveBeenCalled();
@@ -329,6 +336,7 @@ describe('Invoice Functions', () => {
       const mockSubscription = {
         id: 'sub_123',
         stripeSubscriptionId: 'stripe_sub_123',
+        artistId: 'artist1',
       };
 
       const existingInvoice = {
@@ -341,7 +349,7 @@ describe('Invoice Functions', () => {
       mockPrisma.invoices.findUnique.mockResolvedValue(existingInvoice as any);
       mockPrisma.invoices.update.mockResolvedValue({ id: 'inv_123', updated: true } as any);
 
-      const result = await generateAndStoreInvoice('in_stripe_123');
+      const result = await generateAndStoreInvoice('in_stripe_123', 'artist1');
 
       expect(result).toEqual({ id: 'inv_123', updated: true });
       expect(mockPrisma.invoices.update).toHaveBeenCalled();
@@ -379,6 +387,7 @@ describe('Invoice Functions', () => {
       const mockSubscription = {
         id: 'sub_123',
         stripeSubscriptionId: 'stripe_sub_123',
+        artistId: 'artist1',
       };
 
       mockGenerateInvoiceData.mockResolvedValue(mockInvoiceData as any);
@@ -386,7 +395,7 @@ describe('Invoice Functions', () => {
       mockPrisma.invoices.findUnique.mockResolvedValue(null);
       mockPrisma.invoices.create.mockResolvedValue({ id: 'inv_123' } as any);
 
-      await generateAndStoreInvoice('in_stripe_123');
+      await generateAndStoreInvoice('in_stripe_123', 'artist1');
 
       expect(mockPrisma.invoices.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
@@ -402,7 +411,7 @@ describe('Invoice Functions', () => {
       } as any);
       mockPrisma.subscriptions.findUnique.mockResolvedValue(null);
 
-      await expect(generateAndStoreInvoice('in_stripe_123')).rejects.toThrow(
+      await expect(generateAndStoreInvoice('in_stripe_123', 'artist1')).rejects.toThrow(
         'Failed to generate and store invoice'
       );
     });
@@ -415,7 +424,7 @@ describe('Invoice Functions', () => {
         amount: new Decimal(10.0),
         status: 'PAID',
         dueDate: new Date('2022-01-01'),
-        subscription: {
+        subscriptions: {
           users: {
             id: 'fan_123',
             email: 'fan@example.com',
@@ -443,7 +452,7 @@ describe('Invoice Functions', () => {
     it('should skip notification if email not available', async () => {
       const mockInvoice = {
         id: 'inv_123',
-        subscription: {
+        subscriptions: {
           users: {
             id: 'fan_123',
             email: null,
@@ -465,7 +474,7 @@ describe('Invoice Functions', () => {
     it('should skip notification if billing notifications disabled', async () => {
       const mockInvoice = {
         id: 'inv_123',
-        subscription: {
+        subscriptions: {
           users: {
             id: 'fan_123',
             email: 'fan@example.com',
@@ -494,7 +503,8 @@ describe('Invoice Functions', () => {
         amount: new Decimal(10.0),
         status: 'OPEN',
         dueDate: new Date('2022-01-01'),
-        subscription: {
+        subscriptions: {
+          artistId: 'artist1',
           users: {
             id: 'fan_123',
             email: 'fan@example.com',
@@ -524,7 +534,9 @@ describe('Invoice Functions', () => {
 
       expect(result.success).toBe(true);
       expect(result.invoice).toEqual(updatedInvoice);
-      expect(mockStripe.invoices.pay).toHaveBeenCalledWith('in_stripe_123');
+      expect(mockStripe.invoices.pay).toHaveBeenCalledWith('in_stripe_123', {
+        stripeAccount: 'acct_artist',
+      });
       expect(mockPrisma.invoices.update).toHaveBeenCalledWith({
         where: { id: 'inv_123' },
         data: {
@@ -556,6 +568,7 @@ describe('Invoice Functions', () => {
       const mockSubscription = {
         id: 'sub_123',
         stripeSubscriptionId: 'stripe_sub_123',
+        artistId: 'artist1',
       };
 
       const mockStripeInvoice = {

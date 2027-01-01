@@ -1,3 +1,4 @@
+import { onArtistAccount } from './artist-stripe-account';
 import { Decimal } from '@prisma/client/runtime/library';
 import { prisma } from './prisma';
 import { stripe } from './stripe';
@@ -205,10 +206,13 @@ export async function getInvoiceById(id: string): Promise<any> {
 /**
  * Generate and store an invoice from Stripe data
  */
-export async function generateAndStoreInvoice(stripeInvoiceId: string): Promise<any> {
+export async function generateAndStoreInvoice(
+  stripeInvoiceId: string,
+  artistId: string
+): Promise<any> {
   try {
     // Get invoice data from Stripe
-    const invoiceData = await generateInvoiceData(stripeInvoiceId);
+    const invoiceData = await generateInvoiceData(stripeInvoiceId, await onArtistAccount(artistId));
 
     // Get subscription from database
     const subscription = await prisma.subscriptions.findUnique({
@@ -272,17 +276,17 @@ export async function sendInvoiceNotification(invoiceId: string): Promise<void> 
   try {
     const invoice = await getInvoiceById(invoiceId);
 
-    if (!invoice.subscription.users.email) {
+    if (!invoice.subscriptions.users.email) {
       logger.warn(
-        `Cannot send invoice notification: no email for fan ${invoice.subscription.users.id}`
+        `Cannot send invoice notification: no email for fan ${invoice.subscriptions.users.id}`
       );
       return;
     }
 
-    const prefs = invoice.subscription.users.notificationPreferences as any;
+    const prefs = invoice.subscriptions.users.notificationPreferences as any;
     if (prefs?.billing === false) {
       logger.info(
-        `Skipping invoice notification: billing notifications disabled for fan ${invoice.subscription.users.id}`
+        `Skipping invoice notification: billing notifications disabled for fan ${invoice.subscriptions.users.id}`
       );
       return;
     }
@@ -290,10 +294,10 @@ export async function sendInvoiceNotification(invoiceId: string): Promise<void> 
     const formattedAmount = parseFloat(invoice.amount.toString()).toFixed(2);
     const formattedDate = invoice.dueDate.toLocaleDateString();
     const invoiceStatus = invoice.status.toLowerCase();
-    const tierName = invoice.subscription.tiers.name;
+    const tierName = invoice.subscriptions.tiers.name;
 
     await sendEmail({
-      to: invoice.subscription.users.email,
+      to: invoice.subscriptions.users.email,
       subject: `Invoice ${invoiceStatus === 'paid' ? 'Receipt' : 'Due'} - ${tierName} Subscription`,
       html: `
         <h1>Invoice ${invoiceStatus === 'paid' ? 'Receipt' : ''}</h1>
@@ -327,7 +331,10 @@ export async function processInvoicePayment(invoiceId: string): Promise<any> {
     }
 
     // Pay the invoice in Stripe
-    const stripeInvoice = await stripe.invoices.pay(invoice.stripeInvoiceId);
+    await stripe.invoices.pay(
+      invoice.stripeInvoiceId,
+      await onArtistAccount(invoice.subscriptions.artistId)
+    );
 
     // Update local invoice
     const updatedInvoice = await updateInvoice(invoiceId, {
@@ -362,9 +369,10 @@ export async function getUpcomingInvoice(subscriptionId: string): Promise<Invoic
       throw new Error('Subscription not found');
     }
 
-    const upcomingInvoice = await stripe.invoices.retrieveUpcoming({
-      subscription: subscription.stripeSubscriptionId,
-    });
+    const upcomingInvoice = await stripe.invoices.retrieveUpcoming(
+      { subscription: subscription.stripeSubscriptionId },
+      await onArtistAccount(subscription.artistId)
+    );
 
     const invoiceData: InvoiceData = {
       id: 'upcoming',
