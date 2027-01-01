@@ -23,13 +23,11 @@ export async function POST(request: NextRequest, props: { params: Promise<{ id: 
         return NextResponse.json({ error: 'This membership is not set to end' }, { status: 400 });
       }
 
-      if (!subscription.stripeSubscriptionId.startsWith('sim_')) {
-        await stripe.subscriptions.update(
-          subscription.stripeSubscriptionId,
-          { cancel_at_period_end: false },
-          await onArtistAccount(subscription.artistId)
-        );
-      }
+      await stripe.subscriptions.update(
+        subscription.stripeSubscriptionId,
+        { cancel_at_period_end: false },
+        await onArtistAccount(subscription.artistId)
+      );
       await prisma.subscriptions.update({
         where: { id: subscription.id },
         data: { cancelAt: null, updatedAt: new Date() },

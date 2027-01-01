@@ -180,15 +180,17 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ id
       return NextResponse.json({ error: 'This membership is already set to end' }, { status: 400 });
     }
 
+    // A simulated one (before payments are set up) was never on Stripe, so nothing is paid and
+    // nothing would end it later.
+    const simulated = subscription.stripeSubscriptionId.startsWith('sim_');
     // What the fan has paid for stays theirs. With nothing paid ahead, it ends now.
     const paidAhead =
-      subscription.status === 'ACTIVE' && subscription.currentPeriodEnd > new Date();
+      !simulated && subscription.status === 'ACTIVE' && subscription.currentPeriodEnd > new Date();
     let endsAt = paidAhead ? subscription.currentPeriodEnd : null;
 
     // Cancel subscription in Stripe, on the artist's own account
     try {
-      // A simulated one (before payments are set up) was never on Stripe.
-      if (!subscription.stripeSubscriptionId.startsWith('sim_')) {
+      if (!simulated) {
         const stripeAccount = await getMemberPortalAccount(session.user.id, subscription.artistId);
         if (paidAhead) {
           const ending = await stripe.subscriptions.update(

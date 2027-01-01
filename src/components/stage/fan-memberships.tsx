@@ -125,7 +125,7 @@ function Membership({
           <div className='mt-5'>
             <p className='text-stage-text'>
               Cancel your {artistName} membership?{' '}
-              {status === 'ACTIVE' ? (
+              {status === 'ACTIVE' && membership.billed ? (
                 <>
                   You keep it until <LocalTime iso={membership.paidUntil} dayOnly />, and it will
                   not renew.

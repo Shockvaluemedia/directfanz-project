@@ -76,11 +76,12 @@ describe('/api/fan/subscriptions/[id]', () => {
     expect(db.subscriptions.update).not.toHaveBeenCalled();
   });
 
-  it('handles a simulated membership without calling Stripe', async () => {
+  it('ends a simulated membership now, since nothing was paid and Stripe will not end it', async () => {
     db.subscriptions.findUnique.mockResolvedValue({ ...row, stripeSubscriptionId: 'sim_1' });
     expect((await DELETE(request('DELETE'), props)).status).toBe(200);
     expect(api.update).not.toHaveBeenCalled();
-    expect(data().cancelAt).toEqual(row.currentPeriodEnd);
+    expect(api.cancel).not.toHaveBeenCalled();
+    expect(data().status).toBe('CANCELED');
   });
 
   it('renews again when the fan keeps it', async () => {
