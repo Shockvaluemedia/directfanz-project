@@ -66,8 +66,9 @@ the site's own address, which is right here because one task serves both.
    `terraform init -backend-config=backend.hcl`. Use an administrator sign-in
    for the directfanz-prod account; Terraform refuses any other account.
 2. **Variables.** `cp terraform.tfvars.example terraform.tfvars`, set
-   `alert_email`, put the testers' addresses in `allowed_cidrs`, and copy every current directfanz.io DNS record (site, mail,
-   verification TXT) into `existing_dns_records`.
+   `alert_email`, put the testers' addresses in `allowed_cidrs`, and copy every current directfanz.io DNS record: the
+   apex and www into `existing_site_records`, the rest (mail, verification TXT)
+   into `existing_dns_records`.
 3. **Phase 1 apply.** `terraform plan`, review, then `terraform apply`. This
    creates everything (the bill starts here) with the site on the load
    balancer's own HTTP address. It changes nothing at the registrar.
@@ -94,8 +95,9 @@ the site's own address, which is right here because one task serves both.
 9. **Phase 2 apply.** Set `enable_https = true` and apply. Terraform waits for
    the certificate, then serves HTTPS. Run the deploy again so the app gets its
    new address (see below).
-10. **Cutover.** Remove the old apex/www site records from
-    `existing_dns_records`, set `site_on_aws = true`, and apply.
+10. **Cutover.** Set `site_on_aws = true` and apply. The apex and www records
+    are switched in place, each in one step. Leave `existing_site_records` as it
+    is: setting `site_on_aws` back to false points the domain at the old site.
 11. **Scheduled calls and IVS events.** Set `enable_schedules = true` and apply, then copy the
     cron secret into the EventBridge connection once (the value never enters
     Terraform):

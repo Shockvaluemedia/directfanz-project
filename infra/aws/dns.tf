@@ -7,7 +7,8 @@ resource "aws_route53_zone" "main" {
   comment = "DirectFanz. Name servers set at the registrar by hand."
 }
 
-# Copies of the records that exist at the current DNS host today.
+# Copies of the records that exist at the current DNS host today, except the
+# site's own (see aws_route53_record.site).
 resource "aws_route53_record" "existing" {
   for_each = var.existing_dns_records
 
@@ -57,33 +58,33 @@ resource "aws_acm_certificate_validation" "site" {
   validation_record_fqdns = [for r in aws_route53_record.cert_validation : r.fqdn]
 }
 
-# --- Cutover: point the site at the load balancer --------------------------
+# --- The site's own addresses ----------------------------------------------
 
-resource "aws_route53_record" "apex" {
-  for_each = var.site_on_aws ? toset(["A", "AAAA"]) : toset([])
-
-  zone_id = aws_route53_zone.main.zone_id
-  name    = var.domain_name
-  type    = each.key
-
-  alias {
-    name                   = aws_lb.main.dns_name
-    zone_id                = aws_lb.main.zone_id
-    evaluate_target_health = true
-  }
+# One record each for the apex and www, before and after cutover. Both stay at
+# the same Terraform address, so the switch changes them in place and the
+# provider swaps old for new in one Route 53 transaction. Separate resources
+# would race: the new record can't be created while the old one still exists.
+# The load balancer is IPv4 only, so there are no AAAA records.
+locals {
+  site_record_names = { apex = var.domain_name, www = "www.${var.domain_name}" }
 }
 
-resource "aws_route53_record" "www" {
-  for_each = var.site_on_aws ? toset(["A", "AAAA"]) : toset([])
+resource "aws_route53_record" "site" {
+  for_each = var.site_on_aws ? local.site_record_names : { for k, v in local.site_record_names : k => v if contains(keys(var.existing_site_records), k) }
 
   zone_id = aws_route53_zone.main.zone_id
-  name    = "www.${var.domain_name}"
-  type    = each.key
+  name    = each.value
+  type    = var.site_on_aws ? "A" : var.existing_site_records[each.key].type
+  ttl     = var.site_on_aws ? null : var.existing_site_records[each.key].ttl
+  records = var.site_on_aws ? null : var.existing_site_records[each.key].records
 
-  alias {
-    name                   = aws_lb.main.dns_name
-    zone_id                = aws_lb.main.zone_id
-    evaluate_target_health = true
+  dynamic "alias" {
+    for_each = var.site_on_aws ? [1] : []
+    content {
+      name                   = aws_lb.main.dns_name
+      zone_id                = aws_lb.main.zone_id
+      evaluate_target_health = true
+    }
   }
 }
 

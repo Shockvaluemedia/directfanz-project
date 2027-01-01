@@ -14,10 +14,14 @@ allowed_cidrs = [] # for example ["203.0.113.7/32"]
 # Copy today's records from the current DNS host before switching name servers.
 # Example shapes only; replace with the real records.
 existing_dns_records = {
-  # site_today = { name = "",    type = "A",     records = ["203.0.113.10"] }
-  # www_today  = { name = "www", type = "CNAME", records = ["current-host.example.net"] }
-  # mail       = { name = "",    type = "MX",    records = ["10 mx1.example.net"] }
-  # spf        = { name = "",    type = "TXT",   records = ["v=spf1 include:example.net ~all"] }
+  # mail = { name = "", type = "MX",  records = ["10 mx1.example.net"] }
+  # spf  = { name = "", type = "TXT", records = ["v=spf1 include:example.net ~all"] }
+}
+
+# Where the site points today. Leave these in place at cutover.
+existing_site_records = {
+  # apex = { type = "A",     records = ["203.0.113.10"] }
+  # www  = { type = "CNAME", records = ["current-host.example.net"] }
 }
 
 # Set once the IVS playback key pair is imported (listening parties).

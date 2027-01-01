@@ -68,7 +68,7 @@ run "phase_1_test_address" {
     error_message = "Phase 1 must not create the HTTPS listener."
   }
   assert {
-    condition     = length(aws_route53_record.apex) == 0
+    condition     = length(aws_route53_record.site) == 0
     error_message = "Phase 1 must not point the domain at AWS."
   }
   assert {
@@ -101,6 +101,33 @@ run "phase_1_test_address" {
   }
 }
 
+# Same addresses before and after cutover, so the switch is an update in place.
+run "before_cutover" {
+  command = plan
+
+  variables {
+    existing_site_records = {
+      apex = { type = "A", records = ["203.0.113.10"] }
+      www  = { type = "CNAME", records = ["current-host.example.net"] }
+    }
+  }
+
+  assert {
+    condition     = toset(keys(aws_route53_record.site)) == toset(["apex", "www"]) && aws_route53_record.site["www"].type == "CNAME" && alltrue([for r in aws_route53_record.site : length(r.alias) == 0])
+    error_message = "Until cutover the domain must keep pointing at the current site."
+  }
+}
+
+run "refuses_site_records_in_the_wrong_list" {
+  command = plan
+
+  variables {
+    existing_dns_records = { site = { name = "", type = "A", records = ["203.0.113.10"] } }
+  }
+
+  expect_failures = [var.existing_dns_records]
+}
+
 run "phase_2_https_and_cutover" {
   command = plan
 
@@ -108,6 +135,10 @@ run "phase_2_https_and_cutover" {
     enable_https     = true
     site_on_aws      = true
     enable_schedules = true
+    existing_site_records = {
+      apex = { type = "A", records = ["203.0.113.10"] }
+      www  = { type = "CNAME", records = ["current-host.example.net"] }
+    }
   }
 
   assert {
@@ -115,8 +146,8 @@ run "phase_2_https_and_cutover" {
     error_message = "Phase 2 must serve HTTPS."
   }
   assert {
-    condition     = length(aws_route53_record.apex) == 2 && length(aws_route53_record.www) == 2
-    error_message = "Cutover must alias apex and www (A and AAAA)."
+    condition     = toset(keys(aws_route53_record.site)) == toset(["apex", "www"]) && alltrue([for r in aws_route53_record.site : r.type == "A" && length(r.alias) == 1 && r.records == null])
+    error_message = "Cutover must alias apex and www, whatever they pointed at before."
   }
   assert {
     condition     = length(aws_cloudwatch_event_rule.cron) == 3

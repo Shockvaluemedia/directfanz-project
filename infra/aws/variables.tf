@@ -52,9 +52,9 @@ variable "domain_name" {
 variable "existing_dns_records" {
   description = <<-EOT
     Records copied from the current DNS host into the new Route 53 zone before the
-    name servers are switched (mail, verification TXT, and, until cutover, the
-    current site). Key is any unique label. Leave apex/www A or CNAME records out
-    once site_on_aws is true. Values are public DNS data, not secrets.
+    name servers are switched (mail, verification TXT and so on). Key is any unique
+    label. The current site's own records go in existing_site_records instead.
+    Values are public DNS data, not secrets.
   EOT
   type = map(object({
     name    = string # "" for the apex, or a label such as "www" or "em1234"
@@ -63,6 +63,30 @@ variable "existing_dns_records" {
     records = list(string)
   }))
   default = {}
+
+  validation {
+    condition     = alltrue([for r in var.existing_dns_records : !(contains(["", "@", "www"], r.name) && contains(["A", "AAAA", "CNAME"], r.type))])
+    error_message = "Put the apex and www A or CNAME records in existing_site_records, and leave their AAAA records out: the load balancer is IPv4 only."
+  }
+}
+
+variable "existing_site_records" {
+  description = <<-EOT
+    Where the apex and www point today, used until site_on_aws is true. Leave the
+    values in place at cutover: the records are switched in place, and setting
+    site_on_aws back to false restores them.
+  EOT
+  type = map(object({
+    type    = string
+    ttl     = optional(number, 300)
+    records = list(string)
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for k, r in var.existing_site_records : (k == "apex" && r.type == "A") || (k == "www" && contains(["A", "CNAME"], r.type))])
+    error_message = "Only \"apex\" (type A) and \"www\" (type A or CNAME) are allowed."
+  }
 }
 
 variable "enable_https" {
