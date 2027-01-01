@@ -82,7 +82,8 @@ COPY --from=builder --chown=node:node /app/public ./public
 COPY --from=builder --chown=node:node /app/prisma ./prisma
 COPY --from=builder --chown=node:node /app/package.json /app/next.config.js ./
 COPY --chown=node:node docker/entrypoint.sh /usr/local/bin/directfanz-entrypoint
-RUN chmod 0755 /usr/local/bin/directfanz-entrypoint \
+COPY --chown=node:node docker/migrate.sh /usr/local/bin/directfanz-migrate
+RUN chmod 0755 /usr/local/bin/directfanz-entrypoint /usr/local/bin/directfanz-migrate \
   && ln -s /app/node_modules/.bin/prisma /usr/local/bin/prisma
 
 USER node

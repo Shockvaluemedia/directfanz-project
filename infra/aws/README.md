@@ -47,9 +47,12 @@ From the app secret (JSON keys, `app_secret_keys`): `NEXTAUTH_SECRET`,
 `SEE_EVENT_SIGNING_SECRETS` and `SEE_RIGHTS_ACCESS_TOKEN`. Every key listed must exist in the secret (an
 empty string is fine for features that are off) or ECS won't start the task.
 
-From the RDS-managed secret: `DB_USERNAME`, `DB_PASSWORD`. The container's
-entrypoint (`docker/entrypoint.sh`) turns these into `DATABASE_URL` with
-`sslmode=require`.
+The secret must also hold `DB_APP_PASSWORD`, a fresh password for the site's own
+database login, `directfanz_app`. It can read and change rows but not tables. The
+migration task creates it and is the only task that gets the owner login, whose
+password RDS rotates every week. To change `DB_APP_PASSWORD`, save the new value
+and deploy with migrations on. The container's entrypoint
+(`docker/entrypoint.sh`) turns the login into `DATABASE_URL` with `sslmode=require`.
 
 Browser-visible values (`NEXT_PUBLIC_*`) are baked in at image build time and
 come from GitHub environment variables in the deploy workflow. The browser
@@ -82,7 +85,7 @@ the site's own address, which is right here because one task serves both.
    output. Optional variables: `NEXT_PUBLIC_APP_URL`,
    `NEXT_PUBLIC_SENTRY_DSN`.
 7. **First deploy.** Run "Deploy to AWS (manual)" from `main`. It builds the
-   image, starts it once against a throwaway database, pushes it, runs `prisma migrate deploy`, and rolls the service. Check that the public pages
+   image, starts it once against a throwaway database, pushes it, runs the migrations, and rolls the service. Check that the public pages
    load on the `load_balancer_url` output. Sign-in only works over HTTPS (its
    cookies are refused on plain HTTP), so test accounts after step 10.
 8. **Name servers.** At the registrar, replace directfanz.io's name servers

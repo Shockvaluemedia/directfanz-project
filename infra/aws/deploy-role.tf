@@ -68,7 +68,7 @@ data "aws_iam_policy_document" "deploy" {
   statement {
     sid       = "RunMigrationTask"
     actions   = ["ecs:RunTask"]
-    resources = ["arn:${data.aws_partition.current.partition}:ecs:${var.aws_region}:${var.aws_account_id}:task-definition/${local.name}:*"]
+    resources = ["arn:${data.aws_partition.current.partition}:ecs:${var.aws_region}:${var.aws_account_id}:task-definition/${local.name}-migrate:*"]
     condition {
       test     = "ArnEquals"
       variable = "ecs:cluster"

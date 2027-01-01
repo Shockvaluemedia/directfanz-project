@@ -5,7 +5,7 @@ name: Deploy to AWS (manual)
 # person approves every run. The AWS role trusts only that environment
 # (infra/aws/deploy-role.tf).
 #
-# Steps: build the ARM image and start it once -> push to ECR -> run `prisma migrate deploy` as a
+# Steps: build the ARM image and start it once -> push to ECR -> run the migrations as a
 # one-off ECS task -> roll the ECS service to the new image -> wait until healthy.
 
 on:
@@ -35,9 +35,9 @@ env:
   ECS_CLUSTER: directfanz-prod-cluster
   ECS_SERVICE: directfanz-prod-app
   CONTAINER_NAME: app
-  # Terraform keeps the settings in the template family; the service runs the other one.
-  TASK_TEMPLATE: directfanz-prod-template
+  # Terraform keeps the settings in "<family>-template"; these are the families that run.
   TASK_FAMILY: directfanz-prod
+  MIGRATE_FAMILY: directfanz-prod-migrate
 
 jobs:
   deploy:
@@ -97,32 +97,33 @@ jobs:
           IMAGE: ${{ steps.push.outputs.image }}
         run: |
           set -euo pipefail
-          aws ecs describe-task-definition --task-definition "$TASK_TEMPLATE" --query 'taskDefinition' > current.json
-          jq --arg img "$IMAGE" --arg name "$CONTAINER_NAME" --arg family "$TASK_FAMILY" '
-            .family = $family
-            | .containerDefinitions |= map(if .name == $name then .image = $img else . end)
-            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities,
-                  .registeredAt, .registeredBy, .deregisteredAt)
-          ' current.json > next.json
-          new_arn=$(aws ecs register-task-definition --cli-input-json file://next.json \
-            --query 'taskDefinition.taskDefinitionArn' --output text)
-          echo "arn=$new_arn" >> "$GITHUB_OUTPUT"
-          echo "Registered $new_arn"
+          register() { # family output-name
+            aws ecs describe-task-definition --task-definition "$1-template" --query 'taskDefinition' > current.json
+            jq --arg img "$IMAGE" --arg name "$CONTAINER_NAME" --arg family "$1" '
+              .family = $family
+              | .containerDefinitions |= map(if .name == $name then .image = $img else . end)
+              | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities,
+                    .registeredAt, .registeredBy, .deregisteredAt)
+            ' current.json > next.json
+            new_arn=$(aws ecs register-task-definition --cli-input-json file://next.json \
+              --query 'taskDefinition.taskDefinitionArn' --output text)
+            echo "$2=$new_arn" >> "$GITHUB_OUTPUT"
+            echo "Registered $new_arn"
+          }
+          register "$TASK_FAMILY" arn
+          register "$MIGRATE_FAMILY" migrate_arn
 
       - name: Run database migrations (one-off task)
         if: inputs.run_migrations
         env:
-          TASK_DEF: ${{ steps.taskdef.outputs.arn }}
+          TASK_DEF: ${{ steps.taskdef.outputs.migrate_arn }}
         run: |
           set -euo pipefail
           netcfg=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
             --query 'services[0].networkConfiguration' --output json)
-          overrides=$(jq -nc --arg name "$CONTAINER_NAME" \
-            '{containerOverrides: [{name: $name, command: ["prisma", "migrate", "deploy"]}]}')
           task_arn=$(aws ecs run-task --cluster "$ECS_CLUSTER" --task-definition "$TASK_DEF" \
             --launch-type FARGATE --count 1 \
             --network-configuration "$netcfg" \
-            --overrides "$overrides" \
             --started-by "gh-${GITHUB_RUN_ID}" \
             --query 'tasks[0].taskArn' --output text)
           echo "Migration task: $task_arn"
@@ -132,7 +133,7 @@ jobs:
           reason=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$task_arn" \
             --query 'tasks[0].stoppedReason' --output text)
           echo "Migration exit code: $exit_code ($reason)"
-          echo "Logs: CloudWatch log group /ecs/directfanz-prod, stream app/$CONTAINER_NAME/${task_arn##*/}"
+          echo "Logs: CloudWatch log group /ecs/directfanz-prod, stream migrate/$CONTAINER_NAME/${task_arn##*/}"
           if [ "$exit_code" != "0" ]; then
             echo "::error::Migrations failed; the service was not changed."
             exit 1

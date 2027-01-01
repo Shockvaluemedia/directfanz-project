@@ -65,7 +65,7 @@ output "db_address" {
 }
 
 output "db_secret_arn" {
-  description = "RDS-managed secret holding the database login."
+  description = "RDS-managed secret holding the database owner login."
   value       = local.db_secret_arn
 }
 

@@ -23,11 +23,10 @@ locals {
       name      = key
       valueFrom = "${aws_secretsmanager_secret.app.arn}:${key}::"
     }],
-    [
-      # RDS-managed login; docker/entrypoint.sh builds DATABASE_URL from these.
-      { name = "DB_USERNAME", valueFrom = "${local.db_secret_arn}:username::" },
-      { name = "DB_PASSWORD", valueFrom = "${local.db_secret_arn}:password::" },
-    ],
+    # The site's own limited login, made by docker/migrate.sh. RDS rotates the
+    # owner's password every week, which would lock out a running site, so only
+    # the short migration task uses that one.
+    [{ name = "DB_PASSWORD", valueFrom = "${aws_secretsmanager_secret.app.arn}:DB_APP_PASSWORD::" }],
   )
 
   site_url = var.enable_https ? "https://${var.domain_name}" : "http://${aws_lb.main.dns_name}"
@@ -45,6 +44,7 @@ locals {
       DB_HOST             = aws_db_instance.main.address
       DB_PORT             = tostring(aws_db_instance.main.port)
       DB_NAME             = var.db_name
+      DB_USERNAME         = "directfanz_app"
       REDIS_URL           = "rediss://${aws_elasticache_replication_group.main.primary_endpoint_address}:6379"
       AWS_S3_BUCKET_NAME  = aws_s3_bucket.media.bucket
       S3_BUCKET_NAME      = aws_s3_bucket.media.bucket
@@ -236,6 +236,51 @@ resource "aws_ecs_task_definition" "app" {
         awslogs-group         = aws_cloudwatch_log_group.app.name
         awslogs-region        = var.aws_region
         awslogs-stream-prefix = "app"
+      }
+    }
+  }])
+}
+
+# Template for the one-off migration task, the only one with the owner's login.
+# It has no task role: it needs nothing in AWS but its secrets and its log.
+resource "aws_ecs_task_definition" "migrate" {
+  family                   = "${local.name}-migrate-template"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = var.task_cpu
+  memory                   = var.task_memory
+  execution_role_arn       = aws_iam_role.execution.arn
+
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "ARM64"
+  }
+
+  container_definitions = jsonencode([{
+    name      = "app"
+    image     = "${aws_ecr_repository.app.repository_url}:${var.image_tag}"
+    essential = true
+    command   = ["directfanz-migrate"]
+
+    environment = [
+      { name = "DB_HOST", value = aws_db_instance.main.address },
+      { name = "DB_PORT", value = tostring(aws_db_instance.main.port) },
+      { name = "DB_NAME", value = var.db_name },
+    ]
+    secrets = [
+      { name = "DB_USERNAME", valueFrom = "${local.db_secret_arn}:username::" },
+      { name = "DB_PASSWORD", valueFrom = "${local.db_secret_arn}:password::" },
+      { name = "DB_APP_PASSWORD", valueFrom = "${aws_secretsmanager_secret.app.arn}:DB_APP_PASSWORD::" },
+    ]
+
+    linuxParameters = { initProcessEnabled = true }
+
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        awslogs-group         = aws_cloudwatch_log_group.app.name
+        awslogs-region        = var.aws_region
+        awslogs-stream-prefix = "migrate"
       }
     }
   }])

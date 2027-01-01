@@ -1,8 +1,8 @@
 #!/bin/sh
 # Container entrypoint for DirectFanz on ECS.
 #
-# RDS manages the database password in Secrets Manager. ECS injects its
-# username and password as DB_USERNAME / DB_PASSWORD, and Terraform sets
+# ECS injects the database login as DB_USERNAME / DB_PASSWORD (the site's own
+# limited login, or the owner's in the migration task), and Terraform sets
 # DB_HOST / DB_PORT / DB_NAME. Prisma wants one DATABASE_URL, so build it here
 # (with the password URL-encoded and TLS required) unless one was given.
 # Nothing here prints a secret.

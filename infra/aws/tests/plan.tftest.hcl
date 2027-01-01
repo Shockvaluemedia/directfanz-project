@@ -145,7 +145,15 @@ run "closed_by_default" {
   }
   assert {
     condition     = aws_ecs_task_definition.app.family == "directfanz-prod-template"
-    error_message = "The deploy workflow copies settings from this family (TASK_TEMPLATE)."
+    error_message = "The deploy workflow copies settings from this family."
+  }
+  assert {
+    condition     = aws_ecs_task_definition.migrate.family == "directfanz-prod-migrate-template"
+    error_message = "The deploy workflow copies the migration settings from this family."
+  }
+  assert {
+    condition     = local.app_env["DB_USERNAME"] == "directfanz_app" && !contains([for s in local.app_secrets : s.name], "DB_USERNAME")
+    error_message = "The site must use its own login, not the owner login that RDS rotates."
   }
 
   assert {
