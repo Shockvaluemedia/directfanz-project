@@ -66,7 +66,9 @@ for job in marketing-events party-reminders account-deletions; do
 done
 as_site() { docker exec "$ID-db" psql -tA -U directfanz -c "SET ROLE directfanz_app" -c "$1" 2>&1; }
 as_site 'SELECT count(*) FROM users' | grep -qx 0 || fail "the site's login can't read"
-as_site 'DROP TABLE users' | grep -q 'must be owner' || fail "the site's login can drop tables"
+# psql exits 1 when the statement is refused, which is what should happen here.
+refusal=$(as_site 'DROP TABLE users' || true)
+[[ "$refusal" == *'must be owner'* ]] || fail "dropping a table as the site's login answered: $refusal"
 echo "ok: the site's login reads rows and can't drop tables"
 [ "$(docker exec "$ID-app" id -un)" = node ] || fail "the app does not run as the node user"
 if docker logs "$ID-app" 2>&1 | grep -qF -e 'made-up-nextauth' -e 'made-up-jwt' -e "$CRON_SECRET" -e 'p@ss/w:rd' -e 'p%40ss' -e "app'\"p@ss"; then fail "a secret is in the log"; fi
