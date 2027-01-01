@@ -155,6 +155,12 @@ describe('completeHeldPayment', () => {
 });
 
 describe('refundHeldPayment', () => {
+  it('leaves the platform fee out when there was none', async () => {
+    db.purchases.findUnique.mockResolvedValue({ ...held, platformFee: '0' });
+    await refundHeldPayment('pur_1', 'admin_1');
+    expect(api.refunds.create.mock.calls[0][0]).not.toHaveProperty('refund_application_fee');
+  });
+
   it('refunds in full with the platform fee and leaves the status to Stripe', async () => {
     await refundHeldPayment('pur_1', 'admin_1');
     expect(api.refunds.create).toHaveBeenCalledWith(

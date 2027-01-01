@@ -299,8 +299,9 @@ export async function applyIvsStreamEvent(
   if (stream.status === 'CANCELLED') return 'ignored';
 
   if (name === 'Stream Start') {
-    await prisma.live_streams.update({
-      where: { id: stream.id },
+    // Checked again by the write: a party canceled a moment ago is being refunded.
+    const { count } = await prisma.live_streams.updateMany({
+      where: { id: stream.id, status: { not: 'CANCELLED' } },
       data: {
         status: 'LIVE',
         startedAt: stream.startedAt ?? now,
@@ -308,12 +309,12 @@ export async function applyIvsStreamEvent(
         updatedAt: now,
       },
     });
-    return 'live';
+    return count > 0 ? 'live' : 'ignored';
   }
 
-  await prisma.live_streams.update({
-    where: { id: stream.id },
+  const { count } = await prisma.live_streams.updateMany({
+    where: { id: stream.id, status: { not: 'CANCELLED' } },
     data: { status: 'ENDED', endedAt: now, updatedAt: now },
   });
-  return 'ended';
+  return count > 0 ? 'ended' : 'ignored';
 }

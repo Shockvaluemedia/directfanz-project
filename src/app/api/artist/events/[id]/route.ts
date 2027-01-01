@@ -1,8 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { withArtistApi } from '@/lib/api-auth';
+import { refundCanceledTickets } from '@/lib/canceled-tickets';
 import { prisma } from '@/lib/prisma';
 import {
+  EVENT_STATUS,
   EventError,
   listAttendees,
   toPublicEvent,
@@ -53,15 +55,15 @@ export async function GET(request: NextRequest, { params }: Params) {
 }
 
 // PATCH /api/artist/events/:id - edit, publish or cancel. The price is locked
-// once tickets are out and capacity can't drop below them. Canceling does not
-// refund tickets by itself; refunds go through Stripe and come back as
-// charge.refunded webhooks.
+// once tickets are out and capacity can't drop below them. Canceling
+// refunds every paid ticket; Stripe confirms each with a charge.refunded webhook.
 export async function PATCH(request: NextRequest, { params }: Params) {
   const { id } = await params;
   return withArtistApi(request, async req => {
     try {
       const input = updateEventSchema.parse(await request.json());
       const event = await updateEvent(req.user.id, id, input);
+      if (event.status === EVENT_STATUS.CANCELED) after(() => refundCanceledTickets(event.id));
       return NextResponse.json({
         success: true,
         data: {

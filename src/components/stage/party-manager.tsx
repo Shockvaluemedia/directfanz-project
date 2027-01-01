@@ -346,7 +346,7 @@ export function PartyManager({ parties, tiers }: { parties: ManagedParty[]; tier
                 <p className='mt-1 text-sm text-stage-muted'>{describe(party)}</p>
                 {party.status === 'CANCELLED' && cancels && (
                   <p className='mt-3 text-sm text-stage-ember'>
-                    Refund any paid tickets from your Stripe dashboard.
+                    Paid tickets are being refunded. This goes away once Stripe confirms them all.
                   </p>
                 )}
 
@@ -356,7 +356,7 @@ export function PartyManager({ parties, tiers }: { parties: ManagedParty[]; tier
                       {live
                         ? 'End this party? Stop your broadcast first if it is still running.'
                         : cancels
-                          ? 'Cancel this party? You will need to refund any paid tickets from your Stripe dashboard.'
+                          ? 'Cancel this party? Everyone with a paid ticket gets a full refund from your Stripe balance. This cannot be undone.'
                           : "Delete this party? It can't be brought back."}
                     </p>
                     <div className='mt-3 flex flex-wrap gap-3'>

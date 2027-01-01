@@ -232,6 +232,7 @@ describe('IVS stream events', () => {
     detail: { event_name: name },
     ...overrides,
   });
+  beforeEach(() => db.live_streams.updateMany.mockResolvedValue({ count: 1 }));
 
   it('marks the party live when the stream starts', async () => {
     db.live_streams.findUnique.mockResolvedValue({
@@ -245,8 +246,8 @@ describe('IVS stream events', () => {
       where: { ivsChannelArn: CHANNEL_ARN },
       select: { id: true, status: true, startedAt: true },
     });
-    expect(db.live_streams.update).toHaveBeenCalledWith({
-      where: { id: 'stream_1' },
+    expect(db.live_streams.updateMany).toHaveBeenCalledWith({
+      where: { id: 'stream_1', status: { not: 'CANCELLED' } },
       data: { status: 'LIVE', startedAt: now, endedAt: null, updatedAt: now },
     });
   });
@@ -260,7 +261,7 @@ describe('IVS stream events', () => {
     });
 
     await applyIvsStreamEvent(event('Stream Start'), now);
-    expect(db.live_streams.update.mock.calls[0][0].data.startedAt).toBe(started);
+    expect(db.live_streams.updateMany.mock.calls[0][0].data.startedAt).toBe(started);
   });
 
   it('marks the party over when the stream ends', async () => {
@@ -271,11 +272,21 @@ describe('IVS stream events', () => {
     });
 
     await expect(applyIvsStreamEvent(event('Stream End'), now)).resolves.toBe('ended');
-    expect(db.live_streams.update.mock.calls[0][0].data).toEqual({
+    expect(db.live_streams.updateMany.mock.calls[0][0].data).toEqual({
       status: 'ENDED',
       endedAt: now,
       updatedAt: now,
     });
+  });
+
+  it('does not bring back a party canceled at the same moment', async () => {
+    db.live_streams.findUnique.mockResolvedValue({
+      id: 'stream_1',
+      status: 'SCHEDULED',
+      startedAt: null,
+    });
+    db.live_streams.updateMany.mockResolvedValue({ count: 0 });
+    await expect(applyIvsStreamEvent(event('Stream Start'), now)).resolves.toBe('ignored');
   });
 
   it('leaves cancelled parties, other events and other sources alone', async () => {
@@ -289,7 +300,7 @@ describe('IVS stream events', () => {
     await expect(applyIvsStreamEvent(event('Stream Start', { source: 'evil' }), now)).resolves.toBe(
       'ignored'
     );
-    expect(db.live_streams.update).not.toHaveBeenCalled();
+    expect(db.live_streams.updateMany).not.toHaveBeenCalled();
   });
 
   it('reports a channel no party owns', async () => {

@@ -37,6 +37,7 @@ import {
   reserveEventTicket,
 } from '@/lib/events';
 import { joinFanList } from '@/lib/fan-list';
+import { emailCanceledTicketRefund } from '@/lib/canceled-tickets';
 import { emitMarketingEvent, type MarketingEventType } from '@/lib/marketing-events';
 
 /**
@@ -974,5 +975,8 @@ async function applyChargeRefund(
 
   if (!refunded) return;
 
-  if (purchase.itemType !== 'DROP') await reverseArtistCredit(prisma);
+  if (purchase.itemType !== 'DROP') {
+    await reverseArtistCredit(prisma);
+    await emailCanceledTicketRefund(purchase);
+  }
 }
