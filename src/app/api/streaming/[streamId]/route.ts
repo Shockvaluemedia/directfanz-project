@@ -34,13 +34,16 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
           return NextResponse.json({ error: 'Stream already started' }, { status: 400 });
         }
 
-        await prisma.live_streams.update({
-          where: { id: streamId },
+        const { count } = await prisma.live_streams.updateMany({
+          where: { id: streamId, status: 'SCHEDULED' },
           data: {
             status: 'LIVE',
             startedAt: new Date()
           }
         });
+        if (count === 0) {
+          return NextResponse.json({ error: 'Stream already started or canceled' }, { status: 409 });
+        }
 
         return NextResponse.json({
           status: 'LIVE',

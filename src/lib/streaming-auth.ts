@@ -366,10 +366,12 @@ export async function updateStreamStatus(
       updateData.endedAt = new Date();
     }
 
-    await prisma.live_streams.update({
-      where: { id: streamId },
+    // A canceled party's tickets are being refunded, so it never starts.
+    const { count } = await prisma.live_streams.updateMany({
+      where: { id: streamId, status: { not: 'CANCELLED' } },
       data: updateData,
     });
+    if (count === 0) return false;
 
     console.log(`Updated stream ${streamId} status to ${status}`);
     return true;

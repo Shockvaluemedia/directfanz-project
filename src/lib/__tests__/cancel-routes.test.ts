@@ -23,7 +23,7 @@ jest.mock('@/lib/events', () => ({
   toPublicEvent: () => ({}),
 }));
 jest.mock('@/lib/prisma', () => ({
-  prisma: { live_streams: { findUnique: jest.fn(), update: jest.fn() } },
+  prisma: { live_streams: { findUnique: jest.fn(), updateMany: jest.fn() } },
 }));
 
 import { PATCH } from '@/app/api/artist/events/[id]/route';
@@ -36,9 +36,10 @@ import { prisma } from '@/lib/prisma';
 const streams = prisma.live_streams as unknown as Record<string, jest.Mock>;
 const request = (body?: object, headers = {}) =>
   ({ json: async () => body, headers: new Map(Object.entries(headers)) }) as any;
-const party = (status: string, body: object, startedAt: Date | null = null) => {
-  streams.findUnique.mockResolvedValue({ id: 'party', status, startedAt, requiresPayment: false });
-  streams.update.mockResolvedValue({ id: 'party', tierIds: '[]' });
+const party = (status: string, body: object, startedAt: Date | null = null, count = 1) => {
+  const row = { id: 'party', status, startedAt, requiresPayment: false, tierIds: '[]' };
+  streams.findUnique.mockResolvedValue(row);
+  streams.updateMany.mockResolvedValue({ count });
   return PUT(request(body), { params: Promise.resolve({ streamId: 'party' }) });
 };
 const show = (status: string) => {
@@ -68,12 +69,26 @@ it('refunds after a party is canceled, and not after another change', async () =
 
 it('does not bring a canceled party back', async () => {
   expect((await party('CANCELLED', { status: 'SCHEDULED' })).status).toBe(400);
-  expect(streams.update).not.toHaveBeenCalled();
+  expect(streams.updateMany).not.toHaveBeenCalled();
 });
 
 it('does not cancel a party that already started', async () => {
   expect((await party('LIVE', { status: 'CANCELLED' }, new Date())).status).toBe(400);
   expect(refunded()).toEqual([]);
+});
+
+it('refunds nobody when the party starts while it is being canceled', async () => {
+  expect((await party('SCHEDULED', { status: 'CANCELLED' }, null, 0)).status).toBe(409);
+  expect(streams.updateMany.mock.calls[0][0].where).toEqual({ id: 'party', startedAt: null });
+  expect(refunded()).toEqual([]);
+});
+
+it('does not start a party that is canceled at the same moment', async () => {
+  expect((await party('SCHEDULED', { status: 'LIVE' }, null, 0)).status).toBe(409);
+  expect(streams.updateMany.mock.calls[0][0].where).toEqual({
+    id: 'party',
+    status: { not: 'CANCELLED' },
+  });
 });
 
 it('runs on a schedule only with the secret', async () => {
