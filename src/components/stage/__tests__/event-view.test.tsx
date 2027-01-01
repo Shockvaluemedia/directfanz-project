@@ -53,7 +53,7 @@ describe('EventView', () => {
     show({ status: 'CANCELED', availability: 'unavailable' }, { ticketCodes: ['pur_abc'] });
     expect(screen.getByText('This show was canceled.')).toBeInTheDocument();
     expect(screen.queryByText('pur_abc')).toBeNull();
-    expect(screen.getByText(/will not be scanned at the door/)).toBeInTheDocument();
+    expect(screen.getByText(/being refunded in full/)).toBeInTheDocument();
   });
 
   it('shows no countdown for a show that has already started', () => {

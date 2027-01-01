@@ -53,7 +53,8 @@ function TicketArea({ event, artistName, viewer, ticketCodes }: Omit<EventViewPr
         <p className='font-semibold text-stage-text'>This show was canceled.</p>
         {ticketCodes.length > 0 && (
           <p className='text-sm text-stage-muted'>
-            Your ticket will not be scanned at the door. Contact {artistName} about a refund.
+            Your ticket is being refunded in full to the card you paid with. Your bank can take 5 to
+            10 days to show it.
           </p>
         )}
       </div>

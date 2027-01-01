@@ -70,16 +70,19 @@ export default function TermsPage() {
       <LegalSection title='Refunds'>
         <p>Sales are final, except in these cases:</p>
         <ul>
-          <li>The artist cancels a listening party or event you have a ticket for.</li>
+          <li>
+            The artist cancels a listening party or event you have a ticket for. We refund these
+            without you asking.
+          </li>
           <li>You were charged twice for the same thing.</li>
           <li>You cannot open what you paid for, and we cannot fix it.</li>
           <li>What you got is very different from what was described.</li>
           <li>Someone used your account or card without your permission.</li>
         </ul>
         <p>
-          Write to <SupportEmail /> within 14 days of paying, or of the cancellation. An approved
-          refund goes back to the card you paid with. If the law where you live gives you more
-          rights than this, you keep them.
+          For the others, write to <SupportEmail /> within 14 days of paying. An approved refund
+          goes back to the card you paid with. If the law where you live gives you more rights than
+          this, you keep them.
         </p>
       </LegalSection>
 

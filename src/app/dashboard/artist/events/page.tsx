@@ -384,7 +384,9 @@ export default function ArtistEventsPage() {
                       type='button'
                       onClick={() => {
                         // Canceling can't be undone, so ask first.
-                        if (window.confirm(`Cancel "${ev.title}"? This cannot be undone.`)) {
+                        if (window.confirm(
+                            `Cancel "${ev.title}"? Everyone with a paid ticket gets a full refund from your Stripe balance. This cannot be undone.`
+                          )) {
                           void setStatus(ev.id, 'CANCELED');
                         }
                       }}
@@ -397,8 +399,8 @@ export default function ArtistEventsPage() {
               </div>
               {ev.status === 'CANCELED' && ev.soldCount > 0 && (
                 <p className='mt-3 text-sm text-stage-ember'>
-                  Canceled with {ev.soldCount} tickets sold. Refund them from your Stripe dashboard;
-                  each refund frees its ticket here automatically.
+                  Refunding tickets: {ev.soldCount} left. This goes away once Stripe confirms them
+                  all.
                 </p>
               )}
               {openDoor === ev.id && <DoorPanel event={ev} />}

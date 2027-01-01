@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
@@ -7,6 +7,7 @@ import { logger } from '@/lib/logger';
 import { canViewStream, clientRecordingUrl, ticketPriceError } from '@/lib/stream-access';
 import { deletePartyChannel, hideIvsFields } from '@/lib/ivs';
 import { heldTickets } from '@/lib/artist-parties';
+import { refundCanceledTickets } from '@/lib/canceled-tickets';
 
 const updateStreamSchema = z.object({
   title: z.string().min(1).max(200).optional(),
@@ -156,6 +157,26 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ strea
     const body = await request.json();
     const validatedData = updateStreamSchema.parse(body);
 
+    if (
+      existingStream.status === 'CANCELLED' &&
+      validatedData.status &&
+      validatedData.status !== 'CANCELLED'
+    ) {
+      // Its tickets are being refunded, so nobody would hold one.
+      return NextResponse.json(
+        { success: false, error: { message: 'A canceled party cannot be brought back' } },
+        { status: 400 }
+      );
+    }
+
+    if (validatedData.status === 'CANCELLED' && existingStream.startedAt) {
+      // Canceling refunds every ticket, and this party did happen.
+      return NextResponse.json(
+        { success: false, error: { message: 'This party already started. End it instead.' } },
+        { status: 400 }
+      );
+    }
+
     const priceError = ticketPriceError(
       validatedData.requiresPayment ?? existingStream.requiresPayment,
       validatedData.paymentAmount ?? existingStream.paymentAmount
@@ -214,6 +235,10 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ strea
       },
       data: updateData,
     });
+
+    if (validatedData.status === 'CANCELLED') {
+      after(() => refundCanceledTickets(params.streamId));
+    }
 
     logger.info('Livestream updated', {
       streamId: params.streamId,
