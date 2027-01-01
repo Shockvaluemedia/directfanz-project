@@ -6,7 +6,7 @@ import { z } from 'zod';
 
 const optimizeRequestSchema = z.object({
   filePath: z.string().min(1, 'File path is required'),
-  contentType: z.enum(['IMAGE', 'VIDEO', 'AUDIO']),
+  contentType: z.string().pipe(z.enum(['IMAGE', 'VIDEO', 'AUDIO'])),
   strategy: z.enum(['auto', 'aggressive', 'balanced', 'quality', 'mobile', 'streaming']).optional(),
   targetDevice: z.enum(['mobile', 'tablet', 'desktop', 'tv']).optional(),
   targetConnection: z.enum(['2g', '3g', '4g', '5g', 'wifi']).optional(),
@@ -122,7 +122,7 @@ export async function POST(request: NextRequest) {
       let errorMessage = 'Validation error';
       
       // Check for specific enum validation errors first
-      const enumError = error.errors.find(err => err.code === 'invalid_enum_value');
+      const enumError = error.issues.find(err => err.code === 'invalid_value');
       if (enumError) {
         const field = enumError.path[0];
         if (field === 'strategy') {
@@ -134,11 +134,11 @@ export async function POST(request: NextRequest) {
         } else if (field === 'targetConnection') {
           errorMessage = 'Invalid targetConnection: ' + enumError.message;
         } else {
-          errorMessage = `Invalid ${field}: ${enumError.message}`;
+          errorMessage = `Invalid ${String(field)}: ${enumError.message}`;
         }
       } else {
         // Fall back to other error types
-        const firstError = error.errors[0];
+        const firstError = error.issues[0];
         
         if (firstError.path.includes('filePath') || firstError.path.includes('contentType')) {
           errorMessage = 'Missing required fields: filePath and contentType are required';

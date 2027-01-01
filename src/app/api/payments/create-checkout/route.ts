@@ -1,3 +1,5 @@
+import { mayUseAccount } from '@/lib/account-status';
+import { feeRateFor } from '@/lib/artist-plan';
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
@@ -31,7 +33,7 @@ export async function POST(request: NextRequest) {
       where: { id: session.user.id },
     });
 
-    if (!user || user.role !== 'FAN') {
+    if (!user || user.role !== 'FAN' || !mayUseAccount(user.status)) {
       return NextResponse.json({ error: 'Only fans can create subscriptions' }, { status: 403 });
     }
 
@@ -51,7 +53,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Tier not found' }, { status: 404 });
     }
 
-    if (!tier.isActive) {
+    // A closed artist's session can turn a tier back on for a few minutes.
+    if (!tier.isActive || !mayUseAccount(tier.users.status)) {
       return NextResponse.json({ error: 'Tier is not active' }, { status: 400 });
     }
 
@@ -100,7 +103,7 @@ export async function POST(request: NextRequest) {
     // Create checkout session
     const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
     const successUrl = `${baseUrl}/dashboard/fan/subscriptions?success=true&session_id={CHECKOUT_SESSION_ID}`;
-    const cancelUrl = `${baseUrl}/artist/${tier.artistId}?canceled=true`;
+    const cancelUrl = `${baseUrl}/membership/${tier.artistId}?tier=${tier.id}&canceled=true`;
 
     const metadata = {
       fanId: user.id,
@@ -115,7 +118,8 @@ export async function POST(request: NextRequest) {
       stripeAccountId,
       successUrl,
       cancelUrl,
-      metadata
+      metadata,
+      feeRateFor(tier.users.artists)
     );
 
     return NextResponse.json({
@@ -126,7 +130,7 @@ export async function POST(request: NextRequest) {
 
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { error: 'Invalid request data', details: error.errors },
+        { error: 'Invalid request data', details: error.issues },
         { status: 400 }
       );
     }

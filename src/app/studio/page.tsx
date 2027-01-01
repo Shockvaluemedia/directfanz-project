@@ -1,5 +1,6 @@
-import LiveStreamStudio from '@/components/streaming/LiveStreamStudio';
+import { redirect } from 'next/navigation';
 
-export default function StudioPage() {
-  return <LiveStreamStudio />;
+// Going live starts from the artist's listening parties.
+export default function Page() {
+  redirect('/dashboard/artist/livestreams');
 }

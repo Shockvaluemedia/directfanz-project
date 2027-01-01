@@ -25,21 +25,19 @@ subscription-based exclusive content access.
 | Styling        | Tailwind CSS                                            |
 | Database       | PostgreSQL via Prisma ORM                              |
 | Cache / limits | Redis (`ioredis`; e.g. Upstash)                        |
-| Object storage | Configured object storage — S3 / Blob (`@vercel/blob` is wired) |
+| Object storage | Private S3 bucket with short-lived signed links          |
 | Payments       | Stripe                                                  |
 | Email          | SendGrid (`@sendgrid/mail`)                             |
 | Auth           | NextAuth.js (JWT sessions)                              |
 | Build gate     | CI — `.github/workflows/ci-cd.yml`                      |
 | Hosting        | Not settled in this repo — see the deployment note below |
 
-> The repo carries deployment config for **both** an AWS/ECS/Docker/Terraform
-> stack and a Vercel setup, left over from earlier iterations. Neither is
-> confirmed as the current deploy target here, so treat both as history until a
-> target is chosen; do not read either as "the supported path". The one enforced
-> build gate is CI (`.github/workflows/ci-cd.yml`). Application code currently
-> wires `@vercel/blob` for object storage and `next.config.js` whitelists
-> `*.public.blob.vercel-storage.com`; swap these for your chosen object store
-> (S3 / Blob) at deploy time.
+> The target is AWS, but nothing is provisioned yet. The AWS/ECS/Docker/Terraform
+> files in the repo are from earlier iterations, so treat them as history until
+> the AWS setup is confirmed. Vercel was only an initial setup and its config
+> has been removed. The one enforced
+> build gate is CI (`.github/workflows/ci-cd.yml`). Media is stored in a
+> private S3 bucket (`src/lib/storage/`).
 
 ## Local development
 
@@ -82,8 +80,8 @@ STRIPE_SECRET_KEY="sk_..."
 STRIPE_PUBLISHABLE_KEY="pk_..."
 STRIPE_WEBHOOK_SECRET="whsec_..."
 
-# Object storage (S3 / Blob / configured object storage)
-BLOB_READ_WRITE_TOKEN="vercel_blob_rw_..."
+# Object storage (private S3 bucket; see .env.example for the full list)
+AWS_S3_BUCKET_NAME="your-bucket"
 
 # Cache / rate limiting (Redis; e.g. Upstash)
 REDIS_URL="rediss://..."
@@ -100,10 +98,11 @@ See [`.env.example`](./.env.example) for the full, provider-neutral list.
 
 ## Deployment
 
-The deployment target is **not settled in this repo** — it carries config for
-both a Vercel setup (`vercel.json`, `.github/workflows/vercel-deploy.yml`) and an
-AWS/ECS/Docker/Terraform setup from earlier iterations. Pick and confirm one
-before launch; don't treat either as the supported path yet. What *is*
+The deployment target is **AWS**, but nothing is provisioned yet. The repo
+carries AWS/ECS/Docker/Terraform config from earlier iterations; confirm it
+before launch rather than treating it as the supported path. Vercel was only an
+initial setup: `vercel.json`, its deploy workflow and Vercel Blob support have
+been removed. What *is*
 authoritative here is the build gate: CI (`.github/workflows/ci-cd.yml`) runs
 typecheck, lint, tests, the critical `npm audit` gate, and the production build
 on every push/PR to `integration-testing` and `main`.
@@ -112,8 +111,7 @@ Whatever target you choose, before directing traffic:
 
 1. Set every required environment variable (see above) in the host's secret
    store — never commit real secrets.
-2. Provision **object storage** (S3 or Blob) and set `BLOB_READ_WRITE_TOKEN`
-   (or the equivalent S3 config).
+2. Provision the **S3 bucket** and set the S3 variables from `.env.example`.
 3. Provision **Redis** (e.g. Upstash) → `REDIS_URL` for rate limiting / cache.
 4. Configure the **Stripe webhook** to point at
    `https://your-domain.com/api/payments/webhooks` and set `STRIPE_WEBHOOK_SECRET`.
@@ -129,9 +127,9 @@ directing traffic.
 - [`NEXT_STEPS.md`](./NEXT_STEPS.md) — action plan and roadmap
 - [`.env.example`](./.env.example) — the full environment-variable list
 
-Older `DEPLOYMENT_*.md` / `AWS_*.md` / Docker guides, and the Vercel-specific
-[`VERCEL_ENV_CHECKLIST.md`](./VERCEL_ENV_CHECKLIST.md), are historical and may
-contradict the above; they are pending archival.
+Older `DEPLOYMENT_*.md` / `AWS_*.md` / Docker guides, and any doc that names
+Vercel as the platform, are historical and may contradict the above; they are
+pending archival.
 
 ## Contributing
 

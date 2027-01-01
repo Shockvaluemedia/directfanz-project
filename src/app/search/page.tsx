@@ -1,10 +1,6 @@
-import AdvancedSearchEngine from '@/components/search/AdvancedSearchEngine';
+import { redirect } from 'next/navigation';
 
-export default function SearchPage() {
-  return <AdvancedSearchEngine />;
+// Kept for old links.
+export default function Page() {
+  redirect('/discover');
 }
-
-export const metadata = {
-  title: 'Search & Discovery - Direct Fan Platform',
-  description: 'Discover amazing artists and exclusive content on our platform',
-};

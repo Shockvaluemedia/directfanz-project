@@ -4,11 +4,14 @@ import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
+import { canViewStream, clientRecordingUrl, ticketPriceError } from '@/lib/stream-access';
+import { deletePartyChannel, hideIvsFields } from '@/lib/ivs';
+import { heldTickets } from '@/lib/artist-parties';
 
 const updateStreamSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().max(1000).optional(),
-  scheduledAt: z.string().datetime().optional(),
+  scheduledAt: z.string().datetime().nullable().optional(),
   isRecorded: z.boolean().optional(),
   tierIds: z.array(z.string()).optional(),
   isPublic: z.boolean().optional(),
@@ -76,10 +79,7 @@ export async function GET(request: NextRequest, props: { params: Promise<{ strea
     }
 
     // Check access permissions
-    const canView =
-      stream.isPublic ||
-      stream.artistId === session.user.id ||
-      (await checkStreamAccess(session.user.id, stream));
+    const canView = await canViewStream(session.user.id, stream);
 
     if (!canView) {
       return NextResponse.json(
@@ -91,8 +91,10 @@ export async function GET(request: NextRequest, props: { params: Promise<{ strea
     // Don't expose stream key to non-owners
     const responseStream = {
       ...stream,
+      ...hideIvsFields(stream, session.user.id),
       tierIds: JSON.parse(stream.tierIds),
       streamKey: stream.artistId === session.user.id ? stream.streamKey : undefined,
+      recordingUrl: clientRecordingUrl(stream, session.user.id),
       currentViewers: stream.stream_viewers,
       stats: {
         totalViewers: stream._count.stream_viewers,
@@ -154,6 +156,14 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ strea
     const body = await request.json();
     const validatedData = updateStreamSchema.parse(body);
 
+    const priceError = ticketPriceError(
+      validatedData.requiresPayment ?? existingStream.requiresPayment,
+      validatedData.paymentAmount ?? existingStream.paymentAmount
+    );
+    if (priceError) {
+      return NextResponse.json({ success: false, error: { message: priceError } }, { status: 400 });
+    }
+
     // Validate tier access if updating tiers
     if (validatedData.tierIds && validatedData.tierIds.length > 0) {
       const validTiers = await prisma.tiers.findMany({
@@ -172,12 +182,12 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ strea
       }
     }
 
-    const updateData: any = {};
+    const updateData: any = { updatedAt: new Date() };
 
     if (validatedData.title !== undefined) updateData.title = validatedData.title;
     if (validatedData.description !== undefined) updateData.description = validatedData.description;
     if (validatedData.scheduledAt !== undefined)
-      updateData.scheduledAt = new Date(validatedData.scheduledAt);
+      updateData.scheduledAt = validatedData.scheduledAt ? new Date(validatedData.scheduledAt) : null;
     if (validatedData.isRecorded !== undefined) updateData.isRecorded = validatedData.isRecorded;
     if (validatedData.tierIds !== undefined)
       updateData.tierIds = JSON.stringify(validatedData.tierIds);
@@ -223,7 +233,7 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ strea
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { success: false, error: { message: 'Invalid request data', details: error.errors } },
+        { success: false, error: { message: 'Invalid request data', details: error.issues } },
         { status: 400 }
       );
     }
@@ -279,11 +289,22 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ st
       );
     }
 
+    if (await prisma.purchases.findFirst({ where: heldTickets([params.streamId]) })) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: { message: 'Fans hold tickets to this party. Cancel it instead of deleting it.' },
+        },
+        { status: 409 }
+      );
+    }
+
     await prisma.live_streams.delete({
       where: {
         id: params.streamId,
       },
     });
+    await deletePartyChannel(existingStream.ivsChannelArn);
 
     logger.info('Livestream deleted', {
       streamId: params.streamId,
@@ -309,23 +330,4 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ st
       { status: 500 }
     );
   }
-}
-
-// Helper function to check stream access
-async function checkStreamAccess(userId: string, stream: any): Promise<boolean> {
-  if (stream.isPublic) return true;
-
-  const tierIds = JSON.parse(stream.tierIds);
-  if (tierIds.length === 0) return true;
-
-  // Check if user has subscription to any required tier
-  const hasAccess = await prisma.subscriptions.findFirst({
-    where: {
-      fanId: userId,
-      tierId: { in: tierIds },
-      status: 'ACTIVE',
-    },
-  });
-
-  return !!hasAccess;
 }

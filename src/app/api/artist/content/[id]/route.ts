@@ -2,16 +2,20 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
-import { deleteFile, extractKeyFromUrl } from '@/lib/s3';
+import { deleteFile } from '@/lib/s3';
+import { deleteUnlockedContent } from '@/lib/see/media-lock';
+import { asMediaPath, storageRefOwnershipError } from '@/lib/storage/refs';
 import { z } from 'zod';
+import { fileUrlField } from '@/lib/storage/validation';
 
 const updateContentSchema = z.object({
   title: z.string().min(1, 'Title is required').max(200, 'Title too long').optional(),
   description: z.string().optional(),
   tags: z.array(z.string()).optional(),
+  // Who can open it. Members-only content names the memberships that unlock it.
+  visibility: z.enum(['PUBLIC', 'PRIVATE', 'SUBSCRIBERS_ONLY']).optional(),
   tierIds: z.array(z.string()).optional(),
-  isPublic: z.boolean().optional(),
-  thumbnailUrl: z.string().url().optional(),
+  thumbnailUrl: fileUrlField().optional(),
 });
 
 export async function GET(request: NextRequest, props: { params: Promise<{ id: string }> }) {
@@ -91,6 +95,18 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
       );
     }
 
+    if (validatedData.visibility === 'SUBSCRIBERS_ONLY' && !validatedData.tierIds?.length) {
+      return NextResponse.json(
+        {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Choose at least one membership that unlocks this',
+          },
+        },
+        { status: 400 }
+      );
+    }
+
     // Verify that specified tiers belong to the artist
     if (validatedData.tierIds && validatedData.tierIds.length > 0) {
       const tierCount = await prisma.tiers.count({
@@ -114,19 +130,31 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
     }
 
     // Update content
-    const updateData: any = {};
+    const updateData: any = { updatedAt: new Date() };
 
     if (validatedData.title !== undefined) updateData.title = validatedData.title;
     if (validatedData.description !== undefined) updateData.description = validatedData.description;
-    if (validatedData.tags !== undefined) updateData.tags = validatedData.tags;
-    if (validatedData.isPublic !== undefined) updateData.isPublic = validatedData.isPublic;
-    if (validatedData.thumbnailUrl !== undefined)
-      updateData.thumbnailUrl = validatedData.thumbnailUrl;
+    if (validatedData.tags !== undefined) updateData.tags = JSON.stringify(validatedData.tags);
+    if (validatedData.visibility !== undefined) updateData.visibility = validatedData.visibility;
+    if (validatedData.thumbnailUrl !== undefined) {
+      const refError = storageRefOwnershipError(validatedData.thumbnailUrl, session.user.id);
+      if (refError) {
+        return NextResponse.json(
+          { error: { code: 'VALIDATION_ERROR', message: refError } },
+          { status: 400 }
+        );
+      }
+      updateData.thumbnailUrl = asMediaPath(validatedData.thumbnailUrl);
+    }
 
     // Handle tier updates
-    if (validatedData.tierIds !== undefined) {
+    const tierIds =
+      validatedData.visibility && validatedData.visibility !== 'SUBSCRIBERS_ONLY'
+        ? [] // A membership must not keep unlocking something made private.
+        : validatedData.tierIds;
+    if (tierIds !== undefined) {
       updateData.tiers = {
-        set: validatedData.tierIds.map(id => ({ id })),
+        set: tierIds.map(id => ({ id })),
       };
     }
 
@@ -156,7 +184,7 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
           error: {
             code: 'VALIDATION_ERROR',
             message: 'Invalid request data',
-            details: { errors: error.errors },
+            details: { errors: error.issues },
           },
         },
         { status: 400 }
@@ -197,25 +225,40 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ id
       );
     }
 
-    // Delete file from S3
-    try {
-      const fileKey = extractKeyFromUrl(existingContent.fileUrl);
-      await deleteFile(fileKey);
+    // The pilot media trigger rejects the row after the fact. Refuse, and keep the object,
+    // while a checkout can still insert an order against this drop.
+    const removed = await deleteUnlockedContent(params.id, { keepSold: true });
+    if (removed === 'locked') {
+      return NextResponse.json(
+        {
+          error: {
+            code: 'CONFLICT',
+            message: 'This recording is locked by a release order',
+          },
+        },
+        { status: 409 }
+      );
+    }
+    if (removed === 'sold') {
+      return NextResponse.json(
+        {
+          error: {
+            code: 'CONFLICT',
+            message: 'Fans have bought a drop with this in it, so it has to stay available to them',
+          },
+        },
+        { status: 409 }
+      );
+    }
 
-      // Delete thumbnail if exists
+    try {
+      await deleteFile(existingContent.fileUrl, session.user.id);
       if (existingContent.thumbnailUrl) {
-        const thumbnailKey = extractKeyFromUrl(existingContent.thumbnailUrl);
-        await deleteFile(thumbnailKey);
+        await deleteFile(existingContent.thumbnailUrl, session.user.id);
       }
     } catch (s3Error) {
       console.error('S3 deletion error:', s3Error);
-      // Continue with database deletion even if S3 deletion fails
     }
-
-    // Delete content from database
-    await prisma.content.delete({
-      where: { id: params.id },
-    });
 
     return NextResponse.json({
       success: true,

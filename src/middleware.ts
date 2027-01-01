@@ -11,10 +11,15 @@ import {
 import { addSecurityHeaders, detectSuspiciousActivity } from '@/lib/security';
 import { createRateLimitResponse } from '@/lib/error-handler';
 import { logger, generateRequestId } from '@/lib/logger';
-import { applySecurityHeaders } from '@/lib/security-headers';
+import {
+  applySecurityHeaders,
+  createCspNonce,
+  SecurityHeadersManager,
+} from '@/lib/security-headers';
 import { AdaptiveRateLimiter } from './lib/adaptive-rate-limiter';
 import { getToken } from 'next-auth/jwt';
 import { captureError } from '@/lib/sentry';
+import { parkedFeatureForPath } from '@/lib/parked-features';
 
 // Define adaptive rate limiters with different configurations
 const apiRateLimiter = new AdaptiveRateLimiter({
@@ -27,13 +32,17 @@ const apiRateLimiter = new AdaptiveRateLimiter({
   maxViolations: 3,
 });
 
+// Coarse per-instance flood guard for every /api/auth/ route, including the
+// session reads NextAuth makes on each page. Wrong-password limits and account
+// lockout are enforced with Redis where the password is checked
+// (src/lib/login-guard.ts), because this edge middleware can't reach Redis.
 const authRateLimiter = new AdaptiveRateLimiter({
   windowMs: 60 * 1000, // 1 minute
-  maxRequests: 100, // 100 requests per minute (increased for testing)
-  adaptiveRateLimiting: false, // Disabled for testing
-  burstProtection: false, // Disabled for testing
-  blockDuration: 60000, // 1 minute
-  maxViolations: 10, // Higher threshold for testing
+  maxRequests: 60, // 60 requests per minute per IP
+  adaptiveRateLimiting: false, // Session polling would read as suspicious
+  burstProtection: false,
+  blockDuration: 5 * 60 * 1000, // 5 minutes
+  maxViolations: 5,
   skipIpRanges: ['127.0.0.1', '::1'], // Skip localhost
 });
 
@@ -44,6 +53,22 @@ const contentRateLimiter = new AdaptiveRateLimiter({
   burstProtection: true,
   blockDuration: 600000, // 10 minutes
   maxViolations: 3,
+});
+
+// Media playback issues many small Range requests (seeking, chunked loading at
+// 4 MiB per request), which any burst-detecting limiter would flag and then
+// block the IP for every /api route. Stream/download are already gated by
+// session + subscription checks on each request, so they get a dedicated,
+// generous limiter with burst and adaptive behaviour off.
+// Media loads (playback chunks, images on busy pages) get the roomier media limit.
+const MEDIA_ROUTE = /^\/api\/(content\/[^/]+\/(stream|download|thumbnail)$|media\/)/;
+const mediaRateLimiter = new AdaptiveRateLimiter({
+  windowMs: 60 * 1000, // 1 minute
+  maxRequests: 600, // ~10 chunk requests per second
+  adaptiveRateLimiting: false,
+  burstProtection: false,
+  blockDuration: 60000, // 1 minute
+  maxViolations: 10,
 });
 
 export async function middleware(request: NextRequest) {
@@ -60,6 +85,15 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // Parked features (see src/lib/parked-features.ts) answer as if they did not exist.
+  if (parkedFeatureForPath(url)) {
+    const response = url.startsWith('/api/')
+      ? NextResponse.json({ error: 'Not found' }, { status: 404 })
+      : new NextResponse('Not found', { status: 404 });
+    applySecurityHeaders(response);
+    return response;
+  }
+
   // For non-API routes, gate protected pages and apply browser security headers.
   if (!url.startsWith('/api/')) {
     // Server-side auth gate: redirect unauthenticated users away from protected
@@ -70,11 +104,9 @@ export async function middleware(request: NextRequest) {
     // full role authorization still happens in the pages and API routes.
     const PROTECTED_PAGE_PREFIXES = [
       '/dashboard',
-      '/profile',
       '/messages',
-      '/studio',
-      '/upload',
       '/settings',
+      '/admin',
     ];
     const isProtectedPage = PROTECTED_PAGE_PREFIXES.some(
       p => url === p || url.startsWith(p + '/')
@@ -93,9 +125,17 @@ export async function middleware(request: NextRequest) {
       }
     }
 
-    const response = NextResponse.next();
-    // Apply browser-specific security headers
-    applySecurityHeaders(response);
+    // Next.js reads the nonce from the request's CSP header and stamps it on
+    // the scripts it renders; the root layout reads headers so every page
+    // renders per request with its own nonce.
+    const nonce = createCspNonce();
+    const pageHeaders = new Headers(request.headers);
+    pageHeaders.set('x-nonce', nonce);
+    pageHeaders.set('Content-Security-Policy', SecurityHeadersManager.getCSPHeader(nonce));
+    const response = NextResponse.next({ request: { headers: pageHeaders } });
+    // Apply browser-specific security headers (camera and mic only on the
+    // listening party broadcast page)
+    applySecurityHeaders(response, request.nextUrl.pathname, nonce);
     return response;
   }
 
@@ -179,6 +219,8 @@ export async function middleware(request: NextRequest) {
 
   if (url.startsWith('/api/auth/')) {
     rateLimitResult = authRateLimiter.checkRequest(request);
+  } else if (MEDIA_ROUTE.test(url)) {
+    rateLimitResult = mediaRateLimiter.checkRequest(request);
   } else if (url.startsWith('/api/content/')) {
     rateLimitResult = contentRateLimiter.checkRequest(request);
   } else {

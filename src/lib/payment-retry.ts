@@ -56,7 +56,7 @@ export async function createPaymentFailure(
       // Update subscription status
       await prisma.subscriptions.update({
         where: { id: subscriptionId },
-        data: { status: 'PAST_DUE' },
+        data: { status: 'PAST_DUE', updatedAt: new Date() },
       });
 
       return newFailure;
@@ -181,7 +181,7 @@ export async function retryPayment(paymentFailureId: string): Promise<RetryResul
 
         await prisma.subscriptions.update({
           where: { id: failure.subscriptionId },
-          data: { status: 'CANCELED' },
+          data: { status: 'CANCELED', updatedAt: new Date() },
         });
 
         await prisma.payment_failures.update({

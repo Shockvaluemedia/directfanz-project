@@ -1,19 +1,38 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { headers } from 'next/headers';
-import { stripe } from '@/lib/stripe';
+import { PLATFORM_FEE_RATE } from '@/lib/stripe';
 import { prisma } from '@/lib/prisma';
 import { sendEmail } from '@/lib/notifications';
+import {
+  claimWebhookEvent,
+  markWebhookEventFailed,
+  markWebhookEventProcessed,
+} from '@/lib/stripe-webhook-idempotency';
+import {
+  handlePurchaseChargeRefunded,
+  handlePurchaseCheckoutExpired,
+  handlePurchaseCheckoutFailed,
+  handlePurchaseCheckoutPaid,
+  isPurchaseCheckoutSession,
+} from '@/lib/purchases';
+import { emitMarketingEvent } from '@/lib/marketing-events';
+import { isStripeWebhookConfigured, verifyStripeWebhook } from '@/lib/stripe-webhook-verify';
 import Stripe from 'stripe';
 import crypto from 'crypto';
 
-const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || '';
-
-
+/**
+ * Stripe webhook endpoint for both the platform endpoint
+ * (STRIPE_WEBHOOK_SECRET) and the Connect endpoint
+ * (STRIPE_CONNECT_WEBHOOK_SECRET). Payments are direct charges on the
+ * artist's connected account, so checkout, charge, invoice and subscription
+ * events reach us from the Connect endpoint with `event.account` set; every
+ * handler then checks the record belongs to that connected account.
+ */
 export async function POST(request: NextRequest) {
-  if (!process.env.STRIPE_WEBHOOK_SECRET) {
+  if (!isStripeWebhookConfigured()) {
     return NextResponse.json({ error: 'Stripe webhook not configured' }, { status: 500 });
   }
-  
+
   try {
     const body = await request.text();
     const headersList = await headers();
@@ -23,39 +42,42 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Missing stripe-signature header' }, { status: 400 });
     }
 
-    let event: Stripe.Event;
-
-    try {
-      event = stripe.webhooks.constructEvent(body, signature, webhookSecret!);
-    } catch {
+    const verified = verifyStripeWebhook(body, signature);
+    if (!verified) {
       return NextResponse.json({ error: 'Invalid signature' }, { status: 400 });
     }
 
-    // Handle the event
-    switch (event.type) {
-      case 'checkout.session.completed':
-        await handleCheckoutSessionCompleted(event.data.object as Stripe.Checkout.Session);
-        break;
+    const { event, source } = verified;
+    const connectedAccountId = event.account ?? null;
 
-      case 'invoice.payment_succeeded':
-        await handleInvoicePaymentSucceeded(event.data.object as Stripe.Invoice);
-        break;
-
-      case 'invoice.payment_failed':
-        await handleInvoicePaymentFailed(event.data.object as Stripe.Invoice);
-        break;
-
-      case 'customer.subscription.updated':
-        await handleSubscriptionUpdated(event.data.object as Stripe.Subscription);
-        break;
-
-      case 'customer.subscription.deleted':
-        await handleSubscriptionDeleted(event.data.object as Stripe.Subscription);
-        break;
-
-      default:
-        break;
+    if (source === 'connect' && !connectedAccountId) {
+      // A Connect endpoint only ever sends connected-account events.
+      return NextResponse.json({ error: 'Connect event without an account' }, { status: 400 });
     }
+
+    // Never apply the same Stripe event twice (Stripe delivers at least once).
+    const claim = await claimWebhookEvent(event.id, event.type);
+
+    if (claim === 'duplicate') {
+      return NextResponse.json({ received: true, duplicate: true });
+    }
+
+    if (claim === 'in_progress') {
+      // Another delivery of this event is being handled right now. A non-2xx
+      // makes Stripe retry later, by which time it is PROCESSED or FAILED.
+      return NextResponse.json({ error: 'Event is already being processed' }, { status: 409 });
+    }
+
+    try {
+      await dispatchEvent(event, connectedAccountId);
+    } catch (error) {
+      await markWebhookEventFailed(event.id, error).catch(markError =>
+        console.error('Failed to record webhook failure:', markError)
+      );
+      throw error;
+    }
+
+    await markWebhookEventProcessed(event.id);
 
     return NextResponse.json({ received: true });
   } catch (error) {
@@ -66,13 +88,144 @@ export async function POST(request: NextRequest) {
   }
 }
 
-async function handleCheckoutSessionCompleted(session: Stripe.Checkout.Session) {
+/** When Stripe created the event, not when this process handled the delivery. */
+function stripeEventTime(event: Stripe.Event): Date {
+  if (!Number.isInteger(event.created) || event.created <= 0) {
+    throw new Error('Stripe event is missing its created timestamp');
+  }
+  return new Date(event.created * 1000);
+}
+
+async function dispatchEvent(event: Stripe.Event, connectedAccountId: string | null) {
+  switch (event.type) {
+    case 'checkout.session.completed': {
+      const session = event.data.object as Stripe.Checkout.Session;
+      if (isPurchaseCheckoutSession(session)) {
+        await handlePurchaseCheckoutPaid(session, connectedAccountId, stripeEventTime(event));
+      } else if (session.mode !== 'payment') {
+        // Subscription checkout. A payment-mode session that isn't one of our
+        // purchases must never create a subscription.
+        await handleCheckoutSessionCompleted(session, connectedAccountId);
+      }
+      break;
+    }
+
+    case 'checkout.session.async_payment_succeeded': {
+      const session = event.data.object as Stripe.Checkout.Session;
+      if (isPurchaseCheckoutSession(session)) {
+        await handlePurchaseCheckoutPaid(session, connectedAccountId, stripeEventTime(event));
+      }
+      break;
+    }
+
+    case 'checkout.session.async_payment_failed': {
+      const session = event.data.object as Stripe.Checkout.Session;
+      if (isPurchaseCheckoutSession(session)) {
+        await handlePurchaseCheckoutFailed(session, connectedAccountId);
+      }
+      break;
+    }
+
+    case 'checkout.session.expired': {
+      const session = event.data.object as Stripe.Checkout.Session;
+      if (isPurchaseCheckoutSession(session)) {
+        await handlePurchaseCheckoutExpired(session, connectedAccountId);
+      }
+      break;
+    }
+
+    case 'charge.refunded':
+      await handlePurchaseChargeRefunded(event.data.object as Stripe.Charge, connectedAccountId);
+      break;
+
+    case 'account.updated':
+      await handleConnectedAccountUpdated(event.data.object as Stripe.Account, connectedAccountId);
+      break;
+
+    case 'account.application.deauthorized':
+      if (connectedAccountId) {
+        await handleConnectedAccountDeauthorized(connectedAccountId);
+      }
+      break;
+
+    case 'invoice.payment_succeeded':
+      await handleInvoicePaymentSucceeded(event.data.object as Stripe.Invoice);
+      break;
+
+    case 'invoice.payment_failed':
+      await handleInvoicePaymentFailed(event.data.object as Stripe.Invoice);
+      break;
+
+    case 'customer.subscription.updated':
+      await handleSubscriptionUpdated(event.data.object as Stripe.Subscription);
+      break;
+
+    case 'customer.subscription.deleted':
+      await handleSubscriptionDeleted(event.data.object as Stripe.Subscription);
+      break;
+
+    default:
+      break;
+  }
+}
+
+/**
+ * account.updated on a connected account: keep the seller's "can take
+ * payments" flag in step with Stripe, so checkout opens as soon as onboarding
+ * finishes and closes if Stripe disables charges.
+ */
+async function handleConnectedAccountUpdated(
+  account: Stripe.Account,
+  connectedAccountId: string | null
+) {
+  const accountId = connectedAccountId ?? account.id;
+  if (!accountId || account.id !== accountId) {
+    console.error('account.updated for an account other than the one that sent it; ignoring');
+    return;
+  }
+  const onboarded = Boolean(account.details_submitted && account.charges_enabled);
+  const change = {
+    where: { stripeAccountId: accountId, isStripeOnboarded: !onboarded },
+    data: { isStripeOnboarded: onboarded },
+  };
+  await prisma.artists.updateMany(change);
+  await prisma.companies.updateMany(change);
+}
+
+/** The artist or company disconnected their account from the platform: stop selling. */
+async function handleConnectedAccountDeauthorized(connectedAccountId: string) {
+  const change = {
+    where: { stripeAccountId: connectedAccountId },
+    data: { isStripeOnboarded: false },
+  };
+  await prisma.artists.updateMany(change);
+  await prisma.companies.updateMany(change);
+}
+
+async function handleCheckoutSessionCompleted(
+  session: Stripe.Checkout.Session,
+  connectedAccountId: string | null
+) {
   try {
     if (!session.metadata) {
       return;
     }
 
     const { fanId, artistId, tierId, amount } = session.metadata;
+
+    if (connectedAccountId) {
+      // The session ran on a connected account: it must be that artist's.
+      const artist = await prisma.artists.findUnique({
+        where: { userId: artistId },
+        select: { stripeAccountId: true },
+      });
+      if (!artist || artist.stripeAccountId !== connectedAccountId) {
+        console.error(
+          `Subscription checkout ${session.id} came from an account that is not artist ${artistId}'s; ignoring`
+        );
+        return;
+      }
+    }
     const subscriptionId = session.subscription as string;
 
     // A fan may re-subscribe to a tier they previously cancelled. The
@@ -140,6 +293,15 @@ async function handleCheckoutSessionCompleted(session: Stripe.Checkout.Session) 
       });
     }
 
+    if (isNewActiveSubscriber) {
+      await emitMarketingEvent({
+        type: 'membership.started',
+        artistId,
+        fanId,
+        data: { tierId, amount, subscriptionId },
+      });
+    }
+
     // Send welcome notification to fan
     const [fan, artist, tier] = await Promise.all([
       prisma.users.findUnique({ where: { id: fanId } }),
@@ -160,12 +322,39 @@ async function handleCheckoutSessionCompleted(session: Stripe.Checkout.Session) 
         text: `Thank you for subscribing!\n\nYou are now subscribed to ${artist.displayName}'s ${tier.name} tier.\n\nYou now have access to exclusive content from ${artist.displayName}.\n\nVisit ${artist.displayName}'s page: ${process.env.NEXT_PUBLIC_APP_URL}/artist/${artistId}`,
       });
     }
-
   } catch (error) {
     // Re-throw so POST returns a non-2xx and Stripe retries the delivery.
     console.error('checkout.session.completed handler failed:', error);
     throw error;
   }
+}
+
+async function recordPaidInvoice(invoice: Stripe.Invoice, subscriptionId: string) {
+  const now = new Date();
+  const paidAtSeconds = invoice.status_transitions?.paid_at;
+  const paidAt = paidAtSeconds ? new Date(paidAtSeconds * 1000) : now;
+  const amount = invoice.amount_paid / 100;
+  const items = (invoice.lines?.data ?? []).map(line => ({
+    description: line.description ?? null,
+    amount: line.amount / 100,
+  }));
+  await prisma.invoices.upsert({
+    where: { stripeInvoiceId: invoice.id },
+    create: {
+      id: crypto.randomUUID(),
+      subscriptionId,
+      stripeInvoiceId: invoice.id,
+      amount,
+      status: 'PAID',
+      dueDate: invoice.due_date ? new Date(invoice.due_date * 1000) : paidAt,
+      paidAt,
+      periodStart: new Date(invoice.period_start * 1000),
+      periodEnd: new Date(invoice.period_end * 1000),
+      items,
+      updatedAt: now,
+    },
+    update: { amount, status: 'PAID', paidAt, updatedAt: now },
+  });
 }
 
 async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
@@ -191,9 +380,20 @@ async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
         },
       });
 
+      // Record the paid invoice so revenue reports (src/lib/audience-analytics.ts)
+      // see subscription payments. Upsert on the Stripe invoice id keeps it
+      // idempotent, and it runs before the earnings increment so a failure here
+      // retries the event without double-counting earnings.
+      await recordPaidInvoice(invoice, subscription.id);
+
       // Update artist earnings
       const amount = invoice.amount_paid / 100; // Convert from cents
-      const platformFee = amount * 0.05; // 5% platform fee
+      // The fee Stripe took. A subscription keeps the rate it was started with, which can
+      // differ from the artist's plan today.
+      const platformFee =
+        invoice.application_fee_amount != null
+          ? invoice.application_fee_amount / 100
+          : amount * PLATFORM_FEE_RATE;
       const artistEarnings = amount - platformFee;
 
       await prisma.artists.update({
@@ -204,7 +404,6 @@ async function handleInvoicePaymentSucceeded(invoice: Stripe.Invoice) {
           },
         },
       });
-
     }
   } catch (error) {
     console.error('invoice.payment_succeeded handler failed:', error);
@@ -236,7 +435,7 @@ async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
     if (subscription) {
       await prisma.subscriptions.update({
         where: { id: subscription.id },
-        data: { status: 'PAST_DUE' },
+        data: { status: 'PAST_DUE', updatedAt: new Date() },
       });
 
       // Create a payment failure record for tracking
@@ -283,7 +482,6 @@ async function handleInvoicePaymentFailed(invoice: Stripe.Invoice) {
             `Manage your subscriptions: ${process.env.NEXT_PUBLIC_APP_URL}/dashboard/fan/subscriptions`,
         });
       }
-
     }
   } catch (error) {
     console.error('invoice.payment_failed handler failed:', error);
@@ -304,9 +502,9 @@ async function handleSubscriptionUpdated(subscription: Stripe.Subscription) {
           status: subscription.status.toUpperCase() as any,
           currentPeriodStart: new Date(subscription.current_period_start * 1000),
           currentPeriodEnd: new Date(subscription.current_period_end * 1000),
+          updatedAt: new Date(),
         },
       });
-
     }
   } catch (error) {
     console.error('customer.subscription.updated handler failed:', error);
@@ -324,7 +522,7 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription) {
       // Update subscription status
       await prisma.subscriptions.update({
         where: { id: subscriptionRecord.id },
-        data: { status: 'CANCELED' },
+        data: { status: 'CANCELED', updatedAt: new Date() },
       });
 
       // Decrement tier subscriber count
@@ -347,6 +545,14 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription) {
         },
       });
 
+      if (subscriptionRecord.status !== 'CANCELED') {
+        await emitMarketingEvent({
+          type: 'membership.cancelled',
+          artistId: subscriptionRecord.artistId,
+          fanId: subscriptionRecord.fanId,
+          data: { tierId: subscriptionRecord.tierId, subscriptionId: subscription.id },
+        });
+      }
     }
   } catch (error) {
     console.error('customer.subscription.deleted handler failed:', error);

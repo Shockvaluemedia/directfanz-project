@@ -4,11 +4,13 @@ import { authOptions } from '@/lib/auth';
 import { GDPRComplianceService } from '@/lib/legal-compliance';
 import { z } from 'zod';
 
+// Deletion has its own route, /api/user/gdpr/delete, with 30 days to change your mind.
 const gdprRequestSchema = z.object({
-  type: z.enum(['DATA_EXPORT', 'DATA_DELETION', 'DATA_PORTABILITY', 'DATA_RECTIFICATION'], {
-    required_error: 'Request type is required',
-    invalid_type_error:
-      'Invalid request type. Must be one of: DATA_EXPORT, DATA_DELETION, DATA_PORTABILITY, DATA_RECTIFICATION',
+  type: z.enum(['DATA_EXPORT', 'DATA_PORTABILITY', 'DATA_RECTIFICATION'], {
+    error: issue =>
+      issue.input === undefined
+        ? 'Request type is required'
+        : 'Invalid request type. Must be one of: DATA_EXPORT, DATA_PORTABILITY, DATA_RECTIFICATION',
   }),
   reason: z.string().max(1000).optional(),
 });
@@ -33,7 +35,7 @@ export async function POST(request: NextRequest) {
         {
           success: false,
           error: 'Validation failed',
-          details: parsed.error.errors.map(e => ({
+          details: parsed.error.issues.map(e => ({
             field: e.path.join('.'),
             message: e.message,
           })),

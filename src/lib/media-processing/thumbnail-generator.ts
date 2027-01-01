@@ -11,7 +11,7 @@
  */
 
 import ffmpeg from 'fluent-ffmpeg';
-import sharp from 'sharp';
+import sharp, { type OverlayOptions } from 'sharp';
 import path from 'path';
 import fs from 'fs/promises';
 import { v4 as uuidv4 } from 'uuid';
@@ -434,7 +434,7 @@ export class ThumbnailGenerator {
 
     if (!width || !height) return;
 
-    let composite: sharp.OverlayOptions[] = [];
+    let composite: OverlayOptions[] = [];
 
     // Add text watermark
     if (watermark.text) {
@@ -625,7 +625,7 @@ export class ThumbnailGenerator {
       },
     });
 
-    const composite: sharp.OverlayOptions[] = [];
+    const composite: OverlayOptions[] = [];
     const frames = await fs.readdir(framesDir);
 
     for (let i = 0; i < Math.min(frames.length, columns * rows); i++) {

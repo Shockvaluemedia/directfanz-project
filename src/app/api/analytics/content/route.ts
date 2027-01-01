@@ -2,17 +2,19 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
+import { checkContentAccess } from '@/lib/content-access';
 import { logger } from '@/lib/logger';
 import crypto from 'crypto';
 
 const trackViewSchema = z.object({
-  contentId: z.string().cuid(),
+  contentId: idSchema,
   duration: z.number().min(0).optional(), // How long the user viewed/listened (seconds)
   percentage: z.number().min(0).max(100).optional(), // Percentage of content consumed
 });
 
 const analyticsQuerySchema = z.object({
-  contentId: z.string().cuid().optional(),
+  contentId: idSchema.optional(),
   startDate: z.string().optional(),
   endDate: z.string().optional(),
   period: z.enum(['day', 'week', 'month', 'year']).optional().default('month'),
@@ -32,10 +34,6 @@ export async function POST(request: NextRequest) {
           id: true,
           artistId: true,
           type: true,
-          visibility: true,
-          tiers: {
-            select: { id: true },
-          },
         },
       });
 
@@ -43,26 +41,9 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Content not found' }, { status: 404 });
       }
 
-      // Check access permissions
-      let hasAccess = false;
-
-      if (content.visibility === 'PUBLIC') {
-        hasAccess = true;
-      } else if (req.user.role === 'ARTIST' && content.artistId === req.user.id) {
-        hasAccess = true; // Artist viewing their own content
-      } else if (req.user.role === 'FAN' && content.tiers.length > 0) {
-        // Check if fan has subscription to any of the content's tiers
-        const subscriptions = await prisma.subscriptions.findMany({
-          where: {
-            fanId: req.user.id,
-            status: 'ACTIVE',
-            tierId: { in: content.tiers.map(t => t.id) },
-          },
-        });
-        hasAccess = subscriptions.length > 0;
-      }
-
-      if (!hasAccess) {
+      // The same rule the player uses, so purchases count as well as memberships.
+      const access = await checkContentAccess(req.user.id, contentId);
+      if (!access.hasAccess) {
         return NextResponse.json({ error: 'Access denied' }, { status: 403 });
       }
 
@@ -72,10 +53,11 @@ export async function POST(request: NextRequest) {
       }
 
       // Check if we already have a view record for this user/content today
+      // Days are UTC days, matching the analytics windows (src/lib/audience-analytics.ts).
       const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      today.setUTCHours(0, 0, 0, 0);
       const tomorrow = new Date(today);
-      tomorrow.setDate(tomorrow.getDate() + 1);
+      tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
 
       const existingView = await prisma.content_views.findFirst({
         where: {
@@ -116,17 +98,17 @@ export async function POST(request: NextRequest) {
           },
         });
 
-        // Increment unique views counter on content
+        // Increment unique views counter on content. totalViews is
+        // incremented once below for every view, first or not.
         await prisma.content.update({
           where: { id: contentId },
           data: {
             uniqueViews: { increment: 1 },
-            totalViews: { increment: 1 },
           },
         });
       }
 
-      // Always increment total views
+      // Always increment total views (exactly once per tracked view)
       await prisma.content.update({
         where: { id: contentId },
         data: {
@@ -149,7 +131,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             error: 'Invalid tracking data',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );
@@ -274,18 +256,17 @@ export async function GET(request: NextRequest) {
 
         // Views over time (grouped by day for the period)
         prisma.$queryRaw<Array<{ date: string; views: bigint; unique_viewers: bigint }>>`
-          SELECT 
-            DATE(cv.created_at) as date,
-            COUNT(*) as views,
-            COUNT(DISTINCT cv.viewer_id) as unique_viewers
-          FROM content_views cv
-          INNER JOIN content c ON cv.content_id = c.id
-          WHERE c.artist_id = ${req.user.id}
-            ${query.contentId ? `AND c.id = ${query.contentId}` : ''}
-            AND cv.created_at >= ${dateFilter.gte}
-            AND cv.created_at <= ${dateFilter.lte}
-          GROUP BY DATE(cv.created_at)
-          ORDER BY date ASC
+          SELECT DATE(cv."createdAt") AS date,
+                 SUM(cv."viewCount") AS views,
+                 COUNT(DISTINCT cv."viewerId") AS unique_viewers
+            FROM "content_views" cv
+            JOIN "content" c ON cv."contentId" = c."id"
+           WHERE c."artistId" = ${req.user.id}
+             AND (${query.contentId ?? null}::text IS NULL OR c."id" = ${query.contentId ?? null})
+             AND cv."createdAt" >= ${dateFilter.gte ?? new Date(0)}
+             AND cv."createdAt" <= ${dateFilter.lte ?? new Date()}
+           GROUP BY 1
+           ORDER BY 1 ASC
         `,
       ]);
 
@@ -358,7 +339,7 @@ export async function GET(request: NextRequest) {
         return NextResponse.json(
           {
             error: 'Invalid query parameters',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );

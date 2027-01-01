@@ -4,11 +4,10 @@ import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
+import { canViewStream } from '@/lib/stream-access';
 
 const sendMessageSchema = z.object({
-  message: z.string().min(1).max(500),
-  type: z.enum(['MESSAGE', 'JOIN', 'LEAVE', 'TIP', 'SYSTEM']).default('MESSAGE'),
-  senderName: z.string().min(1).max(50).optional(),
+  message: z.string().trim().min(1).max(500),
 });
 
 // GET /api/livestream/[streamId]/chat - Get chat messages
@@ -29,6 +28,8 @@ export async function GET(request: NextRequest, props: { params: Promise<{ strea
         artistId: true,
         isPublic: true,
         tierIds: true,
+        requiresPayment: true,
+        paymentAmount: true,
         status: true,
       },
     });
@@ -40,17 +41,12 @@ export async function GET(request: NextRequest, props: { params: Promise<{ strea
       );
     }
 
-    // Check access for non-public streams
-    if (!stream.isPublic && session?.user?.id) {
-      const hasAccess =
-        stream.artistId === session.user.id || (await checkStreamAccess(session.user.id, stream));
-
-      if (!hasAccess) {
-        return NextResponse.json(
-          { success: false, error: { message: 'Access denied' } },
-          { status: 403 }
-        );
-      }
+    // Signed-out readers only see free public streams; tickets are checked too.
+    if (!(await canViewStream(session?.user?.id, stream))) {
+      return NextResponse.json(
+        { success: false, error: { message: 'Access denied' } },
+        { status: 403 }
+      );
     }
 
     const where: any = {
@@ -105,6 +101,7 @@ export async function GET(request: NextRequest, props: { params: Promise<{ strea
     return NextResponse.json({
       success: true,
       data: {
+        status: stream.status,
         messages: formattedMessages,
         hasMore: messages.length === limit,
         cursor: messages.length > 0 ? messages[messages.length - 1].createdAt : null,
@@ -133,6 +130,12 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
   let session: any;
   try {
     session = await getServerSession(authOptions);
+    if (!session?.user?.id) {
+      return NextResponse.json(
+        { success: false, error: { message: 'Sign in to join the chat' } },
+        { status: 401 }
+      );
+    }
     const body = await request.json();
     const validatedData = sendMessageSchema.parse(body);
 
@@ -144,6 +147,8 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
         artistId: true,
         isPublic: true,
         tierIds: true,
+        requiresPayment: true,
+        paymentAmount: true,
         status: true,
       },
     });
@@ -162,27 +167,16 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
       );
     }
 
-    // Check access for non-public streams
-    if (!stream.isPublic && session?.user?.id) {
-      const hasAccess =
-        stream.artistId === session.user.id || (await checkStreamAccess(session.user.id, stream));
-
-      if (!hasAccess) {
-        return NextResponse.json(
-          { success: false, error: { message: 'Access denied' } },
-          { status: 403 }
-        );
-      }
+    if (!(await canViewStream(session.user.id, stream))) {
+      return NextResponse.json(
+        { success: false, error: { message: 'Access denied' } },
+        { status: 403 }
+      );
     }
 
-    // Determine sender info
-    let senderName = validatedData.senderName || 'Anonymous';
-    let senderId: string | null = null;
-
-    if (session?.user?.id) {
-      senderId = session.user.id;
-      senderName = session.user.displayName || session.user.name || 'User';
-    }
+    // Who is speaking always comes from the session, never from the request.
+    const senderId: string = session.user.id;
+    const senderName = session.user.displayName || session.user.name || 'User';
 
     // Rate limiting: Check if user sent too many messages recently
     if (senderId) {
@@ -199,7 +193,7 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
       if (recentMessages >= 5) {
         // Max 5 messages per 30 seconds
         return NextResponse.json(
-          { success: false, error: { message: 'Rate limit exceeded' } },
+          { success: false, error: { message: 'You are sending messages too fast. Wait a moment.' } },
           { status: 429 }
         );
       }
@@ -213,7 +207,7 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
         senderId,
         senderName,
         message: validatedData.message,
-        type: validatedData.type,
+        type: 'MESSAGE',
       } as any,
       include: {
         users: {
@@ -274,7 +268,7 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { success: false, error: { message: 'Invalid message data', details: error.errors } },
+        { success: false, error: { message: 'Invalid message data', details: error.issues } },
         { status: 400 }
       );
     }
@@ -293,23 +287,4 @@ export async function POST(request: NextRequest, props: { params: Promise<{ stre
       { status: 500 }
     );
   }
-}
-
-// Helper function to check stream access (same as in stream route)
-async function checkStreamAccess(userId: string, stream: any): Promise<boolean> {
-  if (stream.isPublic) return true;
-
-  const tierIds = JSON.parse(stream.tierIds || '[]');
-  if (tierIds.length === 0) return true;
-
-  // Check if user has subscription to any required tier
-  const hasAccess = await prisma.subscriptions.findFirst({
-    where: {
-      fanId: userId,
-      tierId: { in: tierIds },
-      status: 'ACTIVE',
-    },
-  });
-
-  return !!hasAccess;
 }

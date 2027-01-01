@@ -1,11 +1,15 @@
 import type { Metadata, Viewport } from 'next';
+import { headers } from 'next/headers';
+import { GeistSans } from 'geist/font/sans';
+import { GeistMono } from 'geist/font/mono';
 import './globals.css';
 import AuthSessionProvider from '@/components/providers/session-provider';
 import { WebSocketClientProvider } from '@/components/providers/WebSocketClientProvider';
+import { Toaster } from 'react-hot-toast';
 import { ToastProvider } from '@/components/ui/toast';
 // Temporarily disabled for debugging
 // import { generateCSP } from '@/lib/security'
-import GDPRConsent from '@/components/ui/gdpr-consent';
+import CookieNotice from '@/components/ui/cookie-notice';
 import StaticHeader from '@/components/navigation/StaticHeader';
 import StaticBreadcrumbs from '@/components/navigation/StaticBreadcrumbs';
 import ErrorBoundary from '@/components/ErrorBoundary';
@@ -14,8 +18,9 @@ import ErrorBoundary from '@/components/ErrorBoundary';
 // const csp = generateCSP();
 
 export const metadata: Metadata = {
-  title: 'DirectFanz - Empower Your Creative Journey',
-  description: 'The ultimate creator platform for building meaningful fan connections and monetizing your content. Join thousands of creators earning directly from their audience.',
+  title: 'DirectFanz: music and film, straight from the artist',
+  description:
+    'Buy drops, join listening parties and support artists directly with a monthly membership.',
   // Temporarily disabled security headers for debugging
   // other: {
   //   'Content-Security-Policy': csp,
@@ -31,13 +36,16 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   maximumScale: 5,
-  themeColor: '#ffffff',
+  themeColor: '#07070A',
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  // Reading request headers renders every page per request, so each response
+  // carries the CSP nonce that middleware generated (see src/middleware.ts).
+  await headers();
   return (
-    <html lang='en'>
-      <body className="font-sans">
+    <html lang='en' className={`${GeistSans.variable} ${GeistMono.variable}`}>
+      <body className='font-sans antialiased'>
         <AuthSessionProvider>
           <ToastProvider>
             <WebSocketClientProvider>
@@ -51,7 +59,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 </div>
               </ErrorBoundary>
             </WebSocketClientProvider>
-            <GDPRConsent />
+            <CookieNotice />
+            <Toaster position='top-center' />
           </ToastProvider>
         </AuthSessionProvider>
       </body>

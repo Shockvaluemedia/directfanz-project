@@ -5,15 +5,16 @@ import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
 import { z } from 'zod';
 import { SubmissionContentType, SubmissionStatus } from '@/lib/types/enums';
+import { fileUrlField } from '@/lib/storage/validation';
 
 // Validation schema for creating submissions
 const createSubmissionSchema = z.object({
   title: z.string().min(1).max(200),
   description: z.string().optional(),
   contentType: z.nativeEnum(SubmissionContentType),
-  contentUrl: z.string().url(),
-  thumbnailUrl: z.string().url().optional(),
-  metadata: z.record(z.any()).optional(),
+  contentUrl: fileUrlField(),
+  thumbnailUrl: fileUrlField().optional(),
+  metadata: z.record(z.string(), z.any()).optional(),
 });
 
 // GET /api/challenges/[challengeId]/submissions - List submissions for challenge
@@ -290,7 +291,7 @@ export async function POST(request: NextRequest, props: { params: Promise<{ chal
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { error: 'Validation error', details: error.errors },
+        { error: 'Validation error', details: error.issues },
         { status: 400 }
       );
     }

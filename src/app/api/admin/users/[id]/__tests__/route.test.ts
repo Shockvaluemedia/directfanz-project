@@ -35,7 +35,7 @@ describe('PATCH /api/admin/users/[id]', () => {
   beforeEach(() => {
     (getServerSession as jest.Mock).mockReset();
     (getServerSession as jest.Mock).mockResolvedValue(adminSession);
-    [prisma.users.findUnique, prisma.users.update, prisma.refresh_tokens.updateMany].forEach(fn =>
+    [prisma.users.findUnique, prisma.users.updateMany, prisma.refresh_tokens.updateMany].forEach(fn =>
       (fn as jest.Mock).mockReset()
     );
     // The first findUnique is the caller's database role re-check.
@@ -48,19 +48,19 @@ describe('PATCH /api/admin/users/[id]', () => {
     (prisma.users.findUnique as jest.Mock).mockReset().mockResolvedValueOnce({ role: 'FAN' });
     const response = await patch({ isBanned: true });
     expect(response.status).toBe(403);
-    expect(prisma.users.update).not.toHaveBeenCalled();
+    expect(prisma.users.updateMany).not.toHaveBeenCalled();
   });
 
   it('rejects a malformed body', async () => {
     const response = await patch({ isBanned: 'yes' });
     expect(response.status).toBe(400);
-    expect(prisma.users.update).not.toHaveBeenCalled();
+    expect(prisma.users.updateMany).not.toHaveBeenCalled();
   });
 
   it('refuses to ban the caller', async () => {
     const response = await patch({ isBanned: true }, 'admin-1');
     expect(response.status).toBe(400);
-    expect(prisma.users.update).not.toHaveBeenCalled();
+    expect(prisma.users.updateMany).not.toHaveBeenCalled();
   });
 
   it('returns 404 for an unknown user', async () => {
@@ -73,12 +73,12 @@ describe('PATCH /api/admin/users/[id]', () => {
     (prisma.users.findUnique as jest.Mock).mockResolvedValueOnce(fan({ role: 'ADMIN' }));
     const response = await patch({ isBanned: true });
     expect(response.status).toBe(403);
-    expect(prisma.users.update).not.toHaveBeenCalled();
+    expect(prisma.users.updateMany).not.toHaveBeenCalled();
   });
 
   it('bans: sets BANNED, revokes refresh tokens, and logs a high-severity event', async () => {
     (prisma.users.findUnique as jest.Mock).mockResolvedValueOnce(fan());
-    (prisma.users.update as jest.Mock).mockResolvedValue(fan({ status: 'BANNED' }));
+    (prisma.users.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
 
     const response = await patch({ isBanned: true });
     const data = await response.json();
@@ -92,8 +92,8 @@ describe('PATCH /api/admin/users/[id]', () => {
       status: 'BANNED',
       isBanned: true,
     });
-    expect(prisma.users.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 'u2' }, data: expect.objectContaining({ status: 'BANNED' }) })
+    expect(prisma.users.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'u2', status: { not: 'DELETED' } }, data: expect.objectContaining({ status: 'BANNED' }) })
     );
     expect(prisma.refresh_tokens.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -110,14 +110,14 @@ describe('PATCH /api/admin/users/[id]', () => {
 
   it('unbans: sets ACTIVE without touching refresh tokens', async () => {
     (prisma.users.findUnique as jest.Mock).mockResolvedValueOnce(fan({ status: 'BANNED' }));
-    (prisma.users.update as jest.Mock).mockResolvedValue(fan({ status: 'ACTIVE' }));
+    (prisma.users.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
 
     const response = await patch({ isBanned: false });
     const data = await response.json();
 
     expect(response.status).toBe(200);
     expect(data.user.isBanned).toBe(false);
-    expect(prisma.users.update).toHaveBeenCalledWith(
+    expect(prisma.users.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'ACTIVE' }) })
     );
     expect(prisma.refresh_tokens.updateMany).not.toHaveBeenCalled();

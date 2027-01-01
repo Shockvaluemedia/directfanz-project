@@ -15,7 +15,7 @@ describe('Notifications', () => {
       expect(DEFAULT_NOTIFICATION_PREFERENCES).toEqual({
         newContent: true,
         comments: true,
-        subscriptionUpdates: true,
+        billing: true,
       });
     });
   });

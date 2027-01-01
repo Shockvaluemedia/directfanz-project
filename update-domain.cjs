@@ -61,13 +61,11 @@ const filesToUpdate = [
   
   // Configuration files
   { file: 'next.config.js', type: 'config' },
-  { file: 'vercel.json', type: 'config' },
   
   // Documentation files
   { file: 'DEPLOYMENT.md', type: 'docs' },
   { file: 'DEPLOYMENT_CHECKLIST.md', type: 'docs' },
   { file: 'DOMAIN_SETUP_GUIDE.md', type: 'docs' },
-  { file: 'docs/vercel-deployment.md', type: 'docs' },
   { file: 'docs/aws-s3-setup.md', type: 'docs' },
   { file: 'docs/oauth-security-setup.md', type: 'docs' },
   

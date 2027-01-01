@@ -26,6 +26,9 @@ jest.mock('../prisma', () => ({
     tiers: {
       findMany: jest.fn(),
     },
+    purchases: {
+      findFirst: jest.fn(),
+    },
   },
 }));
 
@@ -40,9 +43,67 @@ jest.mock('jsonwebtoken', () => ({
   })),
 }));
 
+jest.mock('../see/eligibility', () => ({ releaseOnHold: jest.fn() }));
+const { releaseOnHold } = jest.requireMock('../see/eligibility') as { releaseOnHold: jest.Mock };
+
 describe('Content Access Control', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    releaseOnHold.mockResolvedValue(false);
+  });
+
+  describe('a sold S.E.E. release', () => {
+    const release = { releaseId: 'rel_1', tenantRef: 'ten_1' };
+    const content = {
+      id: 'content-1',
+      artistId: 'artist-1',
+      visibility: 'PRIVATE',
+      drop_content: [
+        { dropId: 'plain', drops: { seeRelease: null } },
+        { dropId: 'release', drops: { seeRelease: release } },
+      ],
+      tiers: [],
+    };
+    const setup = (row: object, purchase: object | null) => {
+      (prisma.content.findUnique as jest.Mock).mockResolvedValue(row);
+      (prisma.purchases.findFirst as jest.Mock).mockResolvedValue(purchase);
+      releaseOnHold.mockImplementation(async value => value === release);
+    };
+
+    it('pauses a paid purchase on hold and restores it when the hold lifts', async () => {
+      setup(content, { id: 'pur-1' });
+      expect(await checkContentAccess('fan-1', 'content-1')).toEqual({
+        hasAccess: false,
+        reason: 'rights_hold',
+      });
+      releaseOnHold.mockResolvedValue(false);
+      expect(await checkContentAccess('fan-1', 'content-1')).toEqual({
+        hasAccess: true,
+        reason: 'purchase',
+      });
+    });
+
+    it('pauses membership access to the same recording', async () => {
+      const subscription = { id: 'sub-1', tierId: 'tier-1', amount: 5, status: 'ACTIVE' };
+      setup(
+        { ...content, tiers: [{ id: 'tier-1', isActive: true, subscriptions: [subscription] }] },
+        null
+      );
+      expect(await checkContentAccess('fan-1', 'content-1')).toEqual({
+        hasAccess: false,
+        reason: 'rights_hold',
+      });
+    });
+
+    it('never reveals the hold to someone without access, and never pauses the artist', async () => {
+      setup(content, null);
+      expect((await checkContentAccess('fan-1', 'content-1')).reason).toBe('no_subscription');
+      expect(await checkContentAccess('artist-1', 'content-1')).toEqual({
+        hasAccess: true,
+        reason: 'owner',
+      });
+      expect(releaseOnHold).not.toHaveBeenCalled();
+    });
   });
 
   describe('checkContentAccess', () => {
@@ -300,5 +361,57 @@ describe('Content Access Control', () => {
       expect(result.gatedContent).toBe(7); // 10 total - 3 public
       expect(result.subscriptions).toHaveLength(1);
     });
+  });
+});
+
+describe('checkContentAccess with drops', () => {
+  const dropContent = {
+    id: 'content-1',
+    artistId: 'artist-1',
+    visibility: 'PRIVATE',
+    tiers: [],
+    drop_content: [{ dropId: 'drop-1' }, { dropId: 'drop-2' }],
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('grants access to a fan who bought a drop containing the content', async () => {
+    (prisma.content.findUnique as jest.Mock).mockResolvedValue(dropContent);
+    ((prisma as any).purchases.findFirst as jest.Mock).mockResolvedValue({ id: 'pur-1' });
+
+    const result = await checkContentAccess('fan-1', 'content-1');
+
+    expect(result).toEqual({ hasAccess: true, reason: 'purchase' });
+    expect((prisma as any).purchases.findFirst).toHaveBeenCalledWith({
+      where: {
+        fanId: 'fan-1',
+        itemType: 'DROP',
+        itemId: { in: ['drop-1', 'drop-2'] },
+        status: 'PAID',
+      },
+      select: { id: true },
+    });
+  });
+
+  it('denies a fan without a paid purchase', async () => {
+    (prisma.content.findUnique as jest.Mock).mockResolvedValue(dropContent);
+    ((prisma as any).purchases.findFirst as jest.Mock).mockResolvedValue(null);
+
+    const result = await checkContentAccess('fan-1', 'content-1');
+
+    expect(result.hasAccess).toBe(false);
+  });
+
+  it('does not look up purchases for content outside any drop', async () => {
+    (prisma.content.findUnique as jest.Mock).mockResolvedValue({
+      ...dropContent,
+      drop_content: [],
+    });
+
+    await checkContentAccess('fan-1', 'content-1');
+
+    expect((prisma as any).purchases.findFirst).not.toHaveBeenCalled();
   });
 });

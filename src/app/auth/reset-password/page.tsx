@@ -3,17 +3,8 @@
 import React, { useState, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-
-function Shell({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className='min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8'>
-      <div className='max-w-md w-full space-y-8'>
-        <h2 className='mt-6 text-center text-3xl font-extrabold text-gray-900'>{title}</h2>
-        {children}
-      </div>
-    </div>
-  );
-}
+import { fieldClass, primaryButton } from '@/components/stage/primitives';
+import { AuthAlert, AuthPanel, authLabelClass, authLinkClass } from '@/components/stage/auth-panel';
 
 function ResetPasswordContent() {
   const searchParams = useSearchParams();
@@ -27,34 +18,29 @@ function ResetPasswordContent() {
 
   if (!token) {
     return (
-      <Shell title='Invalid reset link'>
-        <p className='text-center text-sm text-gray-600'>
-          This link is missing its reset token. Request a new one to continue.
-        </p>
-        <p className='text-center text-sm'>
-          <Link
-            href='/auth/forgot-password'
-            className='font-medium text-indigo-600 hover:text-indigo-500'
-          >
-            Request a new reset link
-          </Link>
-        </p>
-      </Shell>
+      <AuthPanel
+        title='Invalid reset link'
+        intro='This link is missing its reset token. Request a new one to continue.'
+      >
+        <Link href='/auth/forgot-password' className={authLinkClass}>
+          Request a new reset link
+        </Link>
+      </AuthPanel>
     );
   }
 
   if (success) {
     return (
-      <Shell title='Password updated'>
-        <div className='bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded text-sm text-center'>
+      <AuthPanel title='Password updated'>
+        <p role='status' className='text-stage-muted'>
           Your password has been reset. You can now sign in with your new password.
-        </div>
-        <p className='text-center text-sm'>
-          <Link href='/auth/signin' className='font-medium text-indigo-600 hover:text-indigo-500'>
+        </p>
+        <p>
+          <Link href='/auth/signin' className={authLinkClass}>
             Go to sign in
           </Link>
         </p>
-      </Shell>
+      </AuthPanel>
     );
   }
 
@@ -95,83 +81,65 @@ function ResetPasswordContent() {
   };
 
   return (
-    <Shell title='Choose a new password'>
-      <form className='mt-8 space-y-6' onSubmit={handleSubmit}>
+    <AuthPanel title='Choose a new password'>
+      <form className='space-y-5' onSubmit={handleSubmit}>
         {error && (
-          <div className='bg-red-50 border border-red-200 text-red-600 px-4 py-3 rounded'>
+          <AuthAlert>
             {error}{' '}
             {error.toLowerCase().includes('expired') && (
-              <Link href='/auth/forgot-password' className='underline font-medium'>
+              <Link href='/auth/forgot-password' className={authLinkClass}>
                 Request a new link
               </Link>
             )}
-          </div>
+          </AuthAlert>
         )}
-
-        <div className='rounded-md shadow-sm -space-y-px'>
-          <div>
-            <label htmlFor='newPassword' className='sr-only'>
-              New password
-            </label>
-            <input
-              id='newPassword'
-              name='newPassword'
-              type='password'
-              autoComplete='new-password'
-              required
-              minLength={8}
-              className='appearance-none rounded-none relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 rounded-t-md focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 focus:z-10 sm:text-sm'
-              placeholder='New password (at least 8 characters)'
-              value={newPassword}
-              onChange={e => setNewPassword(e.target.value)}
-            />
-          </div>
-          <div>
-            <label htmlFor='confirmPassword' className='sr-only'>
-              Confirm new password
-            </label>
-            <input
-              id='confirmPassword'
-              name='confirmPassword'
-              type='password'
-              autoComplete='new-password'
-              required
-              minLength={8}
-              className='appearance-none rounded-none relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 rounded-b-md focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 focus:z-10 sm:text-sm'
-              placeholder='Confirm new password'
-              value={confirmPassword}
-              onChange={e => setConfirmPassword(e.target.value)}
-            />
-          </div>
-        </div>
-
         <div>
-          <button
-            type='submit'
-            disabled={isLoading}
-            className='group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed'
-          >
-            {isLoading ? 'Updating...' : 'Update password'}
-          </button>
+          <label htmlFor='newPassword' className={authLabelClass}>
+            New password
+          </label>
+          <input
+            id='newPassword'
+            name='newPassword'
+            type='password'
+            autoComplete='new-password'
+            required
+            minLength={8}
+            aria-describedby='newPassword-hint'
+            className={fieldClass}
+            value={newPassword}
+            onChange={e => setNewPassword(e.target.value)}
+          />
+          <p id='newPassword-hint' className='mt-1.5 text-sm text-stage-subtle'>
+            At least 8 characters.
+          </p>
         </div>
+        <div>
+          <label htmlFor='confirmPassword' className={authLabelClass}>
+            New password again
+          </label>
+          <input
+            id='confirmPassword'
+            name='confirmPassword'
+            type='password'
+            autoComplete='new-password'
+            required
+            minLength={8}
+            className={fieldClass}
+            value={confirmPassword}
+            onChange={e => setConfirmPassword(e.target.value)}
+          />
+        </div>
+        <button type='submit' disabled={isLoading} className={`${primaryButton} min-h-12 w-full`}>
+          {isLoading ? 'Updating…' : 'Update password'}
+        </button>
       </form>
-    </Shell>
-  );
-}
-
-function LoadingFallback() {
-  return (
-    <Shell title='Loading...'>
-      <div className='flex items-center justify-center'>
-        <div className='animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600'></div>
-      </div>
-    </Shell>
+    </AuthPanel>
   );
 }
 
 export default function ResetPasswordPage() {
   return (
-    <Suspense fallback={<LoadingFallback />}>
+    <Suspense fallback={<AuthPanel title='Choose a new password' intro='Loading…' />}>
       <ResetPasswordContent />
     </Suspense>
   );

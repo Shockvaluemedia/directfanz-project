@@ -41,7 +41,7 @@ function getAppBaseUrl(): string {
 }
 
 /** User-controlled values (display names) must be escaped before entering HTML. */
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')

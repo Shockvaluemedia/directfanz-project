@@ -2,14 +2,21 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
 import { logger } from '@/lib/logger';
 import { FileUploader } from '@/lib/upload';
+import { checkContentAccess, withClientMediaUrls } from '@/lib/content-access';
+import { RIGHTS_HOLD_MESSAGE } from '@/lib/see/eligibility';
+import { isStorageRef } from '@/lib/storage/refs';
+import { parseStoredTags } from '@/lib/content-tags';
+import { kindFromMetadata } from '@/lib/media-kinds';
+import { deleteUnlockedContent, isReleaseMediaLockError } from '@/lib/see/media-lock';
 
 const updateSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'TIER_LOCKED']).optional(),
-  tierIds: z.array(z.string().cuid()).optional(),
+  tierIds: z.array(idSchema).optional(),
   tags: z.array(z.string()).optional(),
 });
 
@@ -58,33 +65,60 @@ export async function GET(request: NextRequest, props: { params: Promise<{ id: s
         return NextResponse.json({ error: 'Content not found' }, { status: 404 });
       }
 
-      // Check access permissions
-      let hasAccess = false;
+      // One access rule for the JSON API and the media routes, so what this
+      // endpoint says the viewer can see is exactly what /stream will serve.
+      const access = await checkContentAccess(req.user.id, contentId);
 
-      if (req.user.role === 'ARTIST' && content.artistId === req.user.id) {
-        // Artist owns the content
-        hasAccess = true;
-      } else if (content.visibility === 'PUBLIC') {
-        // Public content
-        hasAccess = true;
-      } else if (req.user.role === 'FAN') {
-        // Check if fan has subscription to any of the content's tiers
-        const subscriptions = await prisma.subscriptions.findMany({
-          where: {
-            fanId: req.user.id,
-            status: 'ACTIVE',
-            tierId: { in: content.tiers.map(t => t.id) },
+      if (!access.hasAccess) {
+        // Taken down by an admin: gone for everyone but its artist.
+        if (content.status === 'REJECTED') {
+          return NextResponse.json({ error: 'Content not found' }, { status: 404 });
+        }
+        // The row was loaded above, so not_found here means the access check
+        // itself failed (checkContentAccess folds its errors into that reason).
+        if (access.reason === 'not_found') {
+          return NextResponse.json({ error: 'Failed to verify access' }, { status: 500 });
+        }
+        // Only a fan who already unlocked the item gets this reason, so say why it paused.
+        if (access.reason === 'rights_hold') {
+          return NextResponse.json(
+            { error: RIGHTS_HOLD_MESSAGE, reason: access.reason },
+            { status: 403 }
+          );
+        }
+        // Private items belong to the owner alone: don't even confirm they exist.
+        if (content.visibility === 'PRIVATE') {
+          return NextResponse.json({ error: 'Content not found' }, { status: 404 });
+        }
+        // Locked: return the teaser without any media URLs or comments. Image
+        // "thumbnails" are downscaled copies of the paid image, so those stay
+        // hidden too.
+        return NextResponse.json({
+          success: true,
+          data: {
+            id: content.id,
+            title: content.title,
+            description: content.description,
+            type: content.type,
+            visibility: content.visibility,
+            artistId: content.artistId,
+            thumbnailUrl:
+              content.type === 'IMAGE' || !content.thumbnailUrl
+                ? null
+                : isStorageRef(content.thumbnailUrl)
+                  ? `/api/content/${content.id}/thumbnail`
+                  : content.thumbnailUrl,
+            tags: parseStoredTags(content.tags),
+            duration: content.duration,
+            kind: kindFromMetadata(content.metadata, content.type),
+            createdAt: content.createdAt,
+            totalViews: content.totalViews,
+            totalLikes: content.totalLikes,
+            users: content.users,
+            tiers: content.tiers,
+            hasAccess: false,
           },
         });
-
-        hasAccess = subscriptions.length > 0;
-      }
-
-      if (!hasAccess) {
-        return NextResponse.json(
-          { error: 'Access denied. Subscribe to access this content.' },
-          { status: 403 }
-        );
       }
 
       // Log content view for analytics
@@ -100,8 +134,10 @@ export async function GET(request: NextRequest, props: { params: Promise<{ id: s
       return NextResponse.json({
         success: true,
         data: {
-          ...content,
-          tags: JSON.parse(content.tags),
+          ...withClientMediaUrls(content, req.user.id),
+          tags: parseStoredTags(content.tags),
+          kind: kindFromMetadata(content.metadata, content.type),
+          hasAccess: true,
         },
       });
     } catch (error) {
@@ -238,11 +274,17 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
         },
       });
     } catch (error) {
+      if (isReleaseMediaLockError(error)) {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
       if (error instanceof z.ZodError) {
         return NextResponse.json(
           {
             error: 'Invalid update data',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );
@@ -287,19 +329,29 @@ export async function DELETE(request: NextRequest, props: { params: Promise<{ id
         );
       }
 
-      // Delete from database first (this will cascade delete comments, etc.)
-      await prisma.content.delete({
-        where: { id: contentId },
-      });
+      // Delete the row first, unless a release order or a sold drop holds the media
+      // (409, file kept).
+      const removed = await deleteUnlockedContent(contentId, { keepSold: true });
+      if (removed !== 'deleted') {
+        return NextResponse.json(
+          {
+            error:
+              removed === 'locked'
+                ? 'This media is part of a release order and cannot be changed or deleted'
+                : 'Fans have bought a drop with this in it, so it has to stay available to them',
+          },
+          { status: 409 }
+        );
+      }
 
-      // Delete files from Vercel Blob storage
+      // Delete the stored files (only those in the owner's own prefix)
       try {
         if (content.fileUrl) {
-          await FileUploader.deleteFromBlob(content.fileUrl);
+          await FileUploader.deleteFromStorage(content.fileUrl, content.artistId);
         }
 
         if (content.thumbnailUrl) {
-          await FileUploader.deleteFromBlob(content.thumbnailUrl);
+          await FileUploader.deleteFromStorage(content.thumbnailUrl, content.artistId);
         }
       } catch (storageError) {
         // Log error but don't fail the request - database deletion succeeded

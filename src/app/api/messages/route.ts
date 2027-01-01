@@ -4,21 +4,20 @@ import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
 import { sendNotification } from '@/lib/notifications';
-// WebSocket instance - optional, only available when running with custom server
-const webSocketInstance: {
-  emitToConversation: (...args: unknown[]) => void;
-  isUserOnline: (userId: string) => boolean;
-} | null = null;
+import { fileUrlField } from '@/lib/storage/validation';
+import { storageRefOwnershipError } from '@/lib/storage/refs';
+import { MESSAGE_MAX_LENGTH, messageBlockedReason } from '@/lib/messages';
+import { idSchema } from '@/lib/validations';
 
 const sendMessageSchema = z.object({
-  recipientId: z.string().cuid(),
-  content: z.string().min(1).max(1000),
+  recipientId: idSchema,
+  content: z.string().trim().min(1).max(MESSAGE_MAX_LENGTH),
   type: z.enum(['text', 'image', 'audio']).default('text'),
-  attachmentUrl: z.string().url().optional(),
+  attachmentUrl: fileUrlField().optional(),
 });
 
 const getMessagesSchema = z.object({
-  conversationWith: z.string().cuid(),
+  conversationWith: idSchema,
   limit: z.number().min(1).max(50).default(20),
   offset: z.number().min(0).default(0),
   before: z.string().optional(), // Message ID for pagination
@@ -32,33 +31,26 @@ export async function POST(request: NextRequest) {
 
       const { recipientId, content, type, attachmentUrl } = validatedData;
 
+      // An attachment from storage must be the sender's own upload; otherwise
+      // anyone could send themselves someone else's private file and open it.
+      const attachmentError = storageRefOwnershipError(attachmentUrl, req.user.id);
+      if (attachmentError) {
+        return NextResponse.json({ error: attachmentError }, { status: 400 });
+      }
+
       // Check if recipient exists and has appropriate role
       const recipient = await prisma.users.findUnique({
         where: { id: recipientId },
-        select: { id: true, displayName: true, role: true, notificationPreferences: true },
+        select: { id: true, displayName: true, role: true },
       });
 
       if (!recipient) {
         return NextResponse.json({ error: 'Recipient not found' }, { status: 404 });
       }
 
-      // Business logic: Only allow fan-to-artist messaging for now
-      // Artists can reply, but fans can only message artists they subscribe to
-      if (req.user.role === 'FAN') {
-        const hasActiveSubscription = await prisma.subscriptions.findFirst({
-          where: {
-            fanId: req.user.id,
-            artistId: recipientId,
-            status: 'ACTIVE',
-          },
-        });
-
-        if (!hasActiveSubscription && recipient.role === 'ARTIST') {
-          return NextResponse.json(
-            { error: 'You must be subscribed to message this artist' },
-            { status: 403 }
-          );
-        }
+      const blocked = await messageBlockedReason(req.user, recipient);
+      if (blocked) {
+        return NextResponse.json({ error: blocked }, { status: 403 });
       }
 
       // Create the message in the database
@@ -83,38 +75,16 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      // Emit WebSocket event for real-time delivery
-      webSocketInstance?.emitToConversation(req.user.id, recipientId, 'message:new', {
-        ...message,
-        sender: message.users_messages_senderIdTousers,
-      });
-
-      // Emit delivery confirmation if recipient is online
-      if (webSocketInstance?.isUserOnline(recipientId)) {
-        webSocketInstance?.emitToConversation(req.user.id, recipientId, 'message:delivered', {
-          messageId: message.id,
-          deliveredAt: new Date().toISOString(),
-        });
-      }
-
       // Send notification to recipient
-      if (recipient.notificationPreferences) {
-        const prefs = recipient.notificationPreferences as any;
-        if (prefs.messages !== false) {
-          await sendNotification({
-            userId: recipientId,
-            type: 'new_message',
-            title: 'New message',
-            message: `You have a new message from ${req.user.name || req.user.email}`,
-            data: {
-              senderId: req.user.id,
-              messageId: message.id,
-            },
-            channels: ['in_app'],
-            priority: 'medium',
-          });
-        }
-      }
+      await sendNotification({
+        userId: recipientId,
+        type: 'new_message',
+        title: 'New message',
+        message: `You have a new message from ${req.user.name || 'someone you know'}`,
+        data: { senderId: req.user.id, messageId: message.id },
+        channels: ['in_app'],
+        priority: 'medium',
+      });
 
       logger.info('Message sent', {
         senderId: req.user.id,
@@ -142,7 +112,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             error: 'Invalid message data',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );
@@ -217,7 +187,7 @@ export async function GET(request: NextRequest) {
 
       // Mark unread messages from the other user as read
       const readAt = new Date();
-      const updatedMessages = await prisma.messages.updateMany({
+      await prisma.messages.updateMany({
         where: {
           senderId: params.conversationWith,
           recipientId: req.user.id,
@@ -228,46 +198,12 @@ export async function GET(request: NextRequest) {
         },
       });
 
-      // Emit WebSocket events for read messages
-      if (updatedMessages.count > 0) {
-        // Get the updated message IDs to emit specific read events
-        const readMessages = await prisma.messages.findMany({
-          where: {
-            senderId: params.conversationWith,
-            recipientId: req.user.id,
-            readAt,
-          },
-          select: { id: true },
-        });
-
-        // Emit read events for each message
-        readMessages.forEach(msg => {
-          webSocketInstance?.emitToConversation(
-            req.user.id,
-            params.conversationWith,
-            'message:read',
-            {
-              messageId: msg.id,
-              readAt: readAt.toISOString(),
-              readBy: req.user.id,
-            }
-          );
-        });
-      }
-
-      // Get unread count
-      const unreadCount = await prisma.messages.count({
-        where: {
-          senderId: params.conversationWith,
-          recipientId: req.user.id,
-          readAt: null,
-        },
-      });
+      const blocked = await messageBlockedReason(req.user, otherUser);
 
       return NextResponse.json({
         success: true,
         data: {
-          messages: messages.reverse(), // Most recent first
+          messages: messages.reverse(), // Oldest first
           conversation: {
             id: `${req.user.id}_${params.conversationWith}`,
             participants: [
@@ -279,7 +215,9 @@ export async function GET(request: NextRequest) {
               otherUser,
             ],
             lastMessage: messages.length > 0 ? messages[messages.length - 1] : null,
-            unreadCount,
+            unreadCount: 0, // everything above was just marked as read
+            /** Why the user can't write here, or null when they can. */
+            blockedReason: blocked,
           },
         },
         pagination: {
@@ -293,7 +231,7 @@ export async function GET(request: NextRequest) {
         return NextResponse.json(
           {
             error: 'Invalid parameters',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );

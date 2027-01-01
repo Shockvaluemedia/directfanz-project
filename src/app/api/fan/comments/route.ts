@@ -1,84 +1,67 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getServerSession } from 'next-auth';
 import { z } from 'zod';
 
+import { withApi } from '@/lib/api-auth';
+import { checkContentAccess } from '@/lib/content-access';
 import { createComment, getCommentsByContentId } from '@/lib/database';
-import { createCommentSchema } from '@/lib/validations';
-import { checkPermission } from '@/lib/rbac';
+import { createCommentSchema, idSchema } from '@/lib/validations';
+import { logger } from '@/lib/logger';
 import { notifyContentComment } from '@/lib/notifications';
+
+/** Comments belong to the content, so only people who can open it see or add them. */
+async function denied(userId: string, contentId: string): Promise<NextResponse | null> {
+  const access = await checkContentAccess(userId, contentId);
+  if (access.hasAccess) return null;
+  return access.reason === 'not_found'
+    ? NextResponse.json({ error: 'Content not found' }, { status: 404 })
+    : NextResponse.json({ error: 'Join this membership to see comments' }, { status: 403 });
+}
 
 // GET /api/fan/comments?contentId=xxx
 export async function GET(request: NextRequest) {
-  const session = await getServerSession();
-
-  if (!session?.user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
-  // Get contentId from query params
-  const { searchParams } = new URL(request.url);
-  const contentId = searchParams.get('contentId');
-
-  if (!contentId) {
-    return NextResponse.json({ error: 'Content ID is required' }, { status: 400 });
-  }
-
-  try {
-    // Check if user has permission to read comments
-    const hasPermission = await checkPermission(session.user.id, 'fan:comments:read');
-    if (!hasPermission) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  return withApi(request, async req => {
+    const contentId = idSchema.safeParse(new URL(request.url).searchParams.get('contentId'));
+    if (!contentId.success) {
+      return NextResponse.json({ error: 'Content ID is required' }, { status: 400 });
     }
-
-    const comments = await getCommentsByContentId(contentId);
-    return NextResponse.json({ comments });
-  } catch (error) {
-    console.error('Error fetching comments:', error);
-    return NextResponse.json({ error: 'Failed to fetch comments' }, { status: 500 });
-  }
+    try {
+      return (
+        (await denied(req.user.id, contentId.data)) ??
+        NextResponse.json({ comments: await getCommentsByContentId(contentId.data) })
+      );
+    } catch (error) {
+      logger.error('Error fetching comments', { userId: req.user.id }, error as Error);
+      return NextResponse.json({ error: 'Failed to fetch comments' }, { status: 500 });
+    }
+  });
 }
 
 // POST /api/fan/comments
 export async function POST(request: NextRequest) {
-  const session = await getServerSession();
+  return withApi(request, async req => {
+    try {
+      const { contentId, text } = createCommentSchema.parse(await request.json());
 
-  if (!session?.user) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+      const refusal = await denied(req.user.id, contentId);
+      if (refusal) return refusal;
 
-  try {
-    // Check if user has permission to create comments
-    const hasPermission = await checkPermission(session.user.id, 'fan:comments:create');
-    if (!hasPermission) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      const comment = await createComment({ contentId, fanId: req.user.id, text });
+
+      // The comment is saved; a failed email must not report it as lost.
+      await notifyContentComment(contentId, text, req.user.id, req.user.name || 'A fan').catch(
+        error => logger.error('Comment email failed', { contentId }, error as Error)
+      );
+
+      return NextResponse.json({ comment }, { status: 201 });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return NextResponse.json(
+          { error: error.issues[0]?.message ?? 'Invalid comment' },
+          { status: 400 }
+        );
+      }
+      logger.error('Error creating comment', { userId: req.user.id }, error as Error);
+      return NextResponse.json({ error: 'Failed to create comment' }, { status: 500 });
     }
-
-    const body = await request.json();
-
-    // Validate request body
-    const validatedData = createCommentSchema.parse(body);
-
-    // Create comment
-    const comment = await createComment({
-      contentId: validatedData.contentId,
-      fanId: session.user.id,
-      text: validatedData.text,
-    });
-
-    // Send notification to content owner
-    await notifyContentComment(
-      validatedData.contentId,
-      validatedData.text,
-      session.user.name || 'A fan'
-    );
-
-    return NextResponse.json({ comment }, { status: 201 });
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      return NextResponse.json({ error: error.errors }, { status: 400 });
-    }
-
-    console.error('Error creating comment:', error);
-    return NextResponse.json({ error: 'Failed to create comment' }, { status: 500 });
-  }
+  });
 }

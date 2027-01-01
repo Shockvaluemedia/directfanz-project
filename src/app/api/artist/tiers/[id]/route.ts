@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withArtistApi } from '@/lib/api-auth';
-import { updateTier, deleteTier, getTiersByArtistId } from '@/lib/database';
+import { updateTier, deleteTier, getTiersByArtistId, TierRuleError } from '@/lib/database';
 import { updateTierSchema } from '@/lib/validations';
+import { assertNoOtherActiveTier, MembershipError } from '@/lib/membership';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
 
@@ -81,6 +82,11 @@ export async function PUT(request: NextRequest, props: RouteParams) {
         );
       }
 
+      // Turning a tier back on must not leave the artist with two memberships.
+      if (validatedData.isActive === true && !existingTier.isActive) {
+        await assertNoOtherActiveTier(req.user.id, existingTier.id);
+      }
+
       // Check for duplicate name if name is being updated
       if (validatedData.name && validatedData.name !== existingTier.name) {
         const existingTiers = await getTiersByArtistId(req.user.id);
@@ -108,15 +114,25 @@ export async function PUT(request: NextRequest, props: RouteParams) {
         data: updatedTier,
       });
     } catch (error) {
+      if (error instanceof MembershipError) {
+        return NextResponse.json(
+          { success: false, error: error.message },
+          { status: error.status }
+        );
+      }
       if (error instanceof z.ZodError) {
         return NextResponse.json(
           {
             success: false,
             error: 'Validation failed',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );
+      }
+
+      if (error instanceof TierRuleError) {
+        return NextResponse.json({ success: false, error: error.message }, { status: 409 });
       }
 
       console.error('Error updating tier:', error);
@@ -162,14 +178,8 @@ export async function DELETE(request: NextRequest, props: RouteParams) {
         message: 'Tier deleted successfully',
       });
     } catch (error) {
-      if (error instanceof Error && error.message.includes('active subscriptions')) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: 'Cannot delete tier with active subscriptions',
-          },
-          { status: 400 }
-        );
+      if (error instanceof TierRuleError) {
+        return NextResponse.json({ success: false, error: error.message }, { status: 409 });
       }
 
       console.error('Error deleting tier:', error);

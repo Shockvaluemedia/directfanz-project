@@ -32,7 +32,7 @@ describe('/api/user/notifications/preferences', () => {
       const mockPreferences = {
         newContent: true,
         comments: false,
-        subscriptionUpdates: true,
+        billing: true,
       };
 
       mockGetServerSession.mockResolvedValue({
@@ -76,7 +76,7 @@ describe('/api/user/notifications/preferences', () => {
       const updatedPreferences = {
         newContent: false,
         comments: true,
-        subscriptionUpdates: true,
+        billing: true,
       };
 
       mockGetServerSession.mockResolvedValue({

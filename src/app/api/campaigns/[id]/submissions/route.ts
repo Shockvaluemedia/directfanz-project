@@ -4,15 +4,17 @@ import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
+import { fileUrlField } from '@/lib/storage/validation';
 const createSubmissionSchema = z.object({
-  challengeId: z.string().cuid(),
+  challengeId: idSchema,
   title: z.string().min(1).max(200),
   description: z.string().optional(),
   contentType: z.string(),
   content: z.string().min(1), // For text content or description
-  contentUrl: z.string().url().optional(), // For file uploads
-  thumbnailUrl: z.string().url().optional(),
-  metadata: z.record(z.any()).optional(),
+  contentUrl: fileUrlField().optional(), // For file uploads
+  thumbnailUrl: fileUrlField().optional(),
+  metadata: z.record(z.string(), z.any()).optional(),
 });
 
 // GET /api/campaigns/[id]/submissions - List submissions for a campaign
@@ -274,7 +276,7 @@ export async function POST(request: NextRequest, props: { params: Promise<{ id: 
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { error: 'Validation error', details: error.errors },
+        { error: 'Validation error', details: error.issues },
         { status: 400 }
       );
     }

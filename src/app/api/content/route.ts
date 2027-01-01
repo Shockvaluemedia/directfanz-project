@@ -2,16 +2,20 @@ import { NextRequest, NextResponse } from 'next/server';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
 import { logger } from '@/lib/logger';
 import { FileUploader } from '@/lib/upload';
-import { del } from '@vercel/blob';
+import { deleteStoredFile } from '@/lib/storage';
+import { withClientMediaUrls } from '@/lib/content-access';
+import { parseStoredTags } from '@/lib/content-tags';
+import { deleteUnlockedContent, isReleaseMediaLockError } from '@/lib/see/media-lock';
 
 const listQuerySchema = z.object({
   page: z.string().optional().default('1'),
   limit: z.string().optional().default('20'),
   type: z.enum(['AUDIO', 'VIDEO', 'IMAGE', 'DOCUMENT']).optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'TIER_LOCKED']).optional(),
-  tierId: z.string().cuid().optional(),
+  tierId: idSchema.optional(),
   search: z.string().optional(),
   sortBy: z.enum(['createdAt', 'title', 'fileSize', 'duration']).optional().default('createdAt'),
   sortOrder: z.enum(['asc', 'desc']).optional().default('desc'),
@@ -21,7 +25,7 @@ const updateSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'TIER_LOCKED']).optional(),
-  tierIds: z.array(z.string().cuid()).optional(),
+  tierIds: z.array(idSchema).optional(),
   tags: z.array(z.string()).optional(),
 });
 
@@ -149,10 +153,11 @@ export async function GET(request: NextRequest) {
         prisma.content.count({ where }),
       ]);
 
-      // Parse tags and format response
+      // Parse tags and format response. Raw storage URLs only go to the owner
+      // or for public items; gated items get the access-checked app URLs.
       const formattedContent = content.map(item => ({
-        ...item,
-        tags: JSON.parse(item.tags),
+        ...withClientMediaUrls(item, req.user.id),
+        tags: parseStoredTags(item.tags),
         commentCount: item._count.comments,
         _count: undefined,
       }));
@@ -176,11 +181,17 @@ export async function GET(request: NextRequest) {
         },
       });
     } catch (error) {
+      if (isReleaseMediaLockError(error)) {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
       if (error instanceof z.ZodError) {
         return NextResponse.json(
           {
             error: 'Invalid query parameters',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );
@@ -229,11 +240,17 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     } catch (error) {
+      if (isReleaseMediaLockError(error)) {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
       if (error instanceof z.ZodError) {
         return NextResponse.json(
           {
             error: 'Invalid content data',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );
@@ -279,6 +296,14 @@ export async function PUT(request: NextRequest) {
 
       const body = await request.json();
       const validatedData = updateSchema.parse(body);
+
+      // An artist cannot put back what an admin took down.
+      if (existingContent.status === 'REJECTED' && validatedData.visibility !== undefined) {
+        return NextResponse.json(
+          { error: 'Our team removed this item, so its visibility cannot be changed' },
+          { status: 403 }
+        );
+      }
 
       // Validate tier ownership if specified
       if (validatedData.tierIds && validatedData.tierIds.length > 0) {
@@ -359,11 +384,17 @@ export async function PUT(request: NextRequest) {
         data: formattedContent,
       });
     } catch (error) {
+      if (isReleaseMediaLockError(error)) {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
       if (error instanceof z.ZodError) {
         return NextResponse.json(
           {
             error: 'Invalid update data',
-            details: error.errors,
+            details: error.issues,
           },
           { status: 400 }
         );
@@ -408,19 +439,29 @@ export async function DELETE(request: NextRequest) {
         return NextResponse.json({ error: 'Content not found or access denied' }, { status: 404 });
       }
 
-      // Delete the content record (this will also cascade delete related records)
-      await prisma.content.delete({
-        where: { id: contentId },
-      });
+      // Delete the row first, unless a release order or a sold drop holds the media
+      // (409, file kept).
+      const removed = await deleteUnlockedContent(contentId, { keepSold: true });
+      if (removed !== 'deleted') {
+        return NextResponse.json(
+          {
+            error:
+              removed === 'locked'
+                ? 'This media is part of a release order and cannot be changed or deleted'
+                : 'Fans have bought a drop with this in it, so it has to stay available to them',
+          },
+          { status: 409 }
+        );
+      }
 
-      // Delete actual files from Vercel Blob storage
+      // Delete the stored files (only those in this artist's own prefix)
       if (existingContent.fileUrl) {
         const filesToDelete = [existingContent.fileUrl, existingContent.thumbnailUrl].filter(Boolean) as string[];
 
         await Promise.allSettled(
           filesToDelete.map(async (url) => {
-            await del(url);
-            logger.info('Blob file deleted', { contentId, url });
+            await deleteStoredFile(url, req.user.id);
+            logger.info('Stored file deleted', { contentId });
           })
         );
       }

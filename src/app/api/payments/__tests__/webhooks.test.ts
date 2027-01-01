@@ -21,10 +21,25 @@ jest.mock('@/lib/prisma', () => ({
     payment_failures: {
       create: jest.fn(),
     },
+    invoices: {
+      upsert: jest.fn(),
+    },
+    purchases: {
+      findUnique: jest.fn(),
+      updateMany: jest.fn(),
+    },
+    stripe_webhook_events: {
+      create: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
+      updateMany: jest.fn(),
+    },
   },
 }));
 
 jest.mock('@/lib/stripe', () => ({
+  PLATFORM_FEE_RATE: 0.1,
+  calculatePlatformFeeCents: (cents: number) => Math.round(cents * 0.1),
   stripe: {
     webhooks: {
       constructEvent: jest.fn(),
@@ -119,10 +134,12 @@ describe('/api/payments/webhooks', () => {
         type: 'invoice.payment_succeeded',
         data: {
           object: {
+            id: 'in_test123',
             subscription: 'sub_test123',
             amount_paid: 1000, // $10.00 in cents
             period_start: 1640995200, // Jan 1, 2022
             period_end: 1643673600, // Feb 1, 2022
+            status_transitions: { paid_at: 1641000000 },
           },
         },
       };
@@ -155,13 +172,62 @@ describe('/api/payments/webhooks', () => {
           currentPeriodEnd: new Date(1643673600 * 1000),
         },
       });
+      // The paid invoice is recorded (idempotently) for revenue reports.
+      expect(mockPrisma.invoices.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { stripeInvoiceId: 'in_test123' },
+          create: expect.objectContaining({
+            subscriptionId: 'subscription123',
+            amount: 10,
+            status: 'PAID',
+            paidAt: new Date(1641000000 * 1000),
+          }),
+          update: expect.objectContaining({ status: 'PAID', amount: 10 }),
+        })
+      );
       expect(mockPrisma.artists.update).toHaveBeenCalledWith({
         where: { userId: 'artist123' },
         data: {
           totalEarnings: {
-            increment: 9.5, // $10.00 - 5% platform fee
+            increment: 9, // $10.00 - 10% platform fee
           },
         },
+      });
+    });
+
+    it('credits the artist using the fee Stripe actually took', async () => {
+      mockStripe.webhooks.constructEvent.mockReturnValue({
+        type: 'invoice.payment_succeeded',
+        data: {
+          object: {
+            id: 'in_plus',
+            subscription: 'sub_test123',
+            amount_paid: 1000,
+            application_fee_amount: 50,
+            period_start: 1640995200,
+            period_end: 1643673600,
+            status_transitions: { paid_at: 1641000000 },
+          },
+        },
+      } as any);
+      mockPrisma.subscriptions.findUnique.mockResolvedValue({
+        id: 'subscription123',
+        artistId: 'artist123',
+      } as any);
+      mockPrisma.subscriptions.update.mockResolvedValue({} as any);
+      mockPrisma.artists.update.mockResolvedValue({} as any);
+
+      const response = await POST(
+        createMockRequest('http://localhost:3000/api/payments/webhooks', {
+          method: 'POST',
+          body: JSON.stringify({ test: 'data' }),
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockPrisma.artists.update).toHaveBeenCalledWith({
+        where: { userId: 'artist123' },
+        data: { totalEarnings: { increment: 9.5 } },
       });
     });
 
@@ -208,7 +274,7 @@ describe('/api/payments/webhooks', () => {
       expect(data.received).toBe(true);
       expect(mockPrisma.subscriptions.update).toHaveBeenCalledWith({
         where: { id: 'subscription123' },
-        data: { status: 'PAST_DUE' },
+        data: { status: 'PAST_DUE', updatedAt: expect.any(Date) },
       });
       expect(mockPrisma.payment_failures.create).toHaveBeenCalledWith({
         data: {
@@ -258,7 +324,7 @@ describe('/api/payments/webhooks', () => {
       expect(data.received).toBe(true);
       expect(mockPrisma.subscriptions.update).toHaveBeenCalledWith({
         where: { id: 'subscription123' },
-        data: { status: 'CANCELED' },
+        data: { status: 'CANCELED', updatedAt: expect.any(Date) },
       });
       expect(mockPrisma.tiers.update).toHaveBeenCalledWith({
         where: { id: 'tier123' },
@@ -336,5 +402,158 @@ describe('/api/payments/webhooks', () => {
       expect(response.status).toBe(200);
       expect(data.received).toBe(true);
     });
+  });
+});
+
+describe('/api/payments/webhooks duplicate protection and purchases', () => {
+  const events = (mockPrisma as any).stripe_webhook_events;
+  const purchases = (mockPrisma as any).purchases;
+
+  function post() {
+    return POST(
+      createMockRequest('http://localhost:3000/api/payments/webhooks', {
+        method: 'POST',
+        body: JSON.stringify({ test: 'data' }),
+      })
+    );
+  }
+
+  const paidAt = new Date('2026-11-30T23:30:00.000Z');
+  const purchaseEvent = {
+    id: 'evt_purchase_1',
+    type: 'checkout.session.completed',
+    created: Math.floor(paidAt.getTime() / 1000),
+    data: {
+      object: {
+        id: 'cs_test_1',
+        mode: 'payment',
+        payment_status: 'paid',
+        amount_total: 1000,
+        payment_intent: 'pi_test_1',
+        metadata: { kind: 'one_time_purchase', purchaseId: 'pur_1' },
+      },
+    },
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test123';
+    events.create.mockResolvedValue({});
+    events.update.mockResolvedValue({});
+  });
+
+  afterEach(() => {
+    delete process.env.STRIPE_WEBHOOK_SECRET;
+  });
+
+  it('records a purchase payment and marks the event processed', async () => {
+    mockStripe.webhooks.constructEvent.mockReturnValue(purchaseEvent as any);
+    purchases.findUnique.mockResolvedValue({
+      id: 'pur_1',
+      artistId: 'artist123',
+      amount: { toString: () => '10' },
+      platformFee: { toString: () => '1' },
+      status: 'PENDING',
+      stripeCheckoutSessionId: 'cs_test_1',
+    });
+    purchases.updateMany.mockResolvedValue({ count: 1 });
+
+    const response = await post();
+
+    expect(response.status).toBe(200);
+    expect(purchases.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: 'PAID', paidAt }),
+      })
+    );
+    expect(mockPrisma.artists.update).toHaveBeenCalledWith({
+      where: { userId: 'artist123' },
+      data: { totalEarnings: { increment: 9 } },
+    });
+    // A purchase must never be treated as a subscription.
+    expect(mockPrisma.subscriptions.create).not.toHaveBeenCalled();
+    expect(events.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'PROCESSED' }) })
+    );
+  });
+
+  it('acknowledges a redelivered event without applying it again', async () => {
+    mockStripe.webhooks.constructEvent.mockReturnValue(purchaseEvent as any);
+    events.create.mockRejectedValue(Object.assign(new Error('dup'), { code: 'P2002' }));
+    events.findUnique.mockResolvedValue({
+      id: 'evt_purchase_1',
+      status: 'PROCESSED',
+      updatedAt: new Date(),
+    });
+
+    const response = await post();
+    const data = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(data.duplicate).toBe(true);
+    expect(purchases.updateMany).not.toHaveBeenCalled();
+    expect(mockPrisma.artists.update).not.toHaveBeenCalled();
+  });
+
+  it('does not re-apply a duplicate subscription invoice payment', async () => {
+    mockStripe.webhooks.constructEvent.mockReturnValue({
+      id: 'evt_invoice_1',
+      type: 'invoice.payment_succeeded',
+      data: { object: { subscription: 'sub_1', amount_paid: 1000 } },
+    } as any);
+    events.create.mockRejectedValue(Object.assign(new Error('dup'), { code: 'P2002' }));
+    events.findUnique.mockResolvedValue({
+      id: 'evt_invoice_1',
+      status: 'PROCESSED',
+      updatedAt: new Date(),
+    });
+
+    const response = await post();
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.subscriptions.update).not.toHaveBeenCalled();
+    expect(mockPrisma.artists.update).not.toHaveBeenCalled();
+  });
+
+  it('asks Stripe to retry while another delivery is mid-flight', async () => {
+    mockStripe.webhooks.constructEvent.mockReturnValue(purchaseEvent as any);
+    events.create.mockRejectedValue(Object.assign(new Error('dup'), { code: 'P2002' }));
+    events.findUnique.mockResolvedValue({
+      id: 'evt_purchase_1',
+      status: 'PROCESSING',
+      updatedAt: new Date(),
+    });
+
+    const response = await post();
+
+    expect(response.status).toBe(409);
+    expect(purchases.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('marks the event failed and returns 500 so Stripe retries', async () => {
+    mockStripe.webhooks.constructEvent.mockReturnValue(purchaseEvent as any);
+    purchases.findUnique.mockRejectedValue(new Error('db down'));
+
+    const response = await post();
+
+    expect(response.status).toBe(500);
+    expect(events.update).toHaveBeenCalledWith({
+      where: { id: 'evt_purchase_1' },
+      data: { status: 'FAILED', lastError: 'db down' },
+    });
+  });
+
+  it('ignores a payment-mode session that is not one of our purchases', async () => {
+    mockStripe.webhooks.constructEvent.mockReturnValue({
+      id: 'evt_other',
+      type: 'checkout.session.completed',
+      data: { object: { id: 'cs_x', mode: 'payment', metadata: { fanId: 'f', tierId: 't' } } },
+    } as any);
+
+    const response = await post();
+
+    expect(response.status).toBe(200);
+    expect(mockPrisma.subscriptions.create).not.toHaveBeenCalled();
+    expect(purchases.updateMany).not.toHaveBeenCalled();
   });
 });

@@ -145,7 +145,7 @@ export function normalizeApiError(error: unknown, context: ApiRequestContext): A
   // Zod validation errors
   if (error instanceof ZodError) {
     const details = {
-      validationErrors: error.errors.map(err => ({
+      validationErrors: error.issues.map(err => ({
         path: err.path.join('.'),
         message: err.message,
         code: err.code,
@@ -153,7 +153,7 @@ export function normalizeApiError(error: unknown, context: ApiRequestContext): A
       })),
     };
 
-    logger.warn('API validation error', logContext, { zodErrors: error.errors });
+    logger.warn('API validation error', logContext, { zodErrors: error.issues });
 
     return new AppError(
       ErrorCode.VALIDATION_ERROR,

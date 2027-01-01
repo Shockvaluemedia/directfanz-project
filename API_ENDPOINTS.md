@@ -89,25 +89,15 @@ tiers.
 }
 ```
 
-### Platform Analytics
+### Reports
 
-**Endpoint:** `GET /api/admin/analytics`
+**Endpoint:** `GET/PUT /api/moderation/reports`
 
-**Authorization:** Admin role required
+**Authorization:** Admin role required (anyone signed in can `POST` a report)
 
-**Parameters:**
-
-- `period` (enum): '7d' | '30d' | '90d' | '1y' | 'all'
-- `metrics` (array): ['users', 'revenue', 'content', 'subscriptions']
-
-**Features:**
-
-- User registration trends
-- Revenue analytics with daily breakdowns
-- Content upload statistics
-- Subscription metrics and churn analysis
-- Platform health indicators
-- Top-performing artists and content
+`PUT` takes `reportId`, `status` and an optional `action`: `none`, `warning`,
+`content_removal` or `permanent_ban`. The action is carried out before the
+report closes.
 
 ## 3. Messaging System API
 

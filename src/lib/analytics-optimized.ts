@@ -470,13 +470,9 @@ export async function getChurnAnalysisOptimized(artistId: string) {
         ) / totalCanceled
       : 0;
 
-  // Placeholder for churn reasons (would need additional data collection)
-  const churnReasons = [
-    { reason: 'Price too high', count: Math.floor(totals.canceledSubs * 0.4) },
-    { reason: 'Not enough content', count: Math.floor(totals.canceledSubs * 0.3) },
-    { reason: 'Technical issues', count: Math.floor(totals.canceledSubs * 0.2) },
-    { reason: 'Other', count: Math.floor(totals.canceledSubs * 0.1) },
-  ];
+  // Cancellation reasons are not collected, so none are reported. (This used
+  // to return an invented 40/30/20/10 split.)
+  const churnReasons: { reason: string; count: number }[] = [];
 
   return {
     overallChurnRate,
