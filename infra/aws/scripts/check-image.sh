@@ -60,7 +60,7 @@ expect() { # name wanted curl-args...
 expect "health check" 200 "$SITE/api/health"
 expect "home page" 200 "$SITE/"
 expect "sign-in page" 200 "$SITE/auth/signin"
-for job in marketing-events party-reminders account-deletions; do
+for job in marketing-events party-reminders ticket-refunds account-deletions; do
   expect "$job without the secret" 401 -X POST "$SITE/api/cron/$job"
   expect "$job with the secret" 200 -X POST -H "Authorization: Bearer $CRON_SECRET" "$SITE/api/cron/$job"
 done

@@ -150,11 +150,11 @@ run "phase_2_https_and_cutover" {
     error_message = "Cutover must alias apex and www, whatever they pointed at before."
   }
   assert {
-    condition     = length(aws_cloudwatch_event_rule.cron) == 3
-    error_message = "All three cron schedules must exist."
+    condition     = length(aws_cloudwatch_event_rule.cron) == 4
+    error_message = "All four cron schedules must exist."
   }
   assert {
-    condition     = aws_cloudwatch_event_rule.cron["marketing-events"].schedule_expression == "rate(5 minutes)" && aws_cloudwatch_event_rule.cron["party-reminders"].schedule_expression == "rate(10 minutes)" && aws_cloudwatch_event_rule.cron["account-deletions"].schedule_expression == "rate(1 hour)"
+    condition     = aws_cloudwatch_event_rule.cron["marketing-events"].schedule_expression == "rate(5 minutes)" && aws_cloudwatch_event_rule.cron["party-reminders"].schedule_expression == "rate(10 minutes)" && aws_cloudwatch_event_rule.cron["ticket-refunds"].schedule_expression == "rate(15 minutes)" && aws_cloudwatch_event_rule.cron["account-deletions"].schedule_expression == "rate(1 hour)"
     error_message = "Cron cadence must match the plan."
   }
   assert {
@@ -224,8 +224,8 @@ run "private_production" {
     error_message = "Seven addresses need three rules: AWS takes three values per condition."
   }
   assert {
-    condition     = length(local.machine_paths) == 4 && alltrue([for p in local.machine_paths : !strcontains(p, "*")])
-    error_message = "Scheduled calls: four exact paths, no wildcards."
+    condition     = length(local.machine_paths) == 5 && alltrue([for p in local.machine_paths : !strcontains(p, "*")])
+    error_message = "Scheduled calls: five exact paths, no wildcards."
   }
   assert {
     condition     = length(aws_lb_listener_rule.scheduled_calls) == 2 && alltrue([for g in local.machine_path_groups : length(g) <= 3]) && toset(flatten(local.machine_path_groups)) == toset(local.machine_paths)
