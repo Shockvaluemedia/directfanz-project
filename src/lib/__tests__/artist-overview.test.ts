@@ -3,6 +3,7 @@ jest.mock('@/lib/prisma', () => ({
     messages: { count: jest.fn() },
     tiers: { count: jest.fn() },
     drops: { count: jest.fn() },
+    artists: { findUnique: jest.fn() },
     subscriptions: { findMany: jest.fn() },
     purchases: { findMany: jest.fn() },
     comments: { findMany: jest.fn() },
@@ -30,6 +31,7 @@ beforeEach(() => {
   db.messages.count.mockResolvedValue(1);
   db.tiers.count.mockResolvedValue(1);
   db.drops.count.mockResolvedValue(1);
+  db.artists.findUnique.mockResolvedValue({ isStripeOnboarded: true });
   for (const model of ['subscriptions', 'purchases', 'comments', 'users'])
     db[model].findMany.mockResolvedValue([]);
 });

@@ -12,6 +12,8 @@ import {
   ROLE_LABELS,
   type Role,
 } from './company-shared';
+import type { PayoutState } from '@/lib/payout-account';
+import { PayoutSetup } from './payout-setup';
 import { Eyebrow, primaryButton, secondaryButton, StagePill } from './primitives';
 
 export interface CompanyPlace {
@@ -37,6 +39,9 @@ export interface CompanyDetails {
     refundsCents: number;
     platformFeeCents: number;
   } | null;
+  /** Where the company's own sales are paid. Null for anyone who can't set it up. */
+  payouts: PayoutState | null;
+  payoutLinkExpired: boolean;
   people: { id: string; email: string; role: Role; pending: boolean }[];
   /** Roles this person may invite, which are also the ones they may remove. */
   manages: Role[];
@@ -213,6 +218,21 @@ export function CompanyView({
                     </div>
                   ))}
                 </dl>
+              </section>
+            )}
+
+            {details.payouts && current && (
+              <section className={panelClass}>
+                <h2 className='text-xl font-semibold text-stage-text'>Company payouts</h2>
+                <p className='mb-5 mt-2 text-sm text-stage-muted'>
+                  Where the money goes for what {current.companyName} sells itself. Your
+                  artists&apos; own sales go to their own accounts.
+                </p>
+                <PayoutSetup
+                  state={details.payouts}
+                  startUrl={`/api/companies/${current.companyId}/payouts`}
+                  linkExpired={details.payoutLinkExpired}
+                />
               </section>
             )}
 

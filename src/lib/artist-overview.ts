@@ -24,7 +24,7 @@ export interface ArtistOverview {
   unreadMessages: number;
   activity: OverviewActivity[];
   /** Setup steps not done yet, in the order they are worth doing. */
-  todo: Array<'content' | 'tier' | 'drop'>;
+  todo: Array<'content' | 'tier' | 'drop' | 'payouts'>;
 }
 
 const SOLD: Record<string, string> = {
@@ -38,41 +38,46 @@ export async function getArtistOverview(
   now: Date = new Date()
 ): Promise<ArtistOverview> {
   const since = new Date(now.getTime() - WINDOW_MS);
-  const [audience, unreadMessages, tiers, drops, joined, sales, comments] = await Promise.all([
-    getAudienceAnalytics(artistId, '30d', now),
-    prisma.messages.count({ where: { recipientId: artistId, readAt: null } }),
-    prisma.tiers.count({ where: { artistId, isActive: true } }),
-    prisma.drops.count({ where: { artistId } }),
-    prisma.subscriptions.findMany({
-      where: { artistId, createdAt: { gte: since } },
-      orderBy: { createdAt: 'desc' },
-      take: ACTIVITY_LIMIT,
-      select: {
-        id: true,
-        createdAt: true,
-        users: { select: { displayName: true } },
-        tiers: { select: { name: true } },
-      },
-    }),
-    prisma.purchases.findMany({
-      where: { artistId, status: 'PAID', paidAt: { gte: since } },
-      orderBy: { paidAt: 'desc' },
-      take: ACTIVITY_LIMIT,
-      select: { id: true, fanId: true, itemType: true, paidAt: true },
-    }),
-    prisma.comments.findMany({
-      where: { content: { artistId }, fanId: { not: artistId }, createdAt: { gte: since } },
-      orderBy: { createdAt: 'desc' },
-      take: ACTIVITY_LIMIT,
-      select: {
-        id: true,
-        createdAt: true,
-        contentId: true,
-        users: { select: { displayName: true } },
-        content: { select: { title: true } },
-      },
-    }),
-  ]);
+  const [audience, unreadMessages, tiers, drops, seller, joined, sales, comments] =
+    await Promise.all([
+      getAudienceAnalytics(artistId, '30d', now),
+      prisma.messages.count({ where: { recipientId: artistId, readAt: null } }),
+      prisma.tiers.count({ where: { artistId, isActive: true } }),
+      prisma.drops.count({ where: { artistId } }),
+      prisma.artists.findUnique({
+        where: { userId: artistId },
+        select: { isStripeOnboarded: true },
+      }),
+      prisma.subscriptions.findMany({
+        where: { artistId, createdAt: { gte: since } },
+        orderBy: { createdAt: 'desc' },
+        take: ACTIVITY_LIMIT,
+        select: {
+          id: true,
+          createdAt: true,
+          users: { select: { displayName: true } },
+          tiers: { select: { name: true } },
+        },
+      }),
+      prisma.purchases.findMany({
+        where: { artistId, status: 'PAID', paidAt: { gte: since } },
+        orderBy: { paidAt: 'desc' },
+        take: ACTIVITY_LIMIT,
+        select: { id: true, fanId: true, itemType: true, paidAt: true },
+      }),
+      prisma.comments.findMany({
+        where: { content: { artistId }, fanId: { not: artistId }, createdAt: { gte: since } },
+        orderBy: { createdAt: 'desc' },
+        take: ACTIVITY_LIMIT,
+        select: {
+          id: true,
+          createdAt: true,
+          contentId: true,
+          users: { select: { displayName: true } },
+          content: { select: { title: true } },
+        },
+      }),
+    ]);
 
   const buyers = sales.length
     ? await prisma.users.findMany({
@@ -109,6 +114,7 @@ export async function getArtistOverview(
   if (audience.content.totalContent === 0) todo.push('content');
   if (tiers === 0) todo.push('tier');
   if (drops === 0) todo.push('drop');
+  if (!seller?.isStripeOnboarded) todo.push('payouts');
 
   return {
     members: audience.subscribers.current,
