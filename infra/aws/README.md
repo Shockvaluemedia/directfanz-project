@@ -82,13 +82,15 @@ the site's own address, which is right here because one task serves both.
    output. Optional variables: `NEXT_PUBLIC_APP_URL`,
    `NEXT_PUBLIC_SENTRY_DSN`.
 7. **First deploy.** Run "Deploy to AWS (manual)" from `main`. It builds the
-   image, starts it once against a throwaway database, pushes it, runs `prisma migrate deploy`, and rolls the service. Test on the
-   `load_balancer_url` output.
+   image, starts it once against a throwaway database, pushes it, runs `prisma migrate deploy`, and rolls the service. Check that the public pages
+   load on the `load_balancer_url` output. Sign-in only works over HTTPS (its
+   cookies are refused on plain HTTP), so test accounts after step 10.
 8. **Name servers.** At the registrar, replace directfanz.io's name servers
    with the four in the `route53_name_servers` output. The site keeps working
    from the copied records.
 9. **Phase 2 apply.** Set `enable_https = true` and apply. Terraform waits for
-   the certificate, then serves HTTPS.
+   the certificate, then serves HTTPS. Run the deploy again so the app gets its
+   new address (see below).
 10. **Cutover.** Remove the old apex/www site records from
     `existing_dns_records`, set `site_on_aws = true`, and apply.
 11. **Scheduled calls and IVS events.** Set `enable_schedules = true` and apply, then copy the
@@ -103,6 +105,13 @@ the site's own address, which is right here because one task serves both.
     worked: set `public_access = true` and apply.
 13. **Budget tag.** In Billing, activate the `Project` cost allocation tag so
     the budget counts DirectFanz resources.
+
+## Changing the app's settings
+
+Terraform writes settings and secret names to a template. An apply alone doesn't
+change the running app: run "Deploy to AWS (manual)" afterwards, for the same
+commit if nothing else changed. That covers `enable_https`,
+`see_integration_enabled`, `ivs_playback_key_pair_arn` and `app_environment`.
 
 ## Reaching the database
 
@@ -141,8 +150,6 @@ has no AWS credentials.
 - Nothing has run against real AWS: permissions, the certificate wait, the
   tunnel and Valkey over TLS are first proven by the phase 1 apply.
 - One task only. A second copy needs a socket.io Redis adapter first.
-- In phase 1 the site is plain HTTP on a test address, so use made-up accounts
-  only. Email links still point at the address baked into the image.
 - While the site is closed, Stripe and the other apps can't reach it either.
   Before test payments or the app links are turned on, either open the site or
   add their exact paths to the load balancer rules in `app.tf`.

@@ -11,7 +11,7 @@ resource "aws_budgets_budget" "monthly" {
   # cost allocation tag in Billing once after the first apply (README.md).
   cost_filter {
     name   = "TagKeyValue"
-    values = ["user:Project$${var.project}"]
+    values = [join("$", ["user:Project", var.project])]
   }
 
   notification {

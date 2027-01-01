@@ -35,6 +35,9 @@ env:
   ECS_CLUSTER: directfanz-prod-cluster
   ECS_SERVICE: directfanz-prod-app
   CONTAINER_NAME: app
+  # Terraform keeps the settings in the template family; the service runs the other one.
+  TASK_TEMPLATE: directfanz-prod-template
+  TASK_FAMILY: directfanz-prod
 
 jobs:
   deploy:
@@ -94,11 +97,10 @@ jobs:
           IMAGE: ${{ steps.push.outputs.image }}
         run: |
           set -euo pipefail
-          current_arn=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
-            --query 'services[0].taskDefinition' --output text)
-          aws ecs describe-task-definition --task-definition "$current_arn" --query 'taskDefinition' > current.json
-          jq --arg img "$IMAGE" --arg name "$CONTAINER_NAME" '
-            .containerDefinitions |= map(if .name == $name then .image = $img else . end)
+          aws ecs describe-task-definition --task-definition "$TASK_TEMPLATE" --query 'taskDefinition' > current.json
+          jq --arg img "$IMAGE" --arg name "$CONTAINER_NAME" --arg family "$TASK_FAMILY" '
+            .family = $family
+            | .containerDefinitions |= map(if .name == $name then .image = $img else . end)
             | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities,
                   .registeredAt, .registeredBy, .deregisteredAt)
           ' current.json > next.json
@@ -145,4 +147,11 @@ jobs:
             --task-definition "$TASK_DEF" --query 'service.serviceName' --output text
           echo "Waiting for the new task to pass health checks..."
           aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
+          # After an automatic rollback the service is stable too, but on the old version.
+          running=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+            --query "services[0].deployments[?status=='PRIMARY'].taskDefinition | [0]" --output text)
+          if [ "$running" != "$TASK_DEF" ]; then
+            echo "::error::The new version did not start and was rolled back to $running."
+            exit 1
+          fi
           echo "Deployed ${GITHUB_SHA} to $ECS_SERVICE"

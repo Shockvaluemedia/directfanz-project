@@ -199,8 +199,11 @@ resource "aws_iam_role_policy" "task" {
 
 # --- Task definition and service --------------------------------------------
 
+# Terraform owns this template. The deploy workflow copies its latest revision,
+# puts the new image in and registers that in the family local.name, which is
+# what the service runs. So a setting changed here goes live with the next deploy.
 resource "aws_ecs_task_definition" "app" {
-  family                   = local.name
+  family                   = "${local.name}-template"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   cpu                      = var.task_cpu
@@ -267,8 +270,8 @@ resource "aws_ecs_service" "app" {
     container_port   = 3000
   }
 
-  # The deploy workflow registers new task definition revisions; don't roll
-  # them back on the next terraform apply.
+  # The deploy workflow chooses the running revision; an apply must not put the
+  # template, with its placeholder image, in its place.
   lifecycle {
     ignore_changes = [task_definition]
   }

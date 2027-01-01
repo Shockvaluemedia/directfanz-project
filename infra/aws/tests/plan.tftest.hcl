@@ -140,6 +140,15 @@ run "closed_by_default" {
   command = plan
 
   assert {
+    condition     = one(aws_budgets_budget.monthly.cost_filter).values == tolist(["user:Project$directfanz"])
+    error_message = "The budget must count resources tagged Project=directfanz."
+  }
+  assert {
+    condition     = aws_ecs_task_definition.app.family == "directfanz-prod-template"
+    error_message = "The deploy workflow copies settings from this family (TASK_TEMPLATE)."
+  }
+
+  assert {
     condition     = aws_lb_listener.http.default_action[0].type == "fixed-response" && aws_lb_listener.http.default_action[0].fixed_response[0].status_code == "403"
     error_message = "The site must refuse visitors until it is opened."
   }
