@@ -20,6 +20,11 @@ const TODO: Record<ArtistOverview['todo'][number], { href: string; title: string
     title: 'Put something on sale',
     why: 'A drop sells a single, an EP or a bundle once, at your price.',
   },
+  payouts: {
+    href: '/dashboard/artist/payouts',
+    title: 'Set up payouts',
+    why: 'Fans can’t pay you until Stripe knows where to send the money.',
+  },
 };
 
 export interface ArtistTool {

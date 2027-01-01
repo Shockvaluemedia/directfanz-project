@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import Stripe from 'stripe';
 
 // Initialize Stripe with defensive checks for build time
@@ -57,28 +58,35 @@ export function calculatePlatformFeeCents(
 }
 
 /**
- * Create a Stripe Connect account for an artist
+ * Create a Stripe Connect account for a seller. sellerKey names the seller, so two requests
+ * at once get the same account. The details are part of the key because Stripe refuses a used
+ * key with different details.
  */
 export async function createStripeConnectAccount(
   email: string,
-  displayName: string
+  displayName: string,
+  sellerKey: string
 ): Promise<string> {
   if (!process.env.STRIPE_SECRET_KEY) {
     throw new Error('STRIPE_SECRET_KEY is not configured');
   }
 
+  const details = createHash('sha256').update(`${email}\n${displayName}`).digest('hex');
   try {
-    const account = await stripe.accounts.create({
-      type: 'express',
-      email,
-      business_profile: {
-        name: displayName,
+    const account = await stripe.accounts.create(
+      {
+        type: 'express',
+        email,
+        business_profile: {
+          name: displayName,
+        },
+        capabilities: {
+          card_payments: { requested: true },
+          transfers: { requested: true },
+        },
       },
-      capabilities: {
-        card_payments: { requested: true },
-        transfers: { requested: true },
-      },
-    });
+      { idempotencyKey: `connect-account-${sellerKey}-${details.slice(0, 16)}` }
+    );
 
     return account.id;
   } catch (error) {
@@ -107,19 +115,6 @@ export async function createAccountLink(
   } catch (error) {
     console.error('Error creating account link:', error);
     throw new Error('Failed to create account link');
-  }
-}
-
-/**
- * Check if a Stripe Connect account is fully onboarded
- */
-export async function checkAccountOnboardingStatus(accountId: string): Promise<boolean> {
-  try {
-    const account = await stripe.accounts.retrieve(accountId);
-    return account.details_submitted && account.charges_enabled;
-  } catch (error) {
-    console.error('Error checking account status:', error);
-    return false;
   }
 }
 
