@@ -1,9 +1,8 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { notificationService } from '@/lib/notifications';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 // GET /api/notifications - Fetch user notifications
 export async function GET(request: NextRequest) {
@@ -11,7 +10,7 @@ export async function GET(request: NextRequest) {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const { searchParams } = new URL(request.url);
@@ -34,10 +33,10 @@ export async function GET(request: NextRequest) {
       count: result.notifications.length,
     });
 
-    return apiSuccess(result);
+    return NextResponse.json(result);
   } catch (error) {
     logger.error('Failed to fetch notifications', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to fetch notifications');
+    return NextResponse.json({ error: 'Failed to fetch notifications' }, { status: 500 });
   }
 }
 
@@ -47,7 +46,7 @@ export async function POST(request: NextRequest) {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const body = await request.json();
@@ -55,7 +54,10 @@ export async function POST(request: NextRequest) {
 
     // Validate required fields
     if (!type || !title || !message) {
-      return apiError('BAD_REQUEST', 'Missing required fields: type, title, message');
+      return NextResponse.json(
+        { error: 'Missing required fields: type, title, message' },
+        { status: 400 }
+      );
     }
 
     // Send notification
@@ -77,12 +79,12 @@ export async function POST(request: NextRequest) {
       type,
     });
 
-    return apiSuccess({
+    return NextResponse.json({
       id: notificationId,
       message: 'Notification sent successfully',
     });
   } catch (error) {
     logger.error('Failed to create notification', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to create notification');
+    return NextResponse.json({ error: 'Failed to create notification' }, { status: 500 });
   }
 }

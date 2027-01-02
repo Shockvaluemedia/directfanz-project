@@ -1,22 +1,22 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { stripe } from '@/lib/stripe';
+import { getMemberPortalAccount } from '@/lib/membership';
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 const updateSubscriptionSchema = z.object({
   amount: z.number().min(0.01).optional(),
 });
 
-export async function GET(request: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   try {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const subscription = await prisma.subscriptions.findUnique({
@@ -40,22 +40,23 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     });
 
     if (!subscription) {
-      return apiError('NOT_FOUND', 'Subscription not found');
+      return NextResponse.json({ error: 'Subscription not found' }, { status: 404 });
     }
 
-    return apiSuccess({ subscription });
+    return NextResponse.json({ subscription });
   } catch (error) {
-    logger.error('Get subscription error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to fetch subscription');
+    console.error('Get subscription error:', error);
+    return NextResponse.json({ error: 'Failed to fetch subscription' }, { status: 500 });
   }
 }
 
-export async function PUT(request: NextRequest, { params }: { params: { id: string } }) {
+export async function PUT(request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   try {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const body = await request.json();
@@ -73,42 +74,49 @@ export async function PUT(request: NextRequest, { params }: { params: { id: stri
     });
 
     if (!subscription) {
-      return apiError('NOT_FOUND', 'Subscription not found');
+      return NextResponse.json({ error: 'Subscription not found' }, { status: 404 });
     }
 
     if (subscription.status !== 'ACTIVE') {
-      return apiError('BAD_REQUEST', 'Can only update active subscriptions');
+      return NextResponse.json({ error: 'Can only update active subscriptions' }, { status: 400 });
     }
 
     if (amount) {
       // Validate minimum amount
       if (amount < parseFloat(subscription.tiers.minimumPrice.toString())) {
-        return apiError('BAD_REQUEST', 'Amount is below minimum price');
+        return NextResponse.json({ error: 'Amount is below minimum price' }, { status: 400 });
       }
 
       // Update subscription amount in Stripe
       try {
+        // Memberships are billed on the artist's own Stripe account.
+        const stripeAccount = await getMemberPortalAccount(session.user.id, subscription.artistId);
         const stripeSubscription = await stripe.subscriptions.retrieve(
-          subscription.stripeSubscriptionId
+          subscription.stripeSubscriptionId,
+          { stripeAccount }
         );
 
         // Update the subscription item with new price
-        await stripe.subscriptions.update(subscription.stripeSubscriptionId, {
-          items: [
-            {
-              id: stripeSubscription.items.data[0].id,
-              price_data: {
-                currency: 'usd',
-                product: stripeSubscription.items.data[0].price.product as string,
-                unit_amount: Math.round(amount * 100),
-                recurring: {
-                  interval: 'month',
+        await stripe.subscriptions.update(
+          subscription.stripeSubscriptionId,
+          {
+            items: [
+              {
+                id: stripeSubscription.items.data[0].id,
+                price_data: {
+                  currency: 'usd',
+                  product: stripeSubscription.items.data[0].price.product as string,
+                  unit_amount: Math.round(amount * 100),
+                  recurring: {
+                    interval: 'month',
+                  },
                 },
               },
-            },
-          ],
-          proration_behavior: 'create_prorations',
-        });
+            ],
+            proration_behavior: 'create_prorations',
+          },
+          { stripeAccount }
+        );
 
         // Update local database
         await prisma.subscriptions.update({
@@ -116,34 +124,41 @@ export async function PUT(request: NextRequest, { params }: { params: { id: stri
           data: { amount },
         });
 
-        return apiSuccess({
+        return NextResponse.json({
           message: 'Subscription updated successfully',
           amount,
         });
       } catch (stripeError) {
-        logger.error('Stripe update error', {}, stripeError as Error);
-        return apiError('INTERNAL_ERROR', 'Failed to update subscription with payment provider');
+        console.error('Stripe update error:', stripeError);
+        return NextResponse.json(
+          { error: 'Failed to update subscription with payment provider' },
+          { status: 500 }
+        );
       }
     }
 
-    return apiSuccess({ message: 'No changes made' });
+    return NextResponse.json({ message: 'No changes made' });
   } catch (error) {
-    logger.error('Update subscription error', {}, error as Error);
+    console.error('Update subscription error:', error);
 
     if (error instanceof z.ZodError) {
-      return apiError('BAD_REQUEST', 'Invalid request data', error.errors);
+      return NextResponse.json(
+        { error: 'Invalid request data', details: error.issues },
+        { status: 400 }
+      );
     }
 
-    return apiError('INTERNAL_ERROR', 'Failed to update subscription');
+    return NextResponse.json({ error: 'Failed to update subscription' }, { status: 500 });
   }
 }
 
-export async function DELETE(request: NextRequest, { params }: { params: { id: string } }) {
+export async function DELETE(request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   try {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     // Get subscription and verify ownership
@@ -155,32 +170,61 @@ export async function DELETE(request: NextRequest, { params }: { params: { id: s
     });
 
     if (!subscription) {
-      return apiError('NOT_FOUND', 'Subscription not found');
+      return NextResponse.json({ error: 'Subscription not found' }, { status: 404 });
     }
 
     if (subscription.status === 'CANCELED') {
-      return apiError('BAD_REQUEST', 'Subscription is already canceled');
+      return NextResponse.json({ error: 'Subscription is already canceled' }, { status: 400 });
+    }
+    if (subscription.cancelAt) {
+      return NextResponse.json({ error: 'This membership is already set to end' }, { status: 400 });
     }
 
-    // Cancel subscription in Stripe
-    try {
-      await stripe.subscriptions.cancel(subscription.stripeSubscriptionId);
+    // A simulated one (before payments are set up) was never on Stripe, so nothing is paid and
+    // nothing would end it later.
+    const simulated = subscription.stripeSubscriptionId.startsWith('sim_');
+    // What the fan has paid for stays theirs. With nothing paid ahead, it ends now.
+    const paidAhead =
+      !simulated && subscription.status === 'ACTIVE' && subscription.currentPeriodEnd > new Date();
+    let endsAt = paidAhead ? subscription.currentPeriodEnd : null;
 
-      // Update local database (webhook will handle the final status update)
+    // Cancel subscription in Stripe, on the artist's own account
+    try {
+      if (!simulated) {
+        const stripeAccount = await getMemberPortalAccount(session.user.id, subscription.artistId);
+        if (paidAhead) {
+          const ending = await stripe.subscriptions.update(
+            subscription.stripeSubscriptionId,
+            { cancel_at_period_end: true },
+            { stripeAccount }
+          );
+          if (ending.cancel_at) endsAt = new Date(ending.cancel_at * 1000);
+        } else {
+          await stripe.subscriptions.cancel(subscription.stripeSubscriptionId, { stripeAccount });
+        }
+      }
+
+      // The webhook ends it when Stripe does.
       await prisma.subscriptions.update({
         where: { id: subscription.id },
-        data: { status: 'CANCELED' },
+        data: endsAt
+          ? { cancelAt: endsAt, updatedAt: new Date() }
+          : { status: 'CANCELED', updatedAt: new Date() },
       });
 
-      return apiSuccess({
+      return NextResponse.json({
         message: 'Subscription canceled successfully',
+        endsAt: endsAt?.toISOString() ?? null,
       });
     } catch (stripeError) {
-      logger.error('Stripe cancellation error', {}, stripeError as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to cancel subscription with payment provider');
+      console.error('Stripe cancellation error:', stripeError);
+      return NextResponse.json(
+        { error: 'Failed to cancel subscription with payment provider' },
+        { status: 500 }
+      );
     }
   } catch (error) {
-    logger.error('Cancel subscription error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to cancel subscription');
+    console.error('Cancel subscription error:', error);
+    return NextResponse.json({ error: 'Failed to cancel subscription' }, { status: 500 });
   }
 }

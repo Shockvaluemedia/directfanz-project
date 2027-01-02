@@ -1,18 +1,17 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { getUserAccessibleContent, getContentAccessSummary } from '@/lib/content-access';
 import { UserRole } from '@/types/database';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 // Get accessible content for a specific artist
-export async function GET(request: NextRequest, { params }: { params: { artistId: string } }) {
+export async function GET(request: NextRequest, props: { params: Promise<{ artistId: string }> }) {
+  const params = await props.params;
   try {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Authentication required');
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
     }
 
     const { searchParams } = new URL(request.url);
@@ -25,7 +24,10 @@ export async function GET(request: NextRequest, { params }: { params: { artistId
     if (summary) {
       const accessSummary = await getContentAccessSummary(session.user.id, params.artistId);
 
-      return apiSuccess(accessSummary);
+      return NextResponse.json({
+        success: true,
+        data: accessSummary,
+      });
     }
 
     // Get accessible content
@@ -35,9 +37,12 @@ export async function GET(request: NextRequest, { params }: { params: { artistId
       type,
     });
 
-    return apiSuccess(result);
+    return NextResponse.json({
+      success: true,
+      data: result,
+    });
   } catch (error) {
-    logger.error('Fan content access error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to fetch accessible content');
+    console.error('Fan content access error:', error);
+    return NextResponse.json({ error: 'Failed to fetch accessible content' }, { status: 500 });
   }
 }

@@ -1,17 +1,17 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiCreated, apiError } from '@/lib/api-response';
 
 // POST /api/challenges/[challengeId]/participate - Join a challenge
-export async function POST(request: NextRequest, { params }: { params: { challengeId: string } }) {
+export async function POST(request: NextRequest, props: { params: Promise<{ challengeId: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     // Get challenge details and check if it exists
@@ -35,31 +35,34 @@ export async function POST(request: NextRequest, { params }: { params: { challen
     });
 
     if (!challenge) {
-      return apiError('NOT_FOUND', 'Challenge not found');
+      return NextResponse.json({ error: 'Challenge not found' }, { status: 404 });
     }
 
     // Check if challenge and campaign are active
     if (challenge.status !== 'ACTIVE') {
-      return apiError('BAD_REQUEST', 'Challenge is not active');
+      return NextResponse.json({ error: 'Challenge is not active' }, { status: 400 });
     }
 
     if (challenge.campaigns.status !== 'ACTIVE') {
-      return apiError('BAD_REQUEST', 'Campaign is not active');
+      return NextResponse.json({ error: 'Campaign is not active' }, { status: 400 });
     }
 
     // Check if challenge has started (if it has a start date)
     if (challenge.startDate && new Date() < challenge.startDate) {
-      return apiError('BAD_REQUEST', 'Challenge has not started yet');
+      return NextResponse.json({ error: 'Challenge has not started yet' }, { status: 400 });
     }
 
     // Check if challenge has ended
     if (challenge.endDate && new Date() > challenge.endDate) {
-      return apiError('BAD_REQUEST', 'Challenge has ended');
+      return NextResponse.json({ error: 'Challenge has ended' }, { status: 400 });
     }
 
     // Check participation limits
     if (challenge.maxParticipants && challenge.participantCount >= challenge.maxParticipants) {
-      return apiError('BAD_REQUEST', 'Challenge has reached maximum participants');
+      return NextResponse.json(
+        { error: 'Challenge has reached maximum participants' },
+        { status: 400 }
+      );
     }
 
     // Check if user is already participating
@@ -74,7 +77,10 @@ export async function POST(request: NextRequest, { params }: { params: { challen
 
     if (existingParticipation) {
       if (existingParticipation.status === 'ACTIVE') {
-        return apiError('BAD_REQUEST', 'Already participating in this challenge');
+        return NextResponse.json(
+          { error: 'Already participating in this challenge' },
+          { status: 400 }
+        );
       } else {
         // Reactivate participation if it was withdrawn
         const updatedParticipation = await prisma.challenge_participations.update({
@@ -96,7 +102,7 @@ export async function POST(request: NextRequest, { params }: { params: { challen
           participationId: updatedParticipation.id,
         });
 
-        return apiSuccess(updatedParticipation);
+        return NextResponse.json(updatedParticipation);
       }
     }
 
@@ -169,7 +175,7 @@ export async function POST(request: NextRequest, { params }: { params: { challen
       challengeType: challenge.type,
     });
 
-    return apiCreated(participation);
+    return NextResponse.json(participation, { status: 201 });
   } catch (error) {
     logger.error(
       'Error joining challenge',
@@ -179,20 +185,18 @@ export async function POST(request: NextRequest, { params }: { params: { challen
       },
       error as Error
     );
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
 
 // DELETE /api/challenges/[challengeId]/participate - Leave a challenge
-export async function DELETE(
-  request: NextRequest,
-  { params }: { params: { challengeId: string } }
-) {
+export async function DELETE(request: NextRequest, props: { params: Promise<{ challengeId: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     // Find participation
@@ -218,16 +222,21 @@ export async function DELETE(
     });
 
     if (!participation) {
-      return apiError('NOT_FOUND', 'Not participating in this challenge');
+      return NextResponse.json({ error: 'Not participating in this challenge' }, { status: 404 });
     }
 
     if (participation.status !== 'ACTIVE') {
-      return apiError('BAD_REQUEST', 'Participation is not active');
+      return NextResponse.json({ error: 'Participation is not active' }, { status: 400 });
     }
 
     // Don't allow leaving if user has submissions (to maintain leaderboard integrity)
     if (participation.challenge_submissions.length > 0) {
-      return apiError('BAD_REQUEST', 'Cannot leave challenge after making submissions. You can withdraw instead.',);
+      return NextResponse.json(
+        {
+          error: 'Cannot leave challenge after making submissions. You can withdraw instead.',
+        },
+        { status: 400 }
+      );
     }
 
     // Remove participation
@@ -269,7 +278,7 @@ export async function DELETE(
       participationId: participation.id,
     });
 
-    return apiSuccess({ message: 'Successfully left challenge' });
+    return NextResponse.json({ message: 'Successfully left challenge' });
   } catch (error) {
     logger.error(
       'Error leaving challenge',
@@ -279,6 +288,6 @@ export async function DELETE(
       },
       error as Error
     );
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

@@ -1,19 +1,18 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
+import { onArtistAccount } from '@/lib/artist-stripe-account';
 import { prisma } from '@/lib/prisma';
 import { stripe } from '@/lib/stripe';
 import { generateInvoiceData } from '@/lib/billing';
 import { randomUUID } from 'crypto';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 export async function GET(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const url = new URL(request.url);
@@ -22,7 +21,7 @@ export async function GET(request: NextRequest) {
     const startingAfter = url.searchParams.get('startingAfter');
 
     if (!subscriptionId) {
-      return apiError('BAD_REQUEST', 'Missing subscriptionId parameter');
+      return NextResponse.json({ error: 'Missing subscriptionId parameter' }, { status: 400 });
     }
 
     // Get subscription and verify ownership
@@ -34,35 +33,39 @@ export async function GET(request: NextRequest) {
     });
 
     if (!subscription) {
-      return apiError('NOT_FOUND', 'Subscription not found');
+      return NextResponse.json({ error: 'Subscription not found' }, { status: 404 });
     }
 
     // Get invoices from Stripe
-    const stripeInvoices = await stripe.invoices.list({
-      subscription: subscription.stripeSubscriptionId,
-      limit,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    });
+    const account = await onArtistAccount(subscription.artistId);
+    const stripeInvoices = await stripe.invoices.list(
+      {
+        subscription: subscription.stripeSubscriptionId,
+        limit,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      },
+      account
+    );
 
     // Process invoices
     const invoices = [];
     for (const invoice of stripeInvoices.data) {
       try {
-        const invoiceData = await generateInvoiceData(invoice.id);
+        const invoiceData = await generateInvoiceData(invoice.id, account);
         invoices.push(invoiceData);
       } catch (error) {
-        logger.error(`Error generating invoice data for ${invoice.id}`, {}, error as Error);
+        console.error(`Error generating invoice data for ${invoice.id}:`, error);
         // Continue with other invoices
       }
     }
 
-    return apiSuccess({
+    return NextResponse.json({
       invoices,
       hasMore: stripeInvoices.has_more,
     });
   } catch (error) {
-    logger.error('Error retrieving invoices', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to retrieve invoices');
+    console.error('Error retrieving invoices:', error);
+    return NextResponse.json({ error: 'Failed to retrieve invoices' }, { status: 500 });
   }
 }
 
@@ -71,33 +74,40 @@ export async function POST(request: NextRequest) {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const body = await request.json();
-    const { stripeInvoiceId } = body;
+    const { stripeInvoiceId, subscriptionId } = body;
 
     if (!stripeInvoiceId) {
-      return apiError('BAD_REQUEST', 'Missing stripeInvoiceId parameter');
+      return NextResponse.json({ error: 'Missing stripeInvoiceId parameter' }, { status: 400 });
     }
-
-    // Get invoice from Stripe
-    const stripeInvoice = await stripe.invoices.retrieve(stripeInvoiceId);
+    // The membership says which artist's Stripe account the invoice is on.
+    if (!subscriptionId) {
+      return NextResponse.json({ error: 'Missing subscriptionId parameter' }, { status: 400 });
+    }
 
     // Verify ownership
     const subscription = await prisma.subscriptions.findUnique({
       where: {
-        stripeSubscriptionId: stripeInvoice.subscription as string,
+        id: subscriptionId,
         OR: [{ fanId: session.user.id }, { artistId: session.user.id }],
       },
     });
 
     if (!subscription) {
-      return apiError('NOT_FOUND', 'Subscription not found');
+      return NextResponse.json({ error: 'Subscription not found' }, { status: 404 });
+    }
+
+    const account = await onArtistAccount(subscription.artistId);
+    const stripeInvoice = await stripe.invoices.retrieve(stripeInvoiceId, account);
+    if (stripeInvoice.subscription !== subscription.stripeSubscriptionId) {
+      return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
     }
 
     // Generate invoice data
-    const invoiceData = await generateInvoiceData(stripeInvoiceId);
+    const invoiceData = await generateInvoiceData(stripeInvoiceId, account);
 
     // Store invoice in database
     const prorationAmount = invoiceData.items.some(item => item.description.includes('Proration'))
@@ -130,12 +140,12 @@ export async function POST(request: NextRequest) {
       RETURNING "id"
     `;
 
-    return apiSuccess({
+    return NextResponse.json({
       message: 'Invoice stored successfully',
       invoice,
     });
   } catch (error) {
-    logger.error('Error storing invoice', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to store invoice');
+    console.error('Error storing invoice:', error);
+    return NextResponse.json({ error: 'Failed to store invoice' }, { status: 500 });
   }
 }

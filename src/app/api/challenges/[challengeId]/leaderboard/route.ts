@@ -1,17 +1,17 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 // GET /api/challenges/[challengeId]/leaderboard - Get challenge leaderboard
-export async function GET(request: NextRequest, { params }: { params: { challengeId: string } }) {
+export async function GET(request: NextRequest, props: { params: Promise<{ challengeId: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const { searchParams } = new URL(request.url);
@@ -34,7 +34,7 @@ export async function GET(request: NextRequest, { params }: { params: { challeng
     });
 
     if (!challenge) {
-      return apiError('NOT_FOUND', 'Challenge not found');
+      return NextResponse.json({ error: 'Challenge not found' }, { status: 404 });
     }
 
     // Check access permissions
@@ -45,7 +45,7 @@ export async function GET(request: NextRequest, { params }: { params: { challeng
       challenge.status === 'COMPLETED';
 
     if (!canView) {
-      return apiError('FORBIDDEN', 'Access denied');
+      return NextResponse.json({ error: 'Access denied' }, { status: 403 });
     }
 
     // Get main leaderboard
@@ -120,7 +120,7 @@ export async function GET(request: NextRequest, { params }: { params: { challeng
       },
     });
 
-    return apiSuccess({
+    return NextResponse.json({
       challenge: {
         id: challenge.id,
         title: challenge.title,
@@ -151,17 +151,18 @@ export async function GET(request: NextRequest, { params }: { params: { challeng
       },
       error as Error
     );
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
 
 // POST /api/challenges/[challengeId]/leaderboard/refresh - Recalculate leaderboard
-export async function POST(request: NextRequest, { params }: { params: { challengeId: string } }) {
+export async function POST(request: NextRequest, props: { params: Promise<{ challengeId: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     // Check if user is the challenge owner or admin
@@ -175,11 +176,11 @@ export async function POST(request: NextRequest, { params }: { params: { challen
     });
 
     if (!challenge) {
-      return apiError('NOT_FOUND', 'Challenge not found');
+      return NextResponse.json({ error: 'Challenge not found' }, { status: 404 });
     }
 
     if (challenge.campaigns.artistId !== session.user.id && session.user.role !== 'ADMIN') {
-      return apiError('FORBIDDEN', 'Access denied');
+      return NextResponse.json({ error: 'Access denied' }, { status: 403 });
     }
 
     // Recalculate leaderboard
@@ -191,7 +192,7 @@ export async function POST(request: NextRequest, { params }: { params: { challen
       updatedEntries: updatedLeaderboard.length,
     });
 
-    return apiSuccess({
+    return NextResponse.json({
       message: 'Leaderboard recalculated successfully',
       updatedEntries: updatedLeaderboard.length,
     });
@@ -204,7 +205,7 @@ export async function POST(request: NextRequest, { params }: { params: { challen
       },
       error as Error
     );
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
 

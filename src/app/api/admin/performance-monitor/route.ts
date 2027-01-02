@@ -1,11 +1,10 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { subscriptionPerformanceMonitor } from '@/lib/subscription-performance-monitor';
 import { subscriptionCache } from '@/lib/subscription-cache';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 /**
  * Performance Monitoring API for Subscription Queries
@@ -17,7 +16,7 @@ export async function GET(request: NextRequest) {
     const session = await getServerSession(authOptions);
 
     if (!session?.user) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     // Verify admin access
@@ -27,7 +26,7 @@ export async function GET(request: NextRequest) {
     });
 
     if (!user || user.role !== 'ADMIN') {
-      return apiError('FORBIDDEN', 'Access denied. Admin role required.');
+      return NextResponse.json({ error: 'Access denied. Admin role required.' }, { status: 403 });
     }
 
     const { searchParams } = new URL(request.url);
@@ -41,7 +40,12 @@ export async function GET(request: NextRequest) {
     switch (action) {
       case 'query-analysis':
         if (!operation) {
-          return apiError('BAD_REQUEST', 'Operation parameter required for query analysis',);
+          return NextResponse.json(
+            {
+              error: 'Operation parameter required for query analysis',
+            },
+            { status: 400 }
+          );
         }
         return await handleQueryAnalysis(operation, timeRangeMs);
 
@@ -62,7 +66,10 @@ export async function GET(request: NextRequest) {
     }
   } catch (error) {
     logger.error('Performance monitor API error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to fetch performance monitoring data');
+    return NextResponse.json(
+      { error: 'Failed to fetch performance monitoring data' },
+      { status: 500 }
+    );
   }
 }
 
@@ -80,7 +87,9 @@ async function handleOverview(timeRangeMs: number) {
   // Calculate system health score
   const healthScore = calculateSystemHealthScore(performanceStats, recentAlerts, cacheHealth);
 
-  return apiSuccess({ timestamp: new Date().toISOString(),
+  return NextResponse.json({
+    success: true,
+    timestamp: new Date().toISOString(),
     data: {
       overview: {
         healthScore,
@@ -111,32 +120,39 @@ async function handleOverview(timeRangeMs: number) {
       },
       topOperations,
       recommendations: generateRecommendations(performanceStats, recentAlerts),
-    } });
+    },
+  });
 }
 
 // Handle detailed query analysis for specific operation
 async function handleQueryAnalysis(operation: string, timeRangeMs: number) {
   const analysis = subscriptionPerformanceMonitor.getQueryAnalysis(operation, timeRangeMs);
 
-  return apiSuccess({ timestamp: new Date().toISOString(),
+  return NextResponse.json({
+    success: true,
+    timestamp: new Date().toISOString(),
     data: {
       operation,
       analysis,
       timeRange: formatTimeRange(timeRangeMs),
-    } });
+    },
+  });
 }
 
 // Handle performance data export
 async function handleExportData(timeRangeMs: number) {
   const exportData = subscriptionPerformanceMonitor.exportData(timeRangeMs);
 
-  return apiSuccess({ timestamp: new Date().toISOString(),
+  return NextResponse.json({
+    success: true,
+    timestamp: new Date().toISOString(),
     data: exportData,
     downloadInfo: {
       filename: `performance-data-${new Date().toISOString().split('T')[0]}.json`,
       size: JSON.stringify(exportData).length,
       recordCount: exportData.metrics.length,
-    } });
+    },
+  });
 }
 
 // Handle alerts retrieval
@@ -156,13 +172,16 @@ async function handleGetAlerts(timeRangeMs: number) {
     {} as Record<string, Record<string, number>>
   );
 
-  return apiSuccess({ timestamp: new Date().toISOString(),
+  return NextResponse.json({
+    success: true,
+    timestamp: new Date().toISOString(),
     data: {
       alerts: alerts.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime()),
       summary: alertSummary,
       total: alerts.length,
       timeRange: formatTimeRange(timeRangeMs),
-    } });
+    },
+  });
 }
 
 // Handle cleanup of old data
@@ -170,8 +189,11 @@ async function handleCleanup() {
   const olderThanMs = 7 * 24 * 60 * 60 * 1000; // 7 days
   subscriptionPerformanceMonitor.cleanup(olderThanMs);
 
-  return apiSuccess({ message: 'Performance monitoring data cleanup completed',
-    timestamp: new Date().toISOString() });
+  return NextResponse.json({
+    success: true,
+    message: 'Performance monitoring data cleanup completed',
+    timestamp: new Date().toISOString(),
+  });
 }
 
 // Handle performance test
@@ -189,7 +211,12 @@ async function handleTestPerformance() {
     `;
 
     if (testArtist.length === 0) {
-      return apiError('BAD_REQUEST', 'No artists with subscription data found for testing',);
+      return NextResponse.json(
+        {
+          error: 'No artists with subscription data found for testing',
+        },
+        { status: 400 }
+      );
     }
 
     const artistId = testArtist[0].id;
@@ -218,14 +245,23 @@ async function handleTestPerformance() {
 
     const duration = Date.now() - startTime;
 
-    return apiSuccess({ message: 'Performance test completed',
+    return NextResponse.json({
+      success: true,
+      message: 'Performance test completed',
       data: {
         artistId,
         duration,
         timestamp: new Date().toISOString(),
-      } });
+      },
+    });
   } catch (error) {
-    return apiError('INTERNAL_ERROR', 'Performance test failed', error instanceof Error ? error.message : 'Unknown error');
+    return NextResponse.json(
+      {
+        error: 'Performance test failed',
+        details: error instanceof Error ? error.message : 'Unknown error',
+      },
+      { status: 500 }
+    );
   }
 }
 
@@ -355,7 +391,7 @@ export async function POST(request: NextRequest) {
     const session = await getServerSession(authOptions);
 
     if (!session?.user) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const user = await prisma.users.findUnique({
@@ -364,7 +400,7 @@ export async function POST(request: NextRequest) {
     });
 
     if (!user || user.role !== 'ADMIN') {
-      return apiError('FORBIDDEN', 'Access denied. Admin role required.');
+      return NextResponse.json({ error: 'Access denied. Admin role required.' }, { status: 403 });
     }
 
     const body = await request.json();
@@ -373,20 +409,34 @@ export async function POST(request: NextRequest) {
     switch (action) {
       case 'reset-metrics':
         subscriptionPerformanceMonitor.resetMetrics();
-        return apiSuccess({ message: 'Performance metrics reset successfully' });
+        return NextResponse.json({
+          success: true,
+          message: 'Performance metrics reset successfully',
+        });
 
       case 'update-thresholds':
         if (!config || typeof config !== 'object') {
-          return apiError('BAD_REQUEST', 'Config object is required for threshold update');
+          return NextResponse.json(
+            { error: 'Config object is required for threshold update' },
+            { status: 400 }
+          );
         }
         subscriptionPerformanceMonitor.updateThresholds(config);
-        return apiSuccess({ message: 'Performance thresholds updated successfully' });
+        return NextResponse.json({
+          success: true,
+          message: 'Performance thresholds updated successfully',
+        });
 
       default:
-        return apiError('BAD_REQUEST', 'Invalid action',);
+        return NextResponse.json(
+          {
+            error: 'Invalid action',
+          },
+          { status: 400 }
+        );
     }
   } catch (error) {
     logger.error('Performance monitor configuration error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to update configuration');
+    return NextResponse.json({ error: 'Failed to update configuration' }, { status: 500 });
   }
 }

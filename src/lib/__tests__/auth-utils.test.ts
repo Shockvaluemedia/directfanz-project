@@ -18,7 +18,7 @@ const updateProfileSchema = z.object({
   displayName: z.string().min(2, 'Display name must be at least 2 characters').optional(),
   bio: z.string().max(500, 'Bio must be less than 500 characters').optional(),
   avatar: z.string().url('Invalid avatar URL').optional(),
-  socialLinks: z.record(z.string().url('Invalid URL')).optional(),
+  socialLinks: z.record(z.string(), z.string().url('Invalid URL')).optional(),
 });
 
 // Define password utilities locally for testing

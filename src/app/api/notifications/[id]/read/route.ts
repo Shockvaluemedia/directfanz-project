@@ -1,23 +1,23 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { notificationService } from '@/lib/notifications';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 interface RouteParams {
-  params: {
+  params: Promise<{
     id: string;
-  };
+  }>;
 }
 
 // POST /api/notifications/[id]/read - Mark notification as read
-export async function POST(request: NextRequest, { params }: RouteParams) {
+export async function POST(request: NextRequest, props: RouteParams) {
+  const params = await props.params;
   try {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const notificationId = params.id;
@@ -30,7 +30,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       userId: session.user.id,
     });
 
-    return apiSuccess({ message: 'Notification marked as read' });
+    return NextResponse.json({ message: 'Notification marked as read' });
   } catch (error) {
     logger.error(
       'Failed to mark notification as read',
@@ -40,6 +40,6 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       error as Error
     );
 
-    return apiError('INTERNAL_ERROR', 'Failed to mark notification as read');
+    return NextResponse.json({ error: 'Failed to mark notification as read' }, { status: 500 });
   }
 }

@@ -1,75 +1,88 @@
-import { NextRequest } from 'next/server';
-import { prisma } from '@/lib/prisma';
-import { z } from 'zod';
-import { logger } from '@/lib/logger';
+import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
-import crypto from 'crypto';
-import { apiSuccess, apiError, apiValidationError } from '@/lib/api-response';
+import { z } from 'zod';
+import { prisma } from '@/lib/database';
+import { logger } from '@/lib/logger';
+import { hashResetToken, userIdFromResetIdentifier } from '@/lib/password-reset';
 
+// Defined inline (like change-password) because @/lib/validations is mocked in
+// the auth integration tests. Minimum length matches the other password schemas.
 const resetPasswordSchema = z.object({
-  token: z.string().min(1, 'Reset token is required'),
-  password: z
-    .string()
-    .min(8, 'Password must be at least 8 characters')
-    .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
-    .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
-    .regex(/[0-9]/, 'Password must contain at least one number'),
+  token: z.string().min(1, 'Reset token is required').max(256),
+  newPassword: z.string().min(8, 'Password must be at least 8 characters'),
 });
+
+// One message for missing, foreign, and expired tokens so the response never
+// reveals which it was.
+function invalidTokenResponse() {
+  return NextResponse.json(
+    { error: 'Password reset token is invalid or has expired' },
+    { status: 400 }
+  );
+}
 
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { token, password } = resetPasswordSchema.parse(body);
+    const parsed = resetPasswordSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: 'Invalid input', details: parsed.error.issues },
+        { status: 400 }
+      );
+    }
+    const { token, newPassword } = parsed.data;
 
-    // Hash the incoming token to compare with stored hash
-    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-
-    // Find a valid, non-expired token
-    const storedToken = await prisma.verificationtokens.findFirst({
-      where: {
-        token: tokenHash,
-        identifier: { startsWith: 'password-reset:' },
-        expires: { gt: new Date() },
-      },
+    // Only the hash is stored, so look the token up by its hash.
+    const tokenHash = hashResetToken(token);
+    const record = await prisma.verificationtokens.findUnique({
+      where: { token: tokenHash },
     });
 
-    if (!storedToken) {
-      return apiError('BAD_REQUEST', 'Invalid or expired password reset token');
+    // Rows without the pwreset: prefix belong to NextAuth magic links, not us.
+    const userId = record ? userIdFromResetIdentifier(record.identifier) : null;
+    if (!record || !userId) {
+      return invalidTokenResponse();
     }
 
-    // Extract user ID from identifier
-    const userId = storedToken.identifier.replace('password-reset:', '');
+    if (new Date(record.expires).getTime() <= Date.now()) {
+      // Expired links are dead; remove the row so it can't linger.
+      await prisma.verificationtokens.deleteMany({ where: { token: tokenHash } });
+      return invalidTokenResponse();
+    }
 
-    // Hash the new password
-    const hashedPassword = await bcrypt.hash(password, 12);
-
-    // Update user password
-    await prisma.users.update({
+    // The token table has no FK to users, so a deleted account can leave a
+    // dangling token behind.
+    const user = await prisma.users.findUnique({
       where: { id: userId },
-      data: { password: hashedPassword },
+      select: { id: true },
     });
-
-    // Delete the used token (and any other reset tokens for this user)
-    await prisma.verificationtokens.deleteMany({
-      where: { identifier: storedToken.identifier },
-    });
-
-    // Invalidate all existing sessions for this user
-    await prisma.sessions.deleteMany({
-      where: { userId },
-    });
-
-    logger.info('Password reset successful', { userId });
-
-    return apiSuccess({
-      message: 'Password reset successfully. Please sign in with your new password.',
-    });
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      return apiValidationError(error.errors);
+    if (!user) {
+      return invalidTokenResponse();
     }
 
-    logger.error('Reset password error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to reset password');
+    const hashedPassword = await bcrypt.hash(newPassword, 12);
+
+    await prisma.$transaction(async tx => {
+      await tx.users.update({
+        where: { id: userId },
+        data: { password: hashedPassword, updatedAt: new Date() },
+      });
+      // Consume the token (single-use) and drop any siblings for this user.
+      await tx.verificationtokens.deleteMany({ where: { identifier: record.identifier } });
+      // Sessions are stateless JWTs and can't be revoked here, but refresh
+      // tokens can, so other devices can't silently mint new sessions.
+      await tx.refresh_tokens.updateMany({
+        where: { userId, isRevoked: false },
+        data: { isRevoked: true, updatedAt: new Date() },
+      });
+    });
+
+    logger.securityEvent('password_reset_completed', 'medium', { userId });
+
+    return NextResponse.json({ success: true, message: 'Password reset successfully' });
+  } catch (error) {
+    logger.error('Password reset error', {}, error as Error);
+    return NextResponse.json({ error: 'Failed to reset password' }, { status: 500 });
   }
 }

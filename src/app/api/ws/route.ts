@@ -1,5 +1,4 @@
 import { NextRequest } from 'next/server';
-import { logger } from '@/lib/logger';
 
 interface SSEMessage {
   type: string;
@@ -119,7 +118,7 @@ export async function POST(request: NextRequest) {
       headers: { 'Content-Type': 'application/json' },
     });
   } catch (error) {
-    logger.error('SSE POST error', {}, error as Error);
+    console.error('SSE POST error:', error);
     return new Response(JSON.stringify({ error: 'Invalid request' }), {
       status: 400,
       headers: { 'Content-Type': 'application/json' },
@@ -141,7 +140,7 @@ function broadcastToContent(contentId: string, message: any, excludeClientId?: s
         const sseMessage = `data: ${JSON.stringify(message)}\n\n`;
         controller.enqueue(new TextEncoder().encode(sseMessage));
       } catch (error) {
-        logger.error('Error sending SSE message to client', {}, error as Error);
+        console.error('Error sending SSE message to client:', error);
         // Remove dead connection
         connections.delete(clientId);
         subscribers.delete(clientId);
@@ -160,7 +159,7 @@ function broadcastToUser(userId: string, message: any) {
       const sseMessage = `data: ${JSON.stringify(message)}\n\n`;
       controller.enqueue(new TextEncoder().encode(sseMessage));
     } catch (error) {
-      logger.error('Error sending SSE message to user', {}, error as Error);
+      console.error('Error sending SSE message to user:', error);
       connections.delete(clientId);
     }
   }
@@ -174,7 +173,7 @@ function broadcastToAll(message: any, excludeClientId?: string) {
       const sseMessage = `data: ${JSON.stringify(message)}\n\n`;
       controller.enqueue(new TextEncoder().encode(sseMessage));
     } catch (error) {
-      logger.error('Error broadcasting SSE message', {}, error as Error);
+      console.error('Error broadcasting SSE message:', error);
       connections.delete(clientId);
     }
   });

@@ -1,10 +1,8 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { GDPRComplianceService } from '@/lib/legal-compliance';
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 const consentPostSchema = z.object({
   categories: z
@@ -24,19 +22,32 @@ export async function POST(request: NextRequest) {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized. You must be logged in to manage consent.');
+      return NextResponse.json(
+        { success: false, error: 'Unauthorized. You must be logged in to manage consent.' },
+        { status: 401 }
+      );
     }
 
     const body = await request.json();
     const parsed = consentPostSchema.safeParse(body);
 
     if (!parsed.success) {
-      return apiError('BAD_REQUEST', 'Validation failed');
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Validation failed',
+          details: parsed.error.issues.map(e => ({
+            field: e.path.join('.'),
+            message: e.message,
+          })),
+        },
+        { status: 400 }
+      );
     }
 
     const { categories, source } = parsed.data;
 
-    const ip = request.ip || request.headers.get('x-forwarded-for') || undefined;
+    const ip = request.headers.get('x-forwarded-for') || undefined;
     const userAgent = request.headers.get('user-agent') || undefined;
 
     const consentIds: string[] = [];
@@ -54,14 +65,23 @@ export async function POST(request: NextRequest) {
       consentIds.push(consentId);
     }
 
-    return apiSuccess({ consentIds,
-      message: 'Consent preferences have been recorded successfully.' });
+    return NextResponse.json({
+      success: true,
+      consentIds,
+      message: 'Consent preferences have been recorded successfully.',
+    });
   } catch (error) {
     if (error instanceof SyntaxError) {
-      return apiError('BAD_REQUEST', 'Invalid JSON in request body');
+      return NextResponse.json(
+        { success: false, error: 'Invalid JSON in request body' },
+        { status: 400 }
+      );
     }
-    logger.error('Consent recording error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'An internal error occurred while recording consent');
+    console.error('Consent recording error:', error);
+    return NextResponse.json(
+      { success: false, error: 'An internal error occurred while recording consent' },
+      { status: 500 }
+    );
   }
 }
 
@@ -71,7 +91,10 @@ export async function GET() {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized. You must be logged in to view consent records.');
+      return NextResponse.json(
+        { success: false, error: 'Unauthorized. You must be logged in to view consent records.' },
+        { status: 401 }
+      );
     }
 
     const consents = await GDPRComplianceService.getUserConsents(session.user.id);
@@ -83,10 +106,16 @@ export async function GET() {
       consentSummary[category] = hasConsent;
     }
 
-    return apiSuccess({ consents,
-      summary: consentSummary });
+    return NextResponse.json({
+      success: true,
+      consents,
+      summary: consentSummary,
+    });
   } catch (error) {
-    logger.error('Get consents error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'An internal error occurred while retrieving consent records');
+    console.error('Get consents error:', error);
+    return NextResponse.json(
+      { success: false, error: 'An internal error occurred while retrieving consent records' },
+      { status: 500 }
+    );
   }
 }

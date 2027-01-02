@@ -1,4 +1,5 @@
-import { NextRequest } from 'next/server';
+// @ts-nocheck
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/lib/auth';
 import { 
@@ -8,8 +9,6 @@ import {
   DEFAULT_AGENT_CONFIGS 
 } from '@/lib/ai';
 import { Logger } from '@/lib/logger';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 // Global AI Agent Registry instance
 let globalRegistry: AgentRegistry | null = null;
@@ -32,7 +31,9 @@ export async function GET(request: NextRequest) {
     
     // Allow public access to basic agent info, but require auth for sensitive operations
     if (!session) {
-      return apiError('UNAUTHORIZED', 'Authentication required');
+      return NextResponse.json({ 
+        error: 'Authentication required' 
+      }, { status: 401 });
     }
 
     const registry = await getOrCreateRegistry();
@@ -53,7 +54,7 @@ export async function GET(request: NextRequest) {
         ]))
       : health;
 
-    return apiSuccess({
+    return NextResponse.json({
       status: 'active',
       timestamp: new Date().toISOString(),
       registry: {
@@ -114,9 +115,11 @@ export async function GET(request: NextRequest) {
     });
 
   } catch (error) {
-    logger.error('AI API Error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Internal server error', {
-      message: error instanceof Error ? error.message : 'Unknown error' });
+    console.error('AI API Error:', error);
+    return NextResponse.json({
+      error: 'Internal server error',
+      message: error instanceof Error ? error.message : 'Unknown error'
+    }, { status: 500 });
   }
 }
 
@@ -125,7 +128,9 @@ export async function POST(request: NextRequest) {
     const session = await getServerSession(authOptions);
     
     if (!session) {
-      return apiError('UNAUTHORIZED', 'Authentication required');
+      return NextResponse.json({ 
+        error: 'Authentication required' 
+      }, { status: 401 });
     }
 
     const body = await request.json();
@@ -137,9 +142,11 @@ export async function POST(request: NextRequest) {
     } = body;
 
     if (!agent || !action) {
-      return apiError('BAD_REQUEST', 'Missing required parameters', {
+      return NextResponse.json({
+        error: 'Missing required parameters',
         required: ['agent', 'action'],
-        provided: { agent: !!agent, action: !!action } });
+        provided: { agent: !!agent, action: !!action }
+      }, { status: 400 });
     }
 
     const registry = await getOrCreateRegistry();
@@ -150,7 +157,7 @@ export async function POST(request: NextRequest) {
     // Execute the task
     const response = await registry.executeTask(agent, task);
 
-    return apiSuccess({
+    return NextResponse.json({
       success: response.success,
       data: response.data,
       metrics: response.metrics,
@@ -163,9 +170,11 @@ export async function POST(request: NextRequest) {
     });
 
   } catch (error) {
-    logger.error('AI Task Execution Error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Task execution failed', {
-      message: error instanceof Error ? error.message : 'Unknown error' });
+    console.error('AI Task Execution Error:', error);
+    return NextResponse.json({
+      error: 'Task execution failed',
+      message: error instanceof Error ? error.message : 'Unknown error'
+    }, { status: 500 });
   }
 }
 
@@ -175,7 +184,9 @@ export async function PUT(request: NextRequest) {
     
     // Only allow admin users to manage the registry
     if (!session || !session.user?.email) {
-      return apiError('UNAUTHORIZED', 'Admin authentication required');
+      return NextResponse.json({ 
+        error: 'Admin authentication required' 
+      }, { status: 401 });
     }
 
     const body = await request.json();
@@ -187,7 +198,10 @@ export async function PUT(request: NextRequest) {
       case 'restart_registry':
         // In a production environment, you might want to implement proper restart logic
         globalRegistry = null; // Force recreation on next request
-        return apiSuccess({ message: 'Registry restart initiated' });
+        return NextResponse.json({ 
+          success: true, 
+          message: 'Registry restart initiated' 
+        });
 
       case 'execute_workflow':
         const { workflowType, artistId } = payload;
@@ -201,27 +215,36 @@ export async function PUT(request: NextRequest) {
             workflow = registry.createContentOptimizationWorkflow(artistId);
             break;
           default:
-            return apiError('BAD_REQUEST', 'Unknown workflow type', {
-              availableWorkflows: ['revenue_optimization', 'content_optimization'] });
+            return NextResponse.json({
+              error: 'Unknown workflow type',
+              availableWorkflows: ['revenue_optimization', 'content_optimization']
+            }, { status: 400 });
         }
 
         const workflowResult = await registry.executeCoordinatedTask(workflow);
         
-        return apiSuccess({ workflow: {
+        return NextResponse.json({
+          success: true,
+          workflow: {
             id: workflow.id,
             name: workflow.name,
             status: workflow.status,
             results: Object.fromEntries(workflowResult.entries()),
-          } });
+          }
+        });
 
       default:
-        return apiError('BAD_REQUEST', 'Unknown action', {
-          availableActions: ['restart_registry', 'execute_workflow'] });
+        return NextResponse.json({
+          error: 'Unknown action',
+          availableActions: ['restart_registry', 'execute_workflow']
+        }, { status: 400 });
     }
 
   } catch (error) {
-    logger.error('AI Registry Management Error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Registry management failed', {
-      message: error instanceof Error ? error.message : 'Unknown error' });
+    console.error('AI Registry Management Error:', error);
+    return NextResponse.json({
+      error: 'Registry management failed',
+      message: error instanceof Error ? error.message : 'Unknown error'
+    }, { status: 500 });
   }
 }

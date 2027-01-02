@@ -1,26 +1,29 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { createCustomerPortalSession, createOrRetrieveCustomer } from '@/lib/stripe';
+import { getMemberPortalAccount, MembershipError } from '@/lib/membership';
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
-const portalSchema = z.object({
-  stripeAccountId: z.string(),
-});
+// The fan names the artist; the Stripe account comes from our database, so a
+// request can't open a portal on someone else's account.
+const portalSchema = z
+  .object({
+    artistId: z.string().min(1),
+  })
+  .strict();
 
 export async function POST(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const body = await request.json();
-    const { stripeAccountId } = portalSchema.parse(body);
+    const { artistId } = portalSchema.parse(body);
 
     // Get user details
     const user = await prisma.users.findUnique({
@@ -28,8 +31,10 @@ export async function POST(request: NextRequest) {
     });
 
     if (!user || user.role !== 'FAN') {
-      return apiError('FORBIDDEN', 'Only fans can access customer portal');
+      return NextResponse.json({ error: 'Only fans can access customer portal' }, { status: 403 });
     }
+
+    const stripeAccountId = await getMemberPortalAccount(user.id, artistId);
 
     // Create or retrieve customer
     const customerId = await createOrRetrieveCustomer(
@@ -44,16 +49,23 @@ export async function POST(request: NextRequest) {
 
     const portalUrl = await createCustomerPortalSession(customerId, returnUrl, stripeAccountId);
 
-    return apiSuccess({
+    return NextResponse.json({
       portalUrl,
     });
   } catch (error) {
-    logger.error('Create portal session error', {}, error as Error);
-
-    if (error instanceof z.ZodError) {
-      return apiError('BAD_REQUEST', 'Invalid request data', error.errors);
+    if (error instanceof MembershipError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
     }
 
-    return apiError('INTERNAL_ERROR', 'Failed to create portal session');
+    console.error('Create portal session error:', error);
+
+    if (error instanceof z.ZodError) {
+      return NextResponse.json(
+        { error: 'Invalid request data', details: error.issues },
+        { status: 400 }
+      );
+    }
+
+    return NextResponse.json({ error: 'Failed to create portal session' }, { status: 500 });
   }
 }

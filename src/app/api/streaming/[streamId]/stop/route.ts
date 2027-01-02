@@ -1,27 +1,29 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withStreamManagement, updateStreamStatus } from '@/lib/streaming-auth';
 import { triggerStreamEvent } from '@/lib/pusher';
 import { prisma } from '@/lib/prisma';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
-export async function POST(
-  request: NextRequest,
-  { params }: { params: { streamId: string } }
-) {
+export async function POST(request: NextRequest, props: { params: Promise<{ streamId: string }> }) {
+  const params = await props.params;
   return withStreamManagement<any>(request, async (req) => {
     try {
       const { streamId } = params;
 
       if (!streamId) {
-        return apiError('BAD_REQUEST', 'Stream ID is required');
+        return NextResponse.json(
+          { error: 'Stream ID is required' },
+          { status: 400 }
+        );
       }
 
       // Update stream status and set endedAt timestamp
       const updated = await updateStreamStatus(streamId, 'stopped');
 
       if (!updated) {
-        return apiError('INTERNAL_ERROR', 'Failed to stop stream');
+        return NextResponse.json(
+          { error: 'Failed to stop stream' },
+          { status: 500 }
+        );
       }
 
       const endedAt = new Date();
@@ -44,15 +46,18 @@ export async function POST(
         endedAt: endedAt.toISOString(),
       });
 
-      return apiSuccess({
+      return NextResponse.json({
         streamId,
         status: 'ENDED',
         message: 'Stream has ended',
         endedAt: endedAt.toISOString(),
       });
     } catch (error) {
-      logger.error('Stream stop error', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to stop stream');
+      console.error('Stream stop error:', error);
+      return NextResponse.json(
+        { error: 'Failed to stop stream' },
+        { status: 500 }
+      );
     }
   });
 }

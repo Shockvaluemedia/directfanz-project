@@ -1,4 +1,4 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
 // Force dynamic rendering for this route
 export const dynamic = 'force-dynamic';
@@ -7,7 +7,6 @@ import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 const recommendationSchema = z.object({
   type: z.enum(['artists', 'content', 'tiers', 'mixed']).default('mixed'),
@@ -68,8 +67,9 @@ export async function GET(request: NextRequest) {
         tierCount: recommendations.tiers.length,
       });
 
-      return apiSuccess({
-        ...recommendations,
+      return NextResponse.json({
+        success: true,
+        data: recommendations,
         metadata: {
           generatedAt: new Date().toISOString(),
           algorithm: recommendations.algorithm,
@@ -88,11 +88,17 @@ export async function GET(request: NextRequest) {
       });
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return apiError('BAD_REQUEST', 'Invalid parameters', error.errors);
+        return NextResponse.json(
+          {
+            error: 'Invalid parameters',
+            details: error.issues,
+          },
+          { status: 400 }
+        );
       }
 
       logger.error('Recommendations endpoint error', { userId: req.user?.id }, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to generate recommendations');
+      return NextResponse.json({ error: 'Failed to generate recommendations' }, { status: 500 });
     }
   });
 }

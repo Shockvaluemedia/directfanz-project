@@ -1,25 +1,23 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
 import { sendNotification } from '@/lib/notifications';
-import { apiSuccess, apiError } from '@/lib/api-response';
-// WebSocket instance - optional, only available when running with custom server
-const webSocketInstance: {
-  emitToConversation: (...args: unknown[]) => void;
-  isUserOnline: (userId: string) => boolean;
-} | null = null;
+import { fileUrlField } from '@/lib/storage/validation';
+import { storageRefOwnershipError } from '@/lib/storage/refs';
+import { MESSAGE_MAX_LENGTH, messageBlockedReason } from '@/lib/messages';
+import { idSchema } from '@/lib/validations';
 
 const sendMessageSchema = z.object({
-  recipientId: z.string().cuid(),
-  content: z.string().min(1).max(1000),
+  recipientId: idSchema,
+  content: z.string().trim().min(1).max(MESSAGE_MAX_LENGTH),
   type: z.enum(['text', 'image', 'audio']).default('text'),
-  attachmentUrl: z.string().url().optional(),
+  attachmentUrl: fileUrlField().optional(),
 });
 
 const getMessagesSchema = z.object({
-  conversationWith: z.string().cuid(),
+  conversationWith: idSchema,
   limit: z.number().min(1).max(50).default(20),
   offset: z.number().min(0).default(0),
   before: z.string().optional(), // Message ID for pagination
@@ -33,30 +31,26 @@ export async function POST(request: NextRequest) {
 
       const { recipientId, content, type, attachmentUrl } = validatedData;
 
+      // An attachment from storage must be the sender's own upload; otherwise
+      // anyone could send themselves someone else's private file and open it.
+      const attachmentError = storageRefOwnershipError(attachmentUrl, req.user.id);
+      if (attachmentError) {
+        return NextResponse.json({ error: attachmentError }, { status: 400 });
+      }
+
       // Check if recipient exists and has appropriate role
       const recipient = await prisma.users.findUnique({
         where: { id: recipientId },
-        select: { id: true, displayName: true, role: true, notificationPreferences: true },
+        select: { id: true, displayName: true, role: true },
       });
 
       if (!recipient) {
-        return apiError('NOT_FOUND', 'Recipient not found');
+        return NextResponse.json({ error: 'Recipient not found' }, { status: 404 });
       }
 
-      // Business logic: Only allow fan-to-artist messaging for now
-      // Artists can reply, but fans can only message artists they subscribe to
-      if (req.user.role === 'FAN') {
-        const hasActiveSubscription = await prisma.subscriptions.findFirst({
-          where: {
-            fanId: req.user.id,
-            artistId: recipientId,
-            status: 'ACTIVE',
-          },
-        });
-
-        if (!hasActiveSubscription && recipient.role === 'ARTIST') {
-          return apiError('FORBIDDEN', 'You must be subscribed to message this artist');
-        }
+      const blocked = await messageBlockedReason(req.user, recipient);
+      if (blocked) {
+        return NextResponse.json({ error: blocked }, { status: 403 });
       }
 
       // Create the message in the database
@@ -81,38 +75,16 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      // Emit WebSocket event for real-time delivery
-      webSocketInstance?.emitToConversation(req.user.id, recipientId, 'message:new', {
-        ...message,
-        sender: message.users_messages_senderIdTousers,
-      });
-
-      // Emit delivery confirmation if recipient is online
-      if (webSocketInstance?.isUserOnline(recipientId)) {
-        webSocketInstance?.emitToConversation(req.user.id, recipientId, 'message:delivered', {
-          messageId: message.id,
-          deliveredAt: new Date().toISOString(),
-        });
-      }
-
       // Send notification to recipient
-      if (recipient.notificationPreferences) {
-        const prefs = recipient.notificationPreferences as any;
-        if (prefs.messages !== false) {
-          await sendNotification({
-            userId: recipientId,
-            type: 'new_message',
-            title: 'New message',
-            message: `You have a new message from ${req.user.name || req.user.email}`,
-            data: {
-              senderId: req.user.id,
-              messageId: message.id,
-            },
-            channels: ['in_app'],
-            priority: 'medium',
-          });
-        }
-      }
+      await sendNotification({
+        userId: recipientId,
+        type: 'new_message',
+        title: 'New message',
+        message: `You have a new message from ${req.user.name || 'someone you know'}`,
+        data: { senderId: req.user.id, messageId: message.id },
+        channels: ['in_app'],
+        priority: 'medium',
+      });
 
       logger.info('Message sent', {
         senderId: req.user.id,
@@ -120,7 +92,9 @@ export async function POST(request: NextRequest) {
         messageType: type,
       });
 
-      return apiSuccess({ message: 'Message sent successfully',
+      return NextResponse.json({
+        success: true,
+        message: 'Message sent successfully',
         data: {
           id: message.id,
           senderId: message.senderId,
@@ -131,14 +105,21 @@ export async function POST(request: NextRequest) {
           createdAt: message.createdAt,
           readAt: message.readAt,
           sender: message.users_messages_senderIdTousers,
-        } });
+        },
+      });
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return apiError('BAD_REQUEST', 'Invalid message data', error.errors);
+        return NextResponse.json(
+          {
+            error: 'Invalid message data',
+            details: error.issues,
+          },
+          { status: 400 }
+        );
       }
 
       logger.error('Send message error', { userId: req.user?.id }, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to send message');
+      return NextResponse.json({ error: 'Failed to send message' }, { status: 500 });
     }
   });
 }
@@ -162,7 +143,7 @@ export async function GET(request: NextRequest) {
       });
 
       if (!otherUser) {
-        return apiError('NOT_FOUND', 'User not found');
+        return NextResponse.json({ error: 'User not found' }, { status: 404 });
       }
 
       // Get messages from database
@@ -206,7 +187,7 @@ export async function GET(request: NextRequest) {
 
       // Mark unread messages from the other user as read
       const readAt = new Date();
-      const updatedMessages = await prisma.messages.updateMany({
+      await prisma.messages.updateMany({
         where: {
           senderId: params.conversationWith,
           recipientId: req.user.id,
@@ -217,44 +198,12 @@ export async function GET(request: NextRequest) {
         },
       });
 
-      // Emit WebSocket events for read messages
-      if (updatedMessages.count > 0) {
-        // Get the updated message IDs to emit specific read events
-        const readMessages = await prisma.messages.findMany({
-          where: {
-            senderId: params.conversationWith,
-            recipientId: req.user.id,
-            readAt,
-          },
-          select: { id: true },
-        });
+      const blocked = await messageBlockedReason(req.user, otherUser);
 
-        // Emit read events for each message
-        readMessages.forEach(msg => {
-          webSocketInstance?.emitToConversation(
-            req.user.id,
-            params.conversationWith,
-            'message:read',
-            {
-              messageId: msg.id,
-              readAt: readAt.toISOString(),
-              readBy: req.user.id,
-            }
-          );
-        });
-      }
-
-      // Get unread count
-      const unreadCount = await prisma.messages.count({
-        where: {
-          senderId: params.conversationWith,
-          recipientId: req.user.id,
-          readAt: null,
-        },
-      });
-
-      return apiSuccess({
-          messages: messages.reverse(), // Most recent first
+      return NextResponse.json({
+        success: true,
+        data: {
+          messages: messages.reverse(), // Oldest first
           conversation: {
             id: `${req.user.id}_${params.conversationWith}`,
             participants: [
@@ -266,20 +215,30 @@ export async function GET(request: NextRequest) {
               otherUser,
             ],
             lastMessage: messages.length > 0 ? messages[messages.length - 1] : null,
-            unreadCount,
+            unreadCount: 0, // everything above was just marked as read
+            /** Why the user can't write here, or null when they can. */
+            blockedReason: blocked,
           },
-          pagination: {
-            limit: params.limit,
-            offset: params.offset,
-            hasMore: messages.length === params.limit, // If we got exactly limit, there might be more
-          } });
+        },
+        pagination: {
+          limit: params.limit,
+          offset: params.offset,
+          hasMore: messages.length === params.limit, // If we got exactly limit, there might be more
+        },
+      });
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return apiError('BAD_REQUEST', 'Invalid parameters', error.errors);
+        return NextResponse.json(
+          {
+            error: 'Invalid parameters',
+            details: error.issues,
+          },
+          { status: 400 }
+        );
       }
 
       logger.error('Get messages error', { userId: req.user?.id }, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to retrieve messages');
+      return NextResponse.json({ error: 'Failed to retrieve messages' }, { status: 500 });
     }
   });
 }

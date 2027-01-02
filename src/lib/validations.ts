@@ -1,15 +1,30 @@
 import { z } from 'zod';
 import { UserRole, ContentType, SubscriptionStatus } from '@/lib/types/enums';
+import { fileUrlField } from '@/lib/storage/validation';
+
+/**
+ * The id of a stored record. New accounts, tiers and content get UUIDs while
+ * older rows have cuids, so this checks the characters, not one id format.
+ */
+export const idSchema = z
+  .string()
+  .min(1)
+  .max(100)
+  .regex(/^[A-Za-z0-9_-]+$/, 'Invalid id');
 
 // Authentication validation schemas
 export const registerSchema = z.object({
-  email: z.string().email('Please enter a valid email address'),
+  // Stored lower-cased so case variants of one address can't become separate
+  // accounts (sign-in limits are keyed by the normalised address).
+  email: z.string().trim().toLowerCase().email('Please enter a valid email address'),
   password: z.string().min(8, 'Password must be at least 8 characters'),
   displayName: z
     .string()
     .min(2, 'Display name must be at least 2 characters')
     .max(50, 'Display name must be less than 50 characters'),
   role: z.enum(['ARTIST', 'FAN']).optional().default('FAN'),
+  /** Required for artists: artist sign-up is by invite (src/lib/community.ts). */
+  inviteCode: z.string().trim().min(1).max(200).optional(),
 });
 
 export const loginSchema = z.object({
@@ -32,8 +47,8 @@ export const changePasswordSchema = z
 export const userProfileSchema = z.object({
   displayName: z.string().min(1, 'Display name is required').max(100, 'Display name too long'),
   bio: z.string().max(500, 'Bio too long').optional(),
-  avatar: z.string().url('Invalid avatar URL').optional(),
-  socialLinks: z.record(z.string().url('Invalid social link URL')).optional(),
+  avatar: fileUrlField('Invalid avatar URL').optional(),
+  socialLinks: z.record(z.string(), z.string().url('Invalid social link URL')).optional(),
 });
 
 export const createUserSchema = z.object({
@@ -42,8 +57,8 @@ export const createUserSchema = z.object({
   role: z.nativeEnum(UserRole),
   displayName: z.string().min(1, 'Display name is required').max(100, 'Display name too long'),
   bio: z.string().max(500, 'Bio too long').optional(),
-  avatar: z.string().url('Invalid avatar URL').optional(),
-  socialLinks: z.record(z.string().url('Invalid social link URL')).optional(),
+  avatar: fileUrlField('Invalid avatar URL').optional(),
+  socialLinks: z.record(z.string(), z.string().url('Invalid social link URL')).optional(),
 });
 
 // Tier validation schemas
@@ -65,21 +80,24 @@ export const createContentSchema = z.object({
   title: z.string().min(1, 'Title is required').max(200, 'Title too long'),
   description: z.string().max(1000, 'Description too long').optional(),
   type: z.nativeEnum(ContentType),
-  fileUrl: z.string().url('Invalid file URL'),
-  thumbnailUrl: z.string().url('Invalid thumbnail URL').optional(),
+  fileUrl: fileUrlField(),
+  thumbnailUrl: fileUrlField('Invalid thumbnail URL').optional(),
   isPublic: z.boolean().default(false),
   fileSize: z.number().min(1, 'File size must be greater than 0'),
   duration: z.number().min(0, 'Duration cannot be negative').optional(),
   format: z.string().min(1, 'Format is required'),
   tags: z.array(z.string().min(1, 'Tag cannot be empty')).max(10, 'Maximum 10 tags allowed'),
-  tierIds: z.array(z.string().cuid('Invalid tier ID')),
+  tierIds: z.array(idSchema),
 });
 
-export const updateContentSchema = createContentSchema.partial();
+// Creation defaults must never change visibility on an unrelated PATCH.
+export const updateContentSchema = createContentSchema.partial().extend({
+  isPublic: z.boolean().optional(),
+});
 
 // Subscription validation schemas
 export const createSubscriptionSchema = z.object({
-  tierId: z.string().cuid('Invalid tier ID'),
+  tierId: idSchema,
   amount: z.number().min(1, 'Amount must be at least $1').max(1000, 'Maximum amount is $1000'),
 });
 
@@ -93,7 +111,7 @@ export const updateSubscriptionSchema = z.object({
 
 // Comment validation schemas
 export const createCommentSchema = z.object({
-  contentId: z.string().cuid('Invalid content ID'),
+  contentId: idSchema,
   text: z.string().min(1, 'Comment cannot be empty').max(1000, 'Comment too long'),
 });
 
@@ -125,7 +143,7 @@ export const contentSearchSchema = z.object({
 
 // Stripe validation schemas
 export const stripeCheckoutSchema = z.object({
-  tierId: z.string().cuid('Invalid tier ID'),
+  tierId: idSchema,
   amount: z.number().min(1, 'Amount must be at least $1').max(1000, 'Maximum amount is $1000'),
   successUrl: z.string().url('Invalid success URL'),
   cancelUrl: z.string().url('Invalid cancel URL'),

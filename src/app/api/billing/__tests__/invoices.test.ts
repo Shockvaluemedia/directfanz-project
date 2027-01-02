@@ -1,4 +1,10 @@
 // Mock dependencies first
+jest.mock('@/lib/artist-stripe-account', () => ({
+  onArtistAccount: jest.fn(async (artistId: string) => {
+    if (!artistId) throw new Error('No artist given');
+    return { stripeAccount: 'acct_artist' };
+  }),
+}));
 jest.mock('@/lib/prisma', () => ({
   prisma: {
     subscriptions: {
@@ -59,6 +65,7 @@ describe('/api/billing/invoices', () => {
       const mockSubscription = {
         id: 'sub123',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
         fanId: 'fan123',
       };
 
@@ -104,10 +111,13 @@ describe('/api/billing/invoices', () => {
       expect(data.invoices[1].id).toBe('in_test2');
       expect(data.hasMore).toBe(false);
 
-      expect(mockStripe.invoices.list).toHaveBeenCalledWith({
-        subscription: 'stripe_sub123',
-        limit: 10,
-      });
+      expect(mockStripe.invoices.list).toHaveBeenCalledWith(
+        {
+          subscription: 'stripe_sub123',
+          limit: 10,
+        },
+        { stripeAccount: 'acct_artist' }
+      );
     });
 
     it('should return 401 for unauthenticated user', async () => {
@@ -164,6 +174,7 @@ describe('/api/billing/invoices', () => {
       const mockSubscription = {
         id: 'sub123',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
         fanId: 'fan123',
       };
 

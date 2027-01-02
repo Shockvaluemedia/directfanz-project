@@ -1,12 +1,10 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
 // Force dynamic rendering for this route
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 import { withArtistApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 export async function GET(request: NextRequest) {
   return withArtistApi(request, async req => {
@@ -29,10 +27,12 @@ export async function GET(request: NextRequest) {
       });
 
       if (!artist) {
-        return apiError('NOT_FOUND', 'Artist profile not found');
+        return NextResponse.json({ error: 'Artist profile not found' }, { status: 404 });
       }
 
-      return apiSuccess({
+      return NextResponse.json({
+        success: true,
+        data: {
           id: artist.id,
           email: artist.email,
           displayName: artist.displayName,
@@ -47,10 +47,11 @@ export async function GET(request: NextRequest) {
             totalSubscribers: artist.artists?.totalSubscribers || 0,
             totalEarnings: artist.artists?.totalEarnings || 0,
           },
-        });
+        },
+      });
     } catch (error) {
-      logger.error('Artist profile fetch error', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to fetch artist profile');
+      console.error('Artist profile fetch error:', error);
+      return NextResponse.json({ error: 'Failed to fetch artist profile' }, { status: 500 });
     }
   });
 }
@@ -74,11 +75,14 @@ export async function PUT(request: NextRequest) {
         },
       });
 
-      return apiSuccess({ message: 'Artist profile updated successfully',
-        data: updatedArtist });
+      return NextResponse.json({
+        success: true,
+        message: 'Artist profile updated successfully',
+        data: updatedArtist,
+      });
     } catch (error) {
-      logger.error('Artist profile update error', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to update artist profile');
+      console.error('Artist profile update error:', error);
+      return NextResponse.json({ error: 'Failed to update artist profile' }, { status: 500 });
     }
   });
 }

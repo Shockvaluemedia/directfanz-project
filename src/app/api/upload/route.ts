@@ -1,110 +1,96 @@
-import { NextRequest } from 'next/server';
-// @ts-ignore - multer lacks type declarations
-import multer from 'multer';
+import { NextRequest, NextResponse } from 'next/server';
 import path from 'path';
 import fs from 'fs/promises';
-import { processFile } from '@/lib/file-upload';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
+import { randomUUID } from 'crypto';
+import sharp from 'sharp';
+import { getServerSession } from 'next-auth';
+import { authOptions } from '@/lib/auth';
 
-// Configure multer for file uploads
-const upload = multer({
-  dest: 'uploads/temp/',
-  limits: {
-    fileSize: 100 * 1024 * 1024, // 100MB
-  },
-  fileFilter: (req: any, file: any, cb: any) => {
-    const allowedTypes = [
-      'image/jpeg', 'image/png', 'image/gif', 'image/webp',
-      'video/mp4', 'video/mov', 'video/avi', 'video/mkv',
-      'audio/mpeg', 'audio/wav', 'audio/aac', 'audio/ogg',
-      'application/pdf',
-      'application/msword',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-    ];
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
 
-    if (allowedTypes.includes(file.mimetype)) {
-      cb(null, true);
-    } else {
-      cb(new Error('Unsupported file type'), false);
-    }
-  }
-});
+const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
 
-// Helper to run multer middleware in Next.js
-function runMiddleware(req: any, res: any, fn: any) {
-  return new Promise((resolve, reject) => {
-    fn(req, res, (result: any) => {
-      if (result instanceof Error) {
-        return reject(result);
-      }
-      return resolve(result);
-    });
-  });
-}
+// Allowlist of accepted MIME types mapped to the canonical, server-controlled
+// file extension. The client-supplied filename is NEVER used in a filesystem
+// path; only these extensions are ever written to disk.
+const ALLOWED_TYPES: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'video/mp4': '.mp4',
+  'video/quicktime': '.mov',
+  'video/x-msvideo': '.avi',
+  'video/x-matroska': '.mkv',
+  'audio/mpeg': '.mp3',
+  'audio/wav': '.wav',
+  'audio/aac': '.aac',
+  'audio/ogg': '.ogg',
+  'application/pdf': '.pdf',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+};
 
 export async function POST(request: NextRequest) {
   try {
+    // Require an authenticated session — uploads must never be anonymous.
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
     const formData = await request.formData();
     const files = formData.getAll('files') as File[];
-    
+
     if (!files || files.length === 0) {
-      return apiError('BAD_REQUEST', 'No files provided');
+      return NextResponse.json(
+        { error: 'No files provided' },
+        { status: 400 }
+      );
     }
 
     const uploadResults = [];
-    
+
     for (const file of files) {
       try {
-        // Create temp file
-        const tempDir = path.join(process.cwd(), 'uploads', 'temp');
-        await fs.mkdir(tempDir, { recursive: true });
-        
-        const tempFileName = `${Date.now()}-${file.name}`;
-        const tempFilePath = path.join(tempDir, tempFileName);
-        
-        // Save file to temp location
-        const arrayBuffer = await file.arrayBuffer();
-        const buffer = Buffer.from(arrayBuffer);
-        await fs.writeFile(tempFilePath, buffer);
+        // Validate type against the allowlist and reject oversized files
+        // BEFORE writing anything to disk.
+        const safeExt = ALLOWED_TYPES[file.type];
+        if (!safeExt) {
+          uploadResults.push({
+            originalName: file.name,
+            error: `Unsupported file type: ${file.type || 'unknown'}`,
+            success: false,
+          });
+          continue;
+        }
+        if (file.size > MAX_FILE_SIZE) {
+          uploadResults.push({
+            originalName: file.name,
+            error: 'File exceeds the 100MB size limit',
+            success: false,
+          });
+          continue;
+        }
 
-        // Process the file
-        const processedFile = await processFile(tempFilePath, {
-          generateThumbnail: true,
-          optimizeImage: true,
-          extractMetadata: true
-        });
-
-        // Move to permanent storage
+        // Server-generated name: no client input in the path.
         const permanentDir = path.join(process.cwd(), 'uploads', 'content');
         await fs.mkdir(permanentDir, { recursive: true });
-        
-        const finalFileName = `${Date.now()}-${Math.random().toString(36).substring(2)}-${file.name}`;
-        const finalFilePath = path.join(permanentDir, finalFileName);
-        
-        if (processedFile.processedPath && processedFile.processedPath !== tempFilePath) {
-          // File was processed, move the processed version
-          await fs.rename(processedFile.processedPath, finalFilePath);
-        } else {
-          // File wasn't processed, move the original
-          await fs.rename(tempFilePath, finalFilePath);
-        }
+        const finalFileName = `${randomUUID()}${safeExt}`;
+        const buffer = Buffer.from(await file.arrayBuffer());
 
-        // Handle thumbnail
-        let thumbnailUrl = null;
-        if (processedFile.thumbnailPath) {
+        // An image must decode as one; its small copy is made from it.
+        let thumbnailUrl: string | null = null;
+        if (file.type.startsWith('image/')) {
           const thumbnailFileName = `thumb-${finalFileName}`;
-          const thumbnailFinalPath = path.join(permanentDir, thumbnailFileName);
-          await fs.rename(processedFile.thumbnailPath, thumbnailFinalPath);
+          await sharp(buffer)
+            .rotate()
+            .resize(600, 600, { fit: 'inside', withoutEnlargement: true })
+            .toFile(path.join(permanentDir, thumbnailFileName));
           thumbnailUrl = `/api/files/content/${thumbnailFileName}`;
         }
-
-        // Clean up temp files
-        try {
-          await fs.unlink(tempFilePath);
-        } catch (error) {
-          // File might have been moved, ignore
-        }
+        await fs.writeFile(path.join(permanentDir, finalFileName), buffer);
 
         uploadResults.push({
           id: Math.random().toString(36).substring(2),
@@ -114,12 +100,11 @@ export async function POST(request: NextRequest) {
           size: file.size,
           url: `/api/files/content/${finalFileName}`,
           thumbnailUrl,
-          metadata: processedFile.metadata,
           success: true
         });
 
       } catch (fileError) {
-        logger.error(`Error processing file ${file.name}`, {}, fileError as Error);
+        console.error(`Error processing file ${file.name}:`, fileError);
         uploadResults.push({
           originalName: file.name,
           error: fileError instanceof Error ? fileError.message : 'Unknown error',
@@ -128,17 +113,26 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    return apiSuccess({ files: uploadResults });
+    return NextResponse.json({
+      success: true,
+      files: uploadResults
+    });
 
   } catch (error) {
-    logger.error('Upload error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Upload failed', error instanceof Error ? error.message : 'Unknown error');
+    console.error('Upload error:', error);
+    return NextResponse.json(
+      { 
+        error: 'Upload failed',
+        details: error instanceof Error ? error.message : 'Unknown error'
+      },
+      { status: 500 }
+    );
   }
 }
 
 // Handle file size limit errors
 export async function GET() {
-  return apiSuccess({ 
+  return NextResponse.json({ 
     message: 'File upload endpoint. Use POST to upload files.',
     limits: {
       maxFileSize: '100MB',

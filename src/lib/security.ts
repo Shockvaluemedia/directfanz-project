@@ -145,39 +145,6 @@ export const validateCsrfToken = (token: string, sessionId: string): boolean => 
 
 // === SERVER-SIDE MIDDLEWARE AND UTILITIES ===
 
-// GDPR data export (server-side only)
-export const generateUserDataExport = async (userId: string): Promise<Record<string, any>> => {
-  // This would be implemented to fetch all user data from various tables
-  // For now, we'll return a placeholder
-  return {
-    userId,
-    exportDate: new Date().toISOString(),
-    personalData: {
-      // Would contain user personal data
-    },
-    subscriptions: [
-      // Would contain subscription data
-    ],
-    comments: [
-      // Would contain comment data
-    ],
-    // Other user data categories
-  };
-};
-
-// GDPR data deletion (server-side only)
-export const initiateUserDataDeletion = async (userId: string): Promise<void> => {
-  // This would implement the actual data deletion process
-  // For now, we'll just log the request
-  logger.info(`GDPR data deletion initiated for user ${userId}`, { userId });
-
-  // In a real implementation, this would:
-  // 1. Anonymize user data that must be retained (e.g., for financial records)
-  // 2. Delete personal data that can be removed
-  // 3. Mark the account as deleted
-  // 4. Send confirmation email
-};
-
 // Security headers middleware (server-side only)
 export const addSecurityHeaders = (response: NextResponse): NextResponse => {
   // Content Security Policy
@@ -244,7 +211,7 @@ export const createRateLimiter = (config: Partial<RateLimitConfig> = {}) => {
   const options: RateLimitConfig = { ...defaultRateLimitConfig, ...config };
 
   return (request: NextRequest, key?: string): { limited: boolean; response?: NextResponse } => {
-    const ip = request.ip || request.headers.get('x-forwarded-for') || 'unknown';
+    const ip = request.headers.get('x-forwarded-for') || 'unknown';
     const limitKey = key || `${ip}:${request.nextUrl.pathname}`;
     const now = Date.now();
 
@@ -310,7 +277,7 @@ export const detectSuspiciousActivity = (request: NextRequest, userId?: string):
     logger.warn('Suspicious user agent detected', {
       userId,
       userAgent,
-      ip: request.ip || request.headers.get('x-forwarded-for') || 'unknown',
+      ip: request.headers.get('x-forwarded-for') || 'unknown',
       path: request.nextUrl.pathname,
     });
     return true;

@@ -1,28 +1,30 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withStreamManagement, getStreamMetrics } from '@/lib/streaming-auth';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
-export async function GET(
-  request: NextRequest,
-  { params }: { params: { streamId: string } }
-) {
+export async function GET(request: NextRequest, props: { params: Promise<{ streamId: string }> }) {
+  const params = await props.params;
   return withStreamManagement<any>(request, async (req) => {
     try {
       const { streamId } = params;
 
       if (!streamId) {
-        return apiError('BAD_REQUEST', 'Stream ID is required');
+        return NextResponse.json(
+          { error: 'Stream ID is required' },
+          { status: 400 }
+        );
       }
 
       // Get stream metrics
       const metrics = await getStreamMetrics(streamId);
 
       if (!metrics) {
-        return apiError('NOT_FOUND', 'Stream metrics not found');
+        return NextResponse.json(
+          { error: 'Stream metrics not found' },
+          { status: 404 }
+        );
       }
 
-      return apiSuccess({
+      return NextResponse.json({
         streamId,
         metrics: {
           currentViewers: metrics.viewerCount,
@@ -35,8 +37,11 @@ export async function GET(
         lastUpdated: new Date().toISOString(),
       });
     } catch (error) {
-      logger.error('Stream metrics error', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to get stream metrics');
+      console.error('Stream metrics error:', error);
+      return NextResponse.json(
+        { error: 'Failed to get stream metrics' },
+        { status: 500 }
+      );
     }
   });
 }

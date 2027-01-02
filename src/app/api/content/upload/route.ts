@@ -1,11 +1,14 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
 import { logger } from '@/lib/logger';
 import { FileUploader, ContentType } from '@/lib/upload';
 import { LocalFileUploader } from '@/lib/local-storage';
-import { apiSuccess, apiError } from '@/lib/api-response';
+import { getObjectStorage } from '@/lib/storage';
+import { createDirectUpload, StorageNotConfiguredError, UploadRejectedError } from '@/lib/storage/uploads';
+import { asMediaPath } from '@/lib/storage/refs';
 // AI content moderation - stub until AI module is fully configured
 interface ModerationResult {
   approved: boolean;
@@ -25,15 +28,15 @@ const moderateContent = async (_content: unknown, _type?: string, _userId?: stri
   recommendations: [],
 });
 
-// Use local storage if AWS is not configured
-const USE_LOCAL_STORAGE = !process.env.AWS_ACCESS_KEY_ID || !process.env.AWS_S3_BUCKET_NAME;
-const UploaderClass = USE_LOCAL_STORAGE ? LocalFileUploader : FileUploader;
+// Without object storage configured (local development), files go to disk.
+const storageIsLocal = () => !getObjectStorage();
+const uploaderClass = () => (storageIsLocal() ? LocalFileUploader : FileUploader);
 
 const uploadSchema = z.object({
   title: z.string().min(1, 'Title is required').max(200, 'Title too long'),
   description: z.string().optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'TIER_LOCKED']).default('PRIVATE'),
-  tierIds: z.array(z.string().cuid()).optional().default([]),
+  tierIds: z.array(idSchema).optional().default([]),
   tags: z.array(z.string()).optional().default([]),
   skipModeration: z.boolean().optional().default(false), // Allow skipping for admin users
 });
@@ -43,7 +46,7 @@ export async function POST(request: NextRequest) {
     try {
       // Check if user is an artist
       if (req.user.role !== 'ARTIST') {
-        return apiError('FORBIDDEN', 'Only artists can upload content');
+        return NextResponse.json({ error: 'Only artists can upload content' }, { status: 403 });
       }
 
       // Parse multipart form data
@@ -51,17 +54,7 @@ export async function POST(request: NextRequest) {
       const file = formData.get('file') as File;
 
       if (!file) {
-        return apiError('BAD_REQUEST', 'No file provided');
-      }
-
-      // Server-side file size enforcement
-      const MAX_UPLOAD_BYTES = 500 * 1024 * 1024; // 500MB absolute max
-      if (file.size > MAX_UPLOAD_BYTES) {
-        return apiError('BAD_REQUEST', `File too large (${Math.round(file.size / 1024 / 1024)}MB). Maximum upload size is 500MB.`);
-      }
-
-      if (file.size === 0) {
-        return apiError('BAD_REQUEST', 'File is empty');
+        return NextResponse.json({ error: 'No file provided' }, { status: 400 });
       }
 
       // Parse metadata
@@ -80,7 +73,10 @@ export async function POST(request: NextRequest) {
         });
 
         if (userTiers.length !== validatedData.tierIds.length) {
-          return apiError('BAD_REQUEST', 'One or more specified tiers do not exist or are not owned by you');
+          return NextResponse.json(
+            { error: 'One or more specified tiers do not exist or are not owned by you' },
+            { status: 400 }
+          );
         }
       }
 
@@ -93,7 +89,7 @@ export async function POST(request: NextRequest) {
 
       // Step 1: AI Content Moderation (unless skipped by admin)
       let moderationResult: ModerationResult | null = null;
-      const contentType = UploaderClass.getContentType(file);
+      const contentType = uploaderClass().getContentType(file);
       
       if (!validatedData.skipModeration) {
         logger.info('Running AI content moderation', {
@@ -132,7 +128,17 @@ export async function POST(request: NextRequest) {
             riskLevel: moderationResult.riskLevel
           });
           
-          return apiError('BAD_REQUEST', 'Content moderation failed');
+          return NextResponse.json({
+            success: false,
+            error: 'Content moderation failed',
+            moderation: {
+              approved: moderationResult.approved,
+              riskLevel: moderationResult.riskLevel,
+              flags: moderationResult.flags,
+              recommendations: moderationResult.recommendations
+            },
+            message: 'Content did not pass AI moderation checks. Please review and try again.'
+          }, { status: 400 });
         }
       } else {
         logger.info('AI moderation skipped (admin override)', {
@@ -142,7 +148,7 @@ export async function POST(request: NextRequest) {
       }
 
       // Step 2: Upload and process file
-      const uploadResult = await UploaderClass.uploadFile(file, req.user.id);
+      const uploadResult = await uploaderClass().uploadFile(file, req.user.id);
 
       // Determine content status based on moderation
       const contentStatus = moderationResult 
@@ -164,7 +170,7 @@ export async function POST(request: NextRequest) {
           description: validatedData.description,
           type: contentType,
           fileUrl: uploadResult.fileUrl,
-          thumbnailUrl: uploadResult.thumbnailUrl,
+          thumbnailUrl: asMediaPath(uploadResult.thumbnailUrl),
           fileSize: uploadResult.fileSize,
           duration: uploadResult.duration,
           format: uploadResult.format,
@@ -259,16 +265,30 @@ export async function POST(request: NextRequest) {
             : 'Content uploaded and approved by AI moderation')
         : 'Content uploaded successfully';
 
-      return apiSuccess({ message,
-        data: responseData });
+      return NextResponse.json({
+        success: true,
+        message,
+        data: responseData,
+      });
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return apiError('BAD_REQUEST', 'Invalid upload data', error.errors);
+        return NextResponse.json(
+          {
+            error: 'Invalid upload data',
+            details: error.issues,
+          },
+          { status: 400 }
+        );
       }
 
       logger.error('Content upload error', { userId: req.user?.id }, error as Error);
 
-      return apiError('INTERNAL_ERROR', error instanceof Error ? error.message : 'Failed to upload content',);
+      return NextResponse.json(
+        {
+          error: error instanceof Error ? error.message : 'Failed to upload content',
+        },
+        { status: 500 }
+      );
     }
   });
 }
@@ -278,43 +298,46 @@ export async function PUT(request: NextRequest) {
   return withApi(request, async req => {
     try {
       if (req.user.role !== 'ARTIST') {
-        return apiError('FORBIDDEN', 'Only artists can upload content');
+        return NextResponse.json({ error: 'Only artists can upload content' }, { status: 403 });
       }
 
       const body = await request.json();
       const { fileName, contentType, fileSize } = body;
 
       if (!fileName || !contentType || !fileSize) {
-        return apiError('BAD_REQUEST', 'fileName, contentType, and fileSize are required');
+        return NextResponse.json(
+          { error: 'fileName, contentType, and fileSize are required' },
+          { status: 400 }
+        );
       }
 
       // For local storage, we don't use presigned URLs
-      if (USE_LOCAL_STORAGE) {
-        return apiError('BAD_REQUEST', 'Presigned URLs not supported with local storage. Use direct upload via POST /api/content/upload');
+      if (storageIsLocal()) {
+        return NextResponse.json({
+          error: 'Presigned URLs not supported with local storage. Use direct upload via POST /api/content/upload'
+        }, { status: 400 });
       }
 
-      // Validate file type and size
-      const file = { name: fileName, size: fileSize } as File;
-      const detectedContentType = FileUploader.getContentType(file);
-      const validation = FileUploader.validateFile(file, detectedContentType);
+      // contentType is the file's MIME type; the link only accepts that type
+      // and this exact size, straight to the private bucket.
+      const upload = await createDirectUpload({
+        fileName: String(fileName),
+        fileType: String(contentType),
+        fileSize: Number(fileSize),
+        artistId: req.user.id,
+      });
 
-      if (!validation.isValid) {
-        return apiError('BAD_REQUEST', validation.error || 'Invalid file');
-      }
-
-      // Generate unique key and presigned URL
-      const key = FileUploader.generateFileKey(req.user.id, detectedContentType, fileName);
-      const uploadUrl = `/api/upload?key=${encodeURIComponent(key)}`; // Direct upload endpoint
-
-      return apiSuccess({
-          uploadUrl,
-          key,
-          contentType: detectedContentType,
-        });
+      return NextResponse.json({ success: true, data: upload });
     } catch (error) {
+      if (error instanceof UploadRejectedError) {
+        return NextResponse.json({ error: error.message }, { status: error.status });
+      }
+      if (error instanceof StorageNotConfiguredError) {
+        return NextResponse.json({ error: 'Storage is not configured' }, { status: 503 });
+      }
       logger.error('Presigned URL generation error', { userId: req.user?.id }, error as Error);
 
-      return apiError('INTERNAL_ERROR', 'Failed to generate upload URL');
+      return NextResponse.json({ error: 'Failed to generate upload URL' }, { status: 500 });
     }
   });
 }

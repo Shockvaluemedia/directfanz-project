@@ -1,16 +1,16 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { GDPRComplianceService } from '@/lib/legal-compliance';
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
+// Deletion has its own route, /api/user/gdpr/delete, with 30 days to change your mind.
 const gdprRequestSchema = z.object({
-  type: z.enum(['DATA_EXPORT', 'DATA_DELETION', 'DATA_PORTABILITY', 'DATA_RECTIFICATION'], {
-    required_error: 'Request type is required',
-    invalid_type_error:
-      'Invalid request type. Must be one of: DATA_EXPORT, DATA_DELETION, DATA_PORTABILITY, DATA_RECTIFICATION',
+  type: z.enum(['DATA_EXPORT', 'DATA_PORTABILITY', 'DATA_RECTIFICATION'], {
+    error: issue =>
+      issue.input === undefined
+        ? 'Request type is required'
+        : 'Invalid request type. Must be one of: DATA_EXPORT, DATA_PORTABILITY, DATA_RECTIFICATION',
   }),
   reason: z.string().max(1000).optional(),
 });
@@ -21,14 +21,27 @@ export async function POST(request: NextRequest) {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id || !session?.user?.email) {
-      return apiError('UNAUTHORIZED', 'Unauthorized. You must be logged in to submit a GDPR request.');
+      return NextResponse.json(
+        { success: false, error: 'Unauthorized. You must be logged in to submit a GDPR request.' },
+        { status: 401 }
+      );
     }
 
     const body = await request.json();
     const parsed = gdprRequestSchema.safeParse(body);
 
     if (!parsed.success) {
-      return apiError('BAD_REQUEST', 'Validation failed');
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Validation failed',
+          details: parsed.error.issues.map(e => ({
+            field: e.path.join('.'),
+            message: e.message,
+          })),
+        },
+        { status: 400 }
+      );
     }
 
     const { type, reason } = parsed.data;
@@ -41,17 +54,26 @@ export async function POST(request: NextRequest) {
     );
 
     if (result.success) {
-      return apiSuccess({ requestId: result.requestId,
+      return NextResponse.json({
+        success: true,
+        requestId: result.requestId,
         message:
-          'Your GDPR request has been submitted. A verification email has been sent to your email address. Please verify to proceed.' });
+          'Your GDPR request has been submitted. A verification email has been sent to your email address. Please verify to proceed.',
+      });
     }
 
-    return apiError('INTERNAL_ERROR', result.error || 'An error occurred');
+    return NextResponse.json({ success: false, error: result.error }, { status: 500 });
   } catch (error) {
     if (error instanceof SyntaxError) {
-      return apiError('BAD_REQUEST', 'Invalid JSON in request body');
+      return NextResponse.json(
+        { success: false, error: 'Invalid JSON in request body' },
+        { status: 400 }
+      );
     }
-    logger.error('GDPR request submission error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'An internal error occurred while submitting your GDPR request');
+    console.error('GDPR request submission error:', error);
+    return NextResponse.json(
+      { success: false, error: 'An internal error occurred while submitting your GDPR request' },
+      { status: 500 }
+    );
   }
 }

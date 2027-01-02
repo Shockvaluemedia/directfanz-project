@@ -1,0 +1,158 @@
+name: Deploy to AWS (manual)
+
+# Manual only: nothing deploys on push or merge. Runs from main, inside the
+# GitHub "production" environment, which must have required reviewers so a
+# person approves every run. The AWS role trusts only that environment
+# (infra/aws/deploy-role.tf).
+#
+# Steps: build the ARM image and start it once -> push to ECR -> run the migrations as a
+# one-off ECS task -> roll the ECS service to the new image -> wait until healthy.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "deploy" to deploy main to AWS'
+        required: true
+        type: string
+      run_migrations:
+        description: 'Run database migrations before rolling the service'
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-aws-production
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: directfanz-prod
+  ECS_CLUSTER: directfanz-prod-cluster
+  ECS_SERVICE: directfanz-prod-app
+  CONTAINER_NAME: app
+  # Terraform keeps the settings in "<family>-template"; these are the families that run.
+  TASK_FAMILY: directfanz-prod
+  MIGRATE_FAMILY: directfanz-prod-migrate
+
+jobs:
+  deploy:
+    name: Build, migrate, deploy
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'deploy'
+    # ARM runner: the image is built natively for Fargate ARM64.
+    runs-on: ubuntu-24.04-arm
+    environment: production
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Built and started before any AWS credentials exist in the job.
+      - name: Build the image
+        env:
+          # Public, browser-visible values only. Never put a secret here.
+          APP_URL: ${{ vars.NEXT_PUBLIC_APP_URL || 'https://directfanz.io' }}
+          SENTRY_DSN: ${{ vars.NEXT_PUBLIC_SENTRY_DSN }}
+        run: |
+          docker build -t "$ECR_REPOSITORY:$GITHUB_SHA" \
+            --build-arg NEXT_PUBLIC_APP_URL="$APP_URL" \
+            --build-arg NEXT_PUBLIC_APP_VERSION="$GITHUB_SHA" \
+            --build-arg NEXT_PUBLIC_SENTRY_DSN="$SENTRY_DSN" .
+
+      - name: Check that the image migrates and starts
+        run: infra/aws/scripts/check-image.sh "$ECR_REPOSITORY:$GITHUB_SHA"
+
+      - name: Configure AWS credentials (OIDC, no stored keys)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: directfanz-deploy-${{ github.run_id }}
+
+      - name: Push the image
+        id: push
+        run: |
+          set -euo pipefail
+          account=$(aws sts get-caller-identity --query Account --output text)
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          echo "image=$registry/$ECR_REPOSITORY:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          # Tags can't be overwritten, so a second run for the same commit reuses the first image.
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "Already pushed"; exit 0
+          fi
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          docker tag "$ECR_REPOSITORY:$GITHUB_SHA" "$registry/$ECR_REPOSITORY:$GITHUB_SHA"
+          docker push "$registry/$ECR_REPOSITORY:$GITHUB_SHA"
+
+      - name: Register task definition with the new image
+        id: taskdef
+        env:
+          IMAGE: ${{ steps.push.outputs.image }}
+        run: |
+          set -euo pipefail
+          register() { # family output-name
+            aws ecs describe-task-definition --task-definition "$1-template" --query 'taskDefinition' > current.json
+            jq --arg img "$IMAGE" --arg name "$CONTAINER_NAME" --arg family "$1" '
+              .family = $family
+              | .containerDefinitions |= map(if .name == $name then .image = $img else . end)
+              | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities,
+                    .registeredAt, .registeredBy, .deregisteredAt)
+            ' current.json > next.json
+            new_arn=$(aws ecs register-task-definition --cli-input-json file://next.json \
+              --query 'taskDefinition.taskDefinitionArn' --output text)
+            echo "$2=$new_arn" >> "$GITHUB_OUTPUT"
+            echo "Registered $new_arn"
+          }
+          register "$TASK_FAMILY" arn
+          register "$MIGRATE_FAMILY" migrate_arn
+
+      - name: Run database migrations (one-off task)
+        if: inputs.run_migrations
+        env:
+          TASK_DEF: ${{ steps.taskdef.outputs.migrate_arn }}
+        run: |
+          set -euo pipefail
+          netcfg=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+            --query 'services[0].networkConfiguration' --output json)
+          task_arn=$(aws ecs run-task --cluster "$ECS_CLUSTER" --task-definition "$TASK_DEF" \
+            --launch-type FARGATE --count 1 \
+            --network-configuration "$netcfg" \
+            --started-by "gh-${GITHUB_RUN_ID}" \
+            --query 'tasks[0].taskArn' --output text)
+          echo "Migration task: $task_arn"
+          aws ecs wait tasks-stopped --cluster "$ECS_CLUSTER" --tasks "$task_arn"
+          exit_code=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$task_arn" \
+            --query "tasks[0].containers[?name=='$CONTAINER_NAME'].exitCode | [0]" --output text)
+          reason=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$task_arn" \
+            --query 'tasks[0].stoppedReason' --output text)
+          echo "Migration exit code: $exit_code ($reason)"
+          echo "Logs: CloudWatch log group /ecs/directfanz-prod, stream migrate/$CONTAINER_NAME/${task_arn##*/}"
+          if [ "$exit_code" != "0" ]; then
+            echo "::error::Migrations failed; the service was not changed."
+            exit 1
+          fi
+
+      - name: Roll the service to the new image
+        env:
+          TASK_DEF: ${{ steps.taskdef.outputs.arn }}
+        run: |
+          set -euo pipefail
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" \
+            --task-definition "$TASK_DEF" --query 'service.serviceName' --output text
+          echo "Waiting for the new task to pass health checks..."
+          aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
+          # After an automatic rollback the service is stable too, but on the old version.
+          running=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+            --query "services[0].deployments[?status=='PRIMARY'].taskDefinition | [0]" --output text)
+          if [ "$running" != "$TASK_DEF" ]; then
+            echo "::error::The new version did not start and was rolled back to $running."
+            exit 1
+          fi
+          echo "Deployed ${GITHUB_SHA} to $ECS_SERVICE"

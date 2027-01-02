@@ -1,27 +1,29 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withStreamManagement, updateStreamStatus } from '@/lib/streaming-auth';
 import { triggerStreamEvent } from '@/lib/pusher';
 import { prisma } from '@/lib/prisma';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
-export async function POST(
-  request: NextRequest,
-  { params }: { params: { streamId: string } }
-) {
+export async function POST(request: NextRequest, props: { params: Promise<{ streamId: string }> }) {
+  const params = await props.params;
   return withStreamManagement<any>(request, async (req) => {
     try {
       const { streamId } = params;
 
       if (!streamId) {
-        return apiError('BAD_REQUEST', 'Stream ID is required');
+        return NextResponse.json(
+          { error: 'Stream ID is required' },
+          { status: 400 }
+        );
       }
 
       // Update stream status and set startedAt timestamp
       const updated = await updateStreamStatus(streamId, 'running');
 
       if (!updated) {
-        return apiError('INTERNAL_ERROR', 'Failed to start stream');
+        return NextResponse.json(
+          { error: 'Failed to start stream' },
+          { status: 500 }
+        );
       }
 
       // Update startedAt in database
@@ -36,15 +38,18 @@ export async function POST(
         startedAt: new Date().toISOString(),
       });
 
-      return apiSuccess({
+      return NextResponse.json({
         streamId,
         status: 'LIVE',
         message: 'Stream is live',
         startedAt: new Date().toISOString(),
       });
     } catch (error) {
-      logger.error('Stream start error', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to start stream');
+      console.error('Stream start error:', error);
+      return NextResponse.json(
+        { error: 'Failed to start stream' },
+        { status: 500 }
+      );
     }
   });
 }

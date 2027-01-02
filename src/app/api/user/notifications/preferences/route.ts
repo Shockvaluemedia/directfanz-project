@@ -1,45 +1,48 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { z } from 'zod';
+import { authOptions } from '@/lib/auth';
 
-import { logger } from '@/lib/logger';
 import {
   getUserNotificationPreferences,
   updateUserNotificationPreferences,
-  NotificationPreferences,
 } from '@/lib/notifications';
-import { apiSuccess, apiError, apiValidationError } from '@/lib/api-response';
 
 // Validation schema for notification preferences
-const notificationPreferencesSchema = z.object({
-  newContent: z.boolean().optional(),
-  comments: z.boolean().optional(),
-  subscriptionUpdates: z.boolean().optional(),
-});
+const notificationPreferencesSchema = z
+  .object({
+    newContent: z.boolean().optional(),
+    comments: z.boolean().optional(),
+    billing: z.boolean().optional(),
+  })
+  .strict();
 
 // GET /api/user/notifications/preferences
 export async function GET(request: NextRequest) {
-  const session = await getServerSession();
+  const session = await getServerSession(authOptions);
 
   if (!session?.user) {
-    return apiError('UNAUTHORIZED', 'Unauthorized');
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   try {
     const preferences = await getUserNotificationPreferences(session.user.id);
-    return apiSuccess({ preferences });
+    return NextResponse.json({ preferences });
   } catch (error) {
-    logger.error('Error fetching notification preferences', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to fetch notification preferences');
+    console.error('Error fetching notification preferences:', error);
+    return NextResponse.json(
+      { error: 'Failed to fetch notification preferences' },
+      { status: 500 }
+    );
   }
 }
 
 // PUT /api/user/notifications/preferences
 export async function PUT(request: NextRequest) {
-  const session = await getServerSession();
+  const session = await getServerSession(authOptions);
 
   if (!session?.user) {
-    return apiError('UNAUTHORIZED', 'Unauthorized');
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   try {
@@ -51,16 +54,19 @@ export async function PUT(request: NextRequest) {
     // Update preferences
     const updatedPreferences = await updateUserNotificationPreferences(
       session.user.id,
-      validatedData as Partial<NotificationPreferences>
+      validatedData
     );
 
-    return apiSuccess({ preferences: updatedPreferences });
+    return NextResponse.json({ preferences: updatedPreferences });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return apiValidationError(error.errors);
+      return NextResponse.json({ error: error.issues }, { status: 400 });
     }
 
-    logger.error('Error updating notification preferences', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to update notification preferences');
+    console.error('Error updating notification preferences:', error);
+    return NextResponse.json(
+      { error: 'Failed to update notification preferences' },
+      { status: 500 }
+    );
   }
 }

@@ -47,7 +47,7 @@ const SEVERITY_MAP = {
 const DEFAULT_CONFIG: MonitoringConfig = {
   enabled: process.env.NODE_ENV === 'production' || process.env.ENABLE_ERROR_MONITORING === 'true',
   environment: process.env.NODE_ENV || 'development',
-  release: process.env.APP_VERSION || process.env.GIT_COMMIT_SHA,
+  release: process.env.APP_VERSION || process.env.VERCEL_GIT_COMMIT_SHA,
 };
 
 // Initialize monitoring service
@@ -59,10 +59,13 @@ export function initializeErrorMonitoring(config: Partial<MonitoringConfig> = {}
     return;
   }
 
-  logger.info('Error monitoring initialized', {
-    environment: finalConfig.environment,
-    release: finalConfig.release,
-  });
+  // Initialize Sentry if DSN is provided
+  if (process.env.SENTRY_DSN) {
+    logger.info('Sentry error monitoring enabled', {
+      environment: finalConfig.environment,
+      release: finalConfig.release,
+    });
+  }
 }
 
 // Set user context for monitoring
@@ -175,7 +178,7 @@ export async function checkMonitoringHealth(): Promise<{
 }> {
   const services: Record<string, boolean> = {
     logging: true, // Always available
-    cloudwatch: !!process.env.AWS_REGION,
+    sentry: !!process.env.SENTRY_DSN,
   };
 
   const healthy = Object.values(services).some(status => status);

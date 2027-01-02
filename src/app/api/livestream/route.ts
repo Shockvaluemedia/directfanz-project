@@ -1,4 +1,4 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
@@ -6,7 +6,8 @@ import { z } from 'zod';
 import { generateSecureToken } from '@/lib/security';
 import { logger } from '@/lib/logger';
 import crypto from 'crypto';
-import { apiSuccess, apiCreated, apiError } from '@/lib/api-response';
+import { clientRecordingUrl, ticketPriceError } from '@/lib/stream-access';
+import { ensurePartyChannel, hideIvsFields, isIvsEnabled } from '@/lib/ivs';
 
 // Validation schemas
 const createStreamSchema = z.object({
@@ -49,7 +50,10 @@ export async function GET(request: NextRequest) {
 
     // If requesting user's own streams, require authentication
     if (myStreamsOnly && !session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json(
+        { success: false, error: { message: 'Unauthorized' } },
+        { status: 401 }
+      );
     }
 
     const where: any = {};
@@ -137,15 +141,24 @@ export async function GET(request: NextRequest) {
     const total = await prisma.live_streams.count({ where });
     const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
 
-    return apiSuccess({
+    return NextResponse.json({
+      success: true,
+      data: {
         streams: streams.map(stream => {
           const startedAt = stream.startedAt ? new Date(stream.startedAt).getTime() : 0;
           const endedAt = stream.endedAt ? new Date(stream.endedAt).getTime() : Date.now();
           const durationMs = startedAt ? endedAt - startedAt : 0;
           const durationSeconds = Math.floor(durationMs / 1000);
 
+          const viewerId = session?.user?.id as string | undefined;
           return {
             ...stream,
+            ...hideIvsFields(stream, viewerId),
+            // Discovery is open to anyone: the stream key would let them
+            // broadcast as the artist, and the raw recording URL would skip a
+            // party's ticket check.
+            streamKey: viewerId && stream.artistId === viewerId ? stream.streamKey : undefined,
+            recordingUrl: clientRecordingUrl(stream, viewerId),
             tierIds: JSON.parse(stream.tierIds),
             streamer: {
               id: stream.users.id,
@@ -182,13 +195,16 @@ export async function GET(request: NextRequest) {
           offset,
           hasMore: offset + limit < total,
         },
-      });
+      },
+    });
   } catch (error) {
     logger.error('Failed to fetch livestreams', { userId: session?.user?.id }, error as Error);
     
     // Check if it's a missing table error
     if (error instanceof Error && error.message.includes('does not exist')) {
-      return apiSuccess({
+      return NextResponse.json({
+        success: true,
+        data: {
           streams: [],
           pagination: {
             total: 0,
@@ -196,10 +212,15 @@ export async function GET(request: NextRequest) {
             offset: 0,
             hasMore: false,
           },
-          message: 'Streaming feature is being set up. Check back soon!' });
+        },
+        message: 'Streaming feature is being set up. Check back soon!'
+      });
     }
     
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json(
+      { success: false, error: { message: 'Internal server error' } },
+      { status: 500 }
+    );
   }
 }
 
@@ -209,7 +230,10 @@ export async function POST(request: NextRequest) {
   try {
     session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json(
+        { success: false, error: { message: 'Unauthorized' } },
+        { status: 401 }
+      );
     }
 
     // Check if user is an artist
@@ -221,11 +245,19 @@ export async function POST(request: NextRequest) {
     });
 
     if (!artist) {
-      return apiError('FORBIDDEN', 'Only artists can create streams');
+      return NextResponse.json(
+        { success: false, error: { message: 'Only artists can create streams' } },
+        { status: 403 }
+      );
     }
 
     const body = await request.json();
     const validatedData = createStreamSchema.parse(body);
+
+    const priceError = ticketPriceError(validatedData.requiresPayment, validatedData.paymentAmount);
+    if (priceError) {
+      return NextResponse.json({ success: false, error: { message: priceError } }, { status: 400 });
+    }
 
     // Generate unique stream key
     const streamKey = generateSecureToken(32);
@@ -241,7 +273,10 @@ export async function POST(request: NextRequest) {
       });
 
       if (validTiers.length !== validatedData.tierIds.length) {
-        return apiError('BAD_REQUEST', 'Invalid tier selection');
+        return NextResponse.json(
+          { success: false, error: { message: 'Invalid tier selection' } },
+          { status: 400 }
+        );
       }
     }
 
@@ -259,10 +294,25 @@ export async function POST(request: NextRequest) {
         paymentAmount: validatedData.paymentAmount,
         maxViewers: validatedData.maxViewers,
         streamKey,
-        status: validatedData.scheduledAt ? 'SCHEDULED' : 'LIVE',
+        // Live only once the artist starts broadcasting, not when the party is made.
+        status: 'SCHEDULED',
         updatedAt: new Date(),
       },
     });
+
+    // A ticketed party gets its private IVS channel now, so fans can be given
+    // playback the moment it goes live. Not fatal: the broadcast page creates
+    // it on first open if this fails.
+    if (isIvsEnabled() && stream.requiresPayment) {
+      try {
+        await ensurePartyChannel(stream);
+      } catch (ivsError) {
+        logger.warn('IVS channel not created at scheduling', {
+          streamId: stream.id,
+          error: ivsError instanceof Error ? ivsError.message : String(ivsError),
+        });
+      }
+    }
 
     logger.info('Livestream created', {
       streamId: stream.id,
@@ -271,24 +321,39 @@ export async function POST(request: NextRequest) {
       isPublic: stream.isPublic,
     });
 
-    return apiCreated({
+    return NextResponse.json(
+      {
+        success: true,
+        data: {
           stream: {
             ...stream,
             tierIds: JSON.parse(stream.tierIds),
           },
-        });
+        },
+      },
+      { status: 201 }
+    );
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return apiError('BAD_REQUEST', 'Invalid request data', error.errors);
+      return NextResponse.json(
+        { success: false, error: { message: 'Invalid request data', details: error.issues } },
+        { status: 400 }
+      );
     }
 
     logger.error('Failed to create livestream', { userId: session?.user?.id }, error as Error);
     
     // Check if it's a missing table error
     if (error instanceof Error && error.message.includes('does not exist')) {
-      return apiError('INTERNAL_ERROR', 'Streaming feature is being set up. Please try again later.', undefined, 503);
+      return NextResponse.json(
+        { success: false, error: { message: 'Streaming feature is being set up. Please try again later.' } },
+        { status: 503 }
+      );
     }
     
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json(
+      { success: false, error: { message: 'Internal server error' } },
+      { status: 500 }
+    );
   }
 }

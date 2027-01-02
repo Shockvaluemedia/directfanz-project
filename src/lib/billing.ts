@@ -1,6 +1,7 @@
 import { Decimal } from '@prisma/client/runtime/library';
 import { stripe } from './stripe';
 import { prisma } from './prisma';
+import { onArtistAccount } from './artist-stripe-account';
 import { sendEmail } from './notifications';
 import { generateSecureId } from './crypto-utils';
 import type Stripe from 'stripe';
@@ -72,7 +73,8 @@ export async function calculateTierChangeProration(
 
     // Get Stripe subscription for accurate billing period info
     const stripeSubscription = await stripe.subscriptions.retrieve(
-      subscription.stripeSubscriptionId
+      subscription.stripeSubscriptionId,
+      await onArtistAccount(subscription.artistId)
     );
 
     const currentAmount = parseFloat(subscription.amount.toString());
@@ -134,7 +136,8 @@ export async function getBillingCycleInfo(subscriptionId: string): Promise<Billi
     }
 
     const stripeSubscription = await stripe.subscriptions.retrieve(
-      subscription.stripeSubscriptionId
+      subscription.stripeSubscriptionId,
+      await onArtistAccount(subscription.artistId)
     );
 
     const currentPeriodStart = new Date(stripeSubscription.current_period_start * 1000);
@@ -238,7 +241,8 @@ export async function changeTier(
 
     // Update Stripe subscription
     const stripeSubscription = await stripe.subscriptions.retrieve(
-      subscription.stripeSubscriptionId
+      subscription.stripeSubscriptionId,
+      await onArtistAccount(subscription.artistId)
     );
 
     const updateParams: Stripe.SubscriptionUpdateParams = {
@@ -266,7 +270,8 @@ export async function changeTier(
 
     const updatedSubscription = await stripe.subscriptions.update(
       subscription.stripeSubscriptionId,
-      updateParams
+      updateParams,
+      await onArtistAccount(subscription.artistId)
     );
 
     // Get the latest invoice for this subscription
@@ -274,7 +279,10 @@ export async function changeTier(
     let invoiceId: string | undefined;
 
     if (latestInvoice) {
-      const invoiceData = await generateInvoiceData(latestInvoice);
+      const invoiceData = await generateInvoiceData(
+        latestInvoice,
+        await onArtistAccount(subscription.artistId)
+      );
 
       // Store invoice in database
       const invoice = (await prisma.$queryRaw`
@@ -298,6 +306,7 @@ export async function changeTier(
           NOW(),
           NOW()
         )
+        ON CONFLICT ("stripeInvoiceId") DO UPDATE SET "updatedAt" = NOW()
         RETURNING "id"
       `) as any[];
 
@@ -399,11 +408,16 @@ export async function downgradeSubscription(
 /**
  * Generate invoice data from Stripe invoice
  */
-export async function generateInvoiceData(stripeInvoiceId: string): Promise<InvoiceData> {
+export async function generateInvoiceData(
+  stripeInvoiceId: string,
+  account: { stripeAccount: string }
+): Promise<InvoiceData> {
   try {
-    const invoice = await stripe.invoices.retrieve(stripeInvoiceId, {
-      expand: ['lines.data.price.product'],
-    });
+    const invoice = await stripe.invoices.retrieve(
+      stripeInvoiceId,
+      { expand: ['lines.data.price.product'] },
+      account
+    );
 
     const items: InvoiceItem[] = invoice.lines.data.map(line => ({
       description: line.description || 'Subscription',
@@ -495,7 +509,8 @@ export async function scheduleTierChange(
 
     // Update Stripe subscription with scheduled change
     const stripeSubscription = await stripe.subscriptions.retrieve(
-      subscription.stripeSubscriptionId
+      subscription.stripeSubscriptionId,
+      await onArtistAccount(subscription.artistId)
     );
 
     // Schedule the update for the next billing cycle
@@ -510,7 +525,8 @@ export async function scheduleTierChange(
           scheduled_amount: newAmount.toString(),
           scheduled_date: effectiveDate.toISOString(),
         },
-      }
+      },
+      await onArtistAccount(subscription.artistId)
     );
 
     // Create an invoice to track the scheduled change
@@ -612,18 +628,22 @@ export async function getSubscriptionInvoices(
     }
 
     const limit = options.limit || 10;
+    const account = await onArtistAccount(subscription.artistId);
 
-    const stripeInvoices = await stripe.invoices.list({
-      subscription: subscription.stripeSubscriptionId,
-      limit,
-      ...(options.startingAfter ? { starting_after: options.startingAfter } : {}),
-    });
+    const stripeInvoices = await stripe.invoices.list(
+      {
+        subscription: subscription.stripeSubscriptionId,
+        limit,
+        ...(options.startingAfter ? { starting_after: options.startingAfter } : {}),
+      },
+      account
+    );
 
     const invoices: InvoiceData[] = [];
 
     for (const invoice of stripeInvoices.data) {
       try {
-        const invoiceData = await generateInvoiceData(invoice.id);
+        const invoiceData = await generateInvoiceData(invoice.id, account);
         invoices.push(invoiceData);
       } catch (error) {
         console.error(`Error generating invoice data for ${invoice.id}:`, error);
@@ -663,17 +683,21 @@ export async function syncInvoices(subscriptionId: string): Promise<{
     let hasMore = true;
     let startingAfter: string | undefined;
     const limit = 100;
+    const account = await onArtistAccount(subscription.artistId);
 
     while (hasMore) {
-      const stripeInvoices = await stripe.invoices.list({
-        subscription: subscription.stripeSubscriptionId,
-        limit,
-        ...(startingAfter ? { starting_after: startingAfter } : {}),
-      });
+      const stripeInvoices = await stripe.invoices.list(
+        {
+          subscription: subscription.stripeSubscriptionId,
+          limit,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        },
+        account
+      );
 
       for (const invoice of stripeInvoices.data) {
         try {
-          const invoiceData = await generateInvoiceData(invoice.id);
+          const invoiceData = await generateInvoiceData(invoice.id, account);
 
           // Check if invoice already exists
           const existingInvoice = (await prisma.$queryRaw`

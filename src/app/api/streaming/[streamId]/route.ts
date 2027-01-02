@@ -1,18 +1,15 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
+import { canViewStream, withoutStreamSecrets } from '@/lib/stream-access';
 
-export async function POST(
-  request: NextRequest,
-  { params }: { params: { streamId: string } }
-) {
+export async function POST(request: NextRequest, props: { params: Promise<{ streamId: string }> }) {
+  const params = await props.params;
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const { action } = await request.json();
@@ -24,28 +21,31 @@ export async function POST(
     });
 
     if (!stream) {
-      return apiError('NOT_FOUND', 'Stream not found');
+      return NextResponse.json({ error: 'Stream not found' }, { status: 404 });
     }
 
     if (stream.artistId !== session.user.id) {
-      return apiError('FORBIDDEN', 'Not authorized for this stream');
+      return NextResponse.json({ error: 'Not authorized for this stream' }, { status: 403 });
     }
 
     switch (action) {
       case 'start':
         if (stream.status !== 'SCHEDULED') {
-          return apiError('BAD_REQUEST', 'Stream already started');
+          return NextResponse.json({ error: 'Stream already started' }, { status: 400 });
         }
 
-        await prisma.live_streams.update({
-          where: { id: streamId },
+        const { count } = await prisma.live_streams.updateMany({
+          where: { id: streamId, status: 'SCHEDULED' },
           data: {
             status: 'LIVE',
             startedAt: new Date()
           }
         });
+        if (count === 0) {
+          return NextResponse.json({ error: 'Stream already started or canceled' }, { status: 409 });
+        }
 
-        return apiSuccess({
+        return NextResponse.json({
           status: 'LIVE',
           message: 'Stream started successfully',
           signalingUrl: process.env.NEXT_PUBLIC_WEBSOCKET_URL || '/api/socket',
@@ -53,7 +53,7 @@ export async function POST(
 
       case 'stop':
         if (stream.status !== 'LIVE') {
-          return apiError('BAD_REQUEST', 'Stream not live');
+          return NextResponse.json({ error: 'Stream not live' }, { status: 400 });
         }
 
         const endedStream = await prisma.live_streams.update({
@@ -68,26 +68,24 @@ export async function POST(
           ? endedStream.endedAt.getTime() - endedStream.startedAt.getTime()
           : 0;
 
-        return apiSuccess({
+        return NextResponse.json({
           status: 'ENDED',
           message: 'Stream ended successfully',
           duration
         });
 
       default:
-        return apiError('BAD_REQUEST', 'Invalid action');
+        return NextResponse.json({ error: 'Invalid action' }, { status: 400 });
     }
 
   } catch (error) {
-    logger.error('Stream action error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Stream action failed');
+    console.error('Stream action error:', error);
+    return NextResponse.json({ error: 'Stream action failed' }, { status: 500 });
   }
 }
 
-export async function GET(
-  request: NextRequest,
-  { params }: { params: { streamId: string } }
-) {
+export async function GET(request: NextRequest, props: { params: Promise<{ streamId: string }> }) {
+  const params = await props.params;
   try {
     const { streamId } = params;
 
@@ -136,11 +134,22 @@ export async function GET(
     });
 
     if (!stream) {
-      return apiError('NOT_FOUND', 'Stream not found');
+      return NextResponse.json({ error: 'Stream not found' }, { status: 404 });
     }
 
-    return apiSuccess({
-      ...stream,
+    // Same rule as /api/livestream/[streamId]: a ticketed party needs a ticket,
+    // a members-only stream a tier, before its details, chat or recording.
+    const session = await getServerSession(authOptions);
+    const viewerId = (session?.user?.id as string | undefined) ?? null;
+    if (!(await canViewStream(viewerId, stream))) {
+      return NextResponse.json(
+        { error: viewerId ? 'Access denied' : 'Authentication required' },
+        { status: viewerId ? 403 : 401 }
+      );
+    }
+
+    return NextResponse.json({
+      ...withoutStreamSecrets(stream, viewerId),
       signalingUrl: stream.status === 'LIVE'
         ? (process.env.NEXT_PUBLIC_WEBSOCKET_URL || '/api/socket')
         : null,
@@ -157,7 +166,7 @@ export async function GET(
     });
 
   } catch (error) {
-    logger.error('Stream fetch error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to fetch stream');
+    console.error('Stream fetch error:', error);
+    return NextResponse.json({ error: 'Failed to fetch stream' }, { status: 500 });
   }
 }

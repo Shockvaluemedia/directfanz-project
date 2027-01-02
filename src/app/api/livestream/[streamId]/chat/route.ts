@@ -1,19 +1,18 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiCreated, apiError } from '@/lib/api-response';
+import { canViewStream } from '@/lib/stream-access';
 
 const sendMessageSchema = z.object({
-  message: z.string().min(1).max(500),
-  type: z.enum(['MESSAGE', 'JOIN', 'LEAVE', 'TIP', 'SYSTEM']).default('MESSAGE'),
-  senderName: z.string().min(1).max(50).optional(),
+  message: z.string().trim().min(1).max(500),
 });
 
 // GET /api/livestream/[streamId]/chat - Get chat messages
-export async function GET(request: NextRequest, { params }: { params: { streamId: string } }) {
+export async function GET(request: NextRequest, props: { params: Promise<{ streamId: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     session = await getServerSession(authOptions);
@@ -29,22 +28,25 @@ export async function GET(request: NextRequest, { params }: { params: { streamId
         artistId: true,
         isPublic: true,
         tierIds: true,
+        requiresPayment: true,
+        paymentAmount: true,
         status: true,
       },
     });
 
     if (!stream) {
-      return apiError('NOT_FOUND', 'Stream not found');
+      return NextResponse.json(
+        { success: false, error: { message: 'Stream not found' } },
+        { status: 404 }
+      );
     }
 
-    // Check access for non-public streams
-    if (!stream.isPublic && session?.user?.id) {
-      const hasAccess =
-        stream.artistId === session.user.id || (await checkStreamAccess(session.user.id, stream));
-
-      if (!hasAccess) {
-        return apiError('FORBIDDEN', 'Access denied');
-      }
+    // Signed-out readers only see free public streams; tickets are checked too.
+    if (!(await canViewStream(session?.user?.id, stream))) {
+      return NextResponse.json(
+        { success: false, error: { message: 'Access denied' } },
+        { status: 403 }
+      );
     }
 
     const where: any = {
@@ -96,11 +98,15 @@ export async function GET(request: NextRequest, { params }: { params: { streamId
         : null,
     }));
 
-    return apiSuccess({
+    return NextResponse.json({
+      success: true,
+      data: {
+        status: stream.status,
         messages: formattedMessages,
         hasMore: messages.length === limit,
         cursor: messages.length > 0 ? messages[messages.length - 1].createdAt : null,
-      });
+      },
+    });
   } catch (error) {
     logger.error(
       'Failed to fetch chat messages',
@@ -111,15 +117,25 @@ export async function GET(request: NextRequest, { params }: { params: { streamId
       error as Error
     );
 
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json(
+      { success: false, error: { message: 'Internal server error' } },
+      { status: 500 }
+    );
   }
 }
 
 // POST /api/livestream/[streamId]/chat - Send chat message
-export async function POST(request: NextRequest, { params }: { params: { streamId: string } }) {
+export async function POST(request: NextRequest, props: { params: Promise<{ streamId: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     session = await getServerSession(authOptions);
+    if (!session?.user?.id) {
+      return NextResponse.json(
+        { success: false, error: { message: 'Sign in to join the chat' } },
+        { status: 401 }
+      );
+    }
     const body = await request.json();
     const validatedData = sendMessageSchema.parse(body);
 
@@ -131,36 +147,36 @@ export async function POST(request: NextRequest, { params }: { params: { streamI
         artistId: true,
         isPublic: true,
         tierIds: true,
+        requiresPayment: true,
+        paymentAmount: true,
         status: true,
       },
     });
 
     if (!stream) {
-      return apiError('NOT_FOUND', 'Stream not found');
+      return NextResponse.json(
+        { success: false, error: { message: 'Stream not found' } },
+        { status: 404 }
+      );
     }
 
     if (stream.status !== 'LIVE') {
-      return apiError('BAD_REQUEST', 'Stream is not live');
+      return NextResponse.json(
+        { success: false, error: { message: 'Stream is not live' } },
+        { status: 400 }
+      );
     }
 
-    // Check access for non-public streams
-    if (!stream.isPublic && session?.user?.id) {
-      const hasAccess =
-        stream.artistId === session.user.id || (await checkStreamAccess(session.user.id, stream));
-
-      if (!hasAccess) {
-        return apiError('FORBIDDEN', 'Access denied');
-      }
+    if (!(await canViewStream(session.user.id, stream))) {
+      return NextResponse.json(
+        { success: false, error: { message: 'Access denied' } },
+        { status: 403 }
+      );
     }
 
-    // Determine sender info
-    let senderName = validatedData.senderName || 'Anonymous';
-    let senderId: string | null = null;
-
-    if (session?.user?.id) {
-      senderId = session.user.id;
-      senderName = session.user.displayName || session.user.name || 'User';
-    }
+    // Who is speaking always comes from the session, never from the request.
+    const senderId: string = session.user.id;
+    const senderName = session.user.displayName || session.user.name || 'User';
 
     // Rate limiting: Check if user sent too many messages recently
     if (senderId) {
@@ -176,7 +192,10 @@ export async function POST(request: NextRequest, { params }: { params: { streamI
 
       if (recentMessages >= 5) {
         // Max 5 messages per 30 seconds
-        return apiError('RATE_LIMITED', 'Rate limit exceeded');
+        return NextResponse.json(
+          { success: false, error: { message: 'You are sending messages too fast. Wait a moment.' } },
+          { status: 429 }
+        );
       }
     }
 
@@ -188,7 +207,7 @@ export async function POST(request: NextRequest, { params }: { params: { streamI
         senderId,
         senderName,
         message: validatedData.message,
-        type: validatedData.type,
+        type: 'MESSAGE',
       } as any,
       include: {
         users: {
@@ -239,10 +258,19 @@ export async function POST(request: NextRequest, { params }: { params: { streamI
       senderName,
     });
 
-    return apiCreated({ message: formattedMessage });
+    return NextResponse.json(
+      {
+        success: true,
+        data: { message: formattedMessage },
+      },
+      { status: 201 }
+    );
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return apiError('BAD_REQUEST', 'Invalid message data', error.errors);
+      return NextResponse.json(
+        { success: false, error: { message: 'Invalid message data', details: error.issues } },
+        { status: 400 }
+      );
     }
 
     logger.error(
@@ -254,25 +282,9 @@ export async function POST(request: NextRequest, { params }: { params: { streamI
       error as Error
     );
 
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json(
+      { success: false, error: { message: 'Internal server error' } },
+      { status: 500 }
+    );
   }
-}
-
-// Helper function to check stream access (same as in stream route)
-async function checkStreamAccess(userId: string, stream: any): Promise<boolean> {
-  if (stream.isPublic) return true;
-
-  const tierIds = JSON.parse(stream.tierIds || '[]');
-  if (tierIds.length === 0) return true;
-
-  // Check if user has subscription to any required tier
-  const hasAccess = await prisma.subscriptions.findFirst({
-    where: {
-      fanId: userId,
-      tierId: { in: tierIds },
-      status: 'ACTIVE',
-    },
-  });
-
-  return !!hasAccess;
 }

@@ -1,23 +1,25 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
 import { z } from 'zod';
-import { apiSuccess, apiCreated, apiError, apiValidationError } from '@/lib/api-response';
+import { idSchema } from '@/lib/validations';
+import { fileUrlField } from '@/lib/storage/validation';
 const createSubmissionSchema = z.object({
-  challengeId: z.string().cuid(),
+  challengeId: idSchema,
   title: z.string().min(1).max(200),
   description: z.string().optional(),
   contentType: z.string(),
   content: z.string().min(1), // For text content or description
-  contentUrl: z.string().url().optional(), // For file uploads
-  thumbnailUrl: z.string().url().optional(),
-  metadata: z.record(z.any()).optional(),
+  contentUrl: fileUrlField().optional(), // For file uploads
+  thumbnailUrl: fileUrlField().optional(),
+  metadata: z.record(z.string(), z.any()).optional(),
 });
 
 // GET /api/campaigns/[id]/submissions - List submissions for a campaign
-export async function GET(request: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   try {
     const { id: campaignId } = params;
     const { searchParams } = new URL(request.url);
@@ -37,7 +39,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     });
 
     if (!campaign) {
-      return apiError('NOT_FOUND', 'Campaign not found');
+      return NextResponse.json({ error: 'Campaign not found' }, { status: 404 });
     }
 
     // Build where clause
@@ -53,7 +55,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     // If userId is specified, only show that user's submissions (for privacy)
     if (userId) {
       if (!session?.user?.id) {
-        return apiError('UNAUTHORIZED', 'Unauthorized');
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
       }
 
       // Users can only view their own submissions, unless they're the artist or admin
@@ -62,7 +64,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
         campaign.artistId !== session.user.id &&
         session.user.role !== 'ADMIN'
       ) {
-        return apiError('FORBIDDEN', 'Access denied');
+        return NextResponse.json({ error: 'Access denied' }, { status: 403 });
       }
 
       where.submitterId = userId;
@@ -90,7 +92,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
       prisma.challenge_submissions.count({ where }),
     ]);
 
-    return apiSuccess({
+    return NextResponse.json({
       submissions,
       pagination: {
         page,
@@ -101,24 +103,25 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     });
   } catch (error) {
     logger.error('Error fetching campaign submissions', { campaignId: params.id }, error as Error);
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
 
 // POST /api/campaigns/[id]/submissions - Submit content to a campaign
-export async function POST(request: NextRequest, { params }: { params: { id: string } }) {
+export async function POST(request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     const { id: campaignId } = params;
     session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     // Only fans can submit to campaigns
     if (session.user.role !== 'FAN') {
-      return apiError('FORBIDDEN', 'Only fans can submit to campaigns');
+      return NextResponse.json({ error: 'Only fans can submit to campaigns' }, { status: 403 });
     }
 
     const body = await request.json();
@@ -147,26 +150,29 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     });
 
     if (!campaign) {
-      return apiError('NOT_FOUND', 'Campaign not found');
+      return NextResponse.json({ error: 'Campaign not found' }, { status: 404 });
     }
 
     if (campaign.status !== 'ACTIVE') {
-      return apiError('BAD_REQUEST', 'Campaign is not active');
+      return NextResponse.json({ error: 'Campaign is not active' }, { status: 400 });
     }
 
     const challenge = campaign.challenges[0];
     if (!challenge) {
-      return apiError('NOT_FOUND', 'Challenge not found');
+      return NextResponse.json({ error: 'Challenge not found' }, { status: 404 });
     }
 
     if (challenge.status !== 'ACTIVE') {
-      return apiError('BAD_REQUEST', 'Challenge is not accepting submissions');
+      return NextResponse.json(
+        { error: 'Challenge is not accepting submissions' },
+        { status: 400 }
+      );
     }
 
     // Check submission deadline
     const deadline = challenge.submissionDeadline || challenge.endDate;
     if (deadline && deadline < new Date()) {
-      return apiError('BAD_REQUEST', 'Submission deadline has passed');
+      return NextResponse.json({ error: 'Submission deadline has passed' }, { status: 400 });
     }
 
     // Check if user is participating in the challenge
@@ -181,23 +187,33 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     });
 
     if (!participation) {
-      return apiError('BAD_REQUEST', 'Must join campaign before submitting');
+      return NextResponse.json({ error: 'Must join campaign before submitting' }, { status: 400 });
     }
 
     if (participation.status !== 'ACTIVE') {
-      return apiError('BAD_REQUEST', 'Participation is not active');
+      return NextResponse.json({ error: 'Participation is not active' }, { status: 400 });
     }
 
     // Check submission limits
     if (challenge.maxSubmissions && participation.submissionCount >= challenge.maxSubmissions) {
-      return apiError('BAD_REQUEST', `Maximum ${challenge.maxSubmissions} submissions allowed`,);
+      return NextResponse.json(
+        {
+          error: `Maximum ${challenge.maxSubmissions} submissions allowed`,
+        },
+        { status: 400 }
+      );
     }
 
     // Validate content type is allowed
     if (challenge.submissionTypes) {
       const allowedTypes = JSON.parse(challenge.submissionTypes);
       if (!allowedTypes.includes(validatedData.contentType)) {
-        return apiError('BAD_REQUEST', `Content type ${validatedData.contentType} not allowed for this challenge`,);
+        return NextResponse.json(
+          {
+            error: `Content type ${validatedData.contentType} not allowed for this challenge`,
+          },
+          { status: 400 }
+        );
       }
     }
 
@@ -256,10 +272,13 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       contentType: validatedData.contentType,
     });
 
-    return apiCreated(result);
+    return NextResponse.json(result, { status: 201 });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return apiValidationError(error.errors);
+      return NextResponse.json(
+        { error: 'Validation error', details: error.issues },
+        { status: 400 }
+      );
     }
 
     logger.error(
@@ -271,6 +290,6 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       error as Error
     );
 
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

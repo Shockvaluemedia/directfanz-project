@@ -1,8 +1,7 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { createUser, signUpSchema } from '@/lib/auth-utils';
+import { InviteError } from '@/lib/artist-invites';
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
-import { apiCreated, apiError, apiValidationError } from '@/lib/api-response';
 
 export async function POST(request: NextRequest) {
   try {
@@ -17,21 +16,44 @@ export async function POST(request: NextRequest) {
     // Return user data (without password)
     const { password, ...userWithoutPassword } = user;
 
-    return apiCreated({
+    return NextResponse.json(
+      {
         message: 'User created successfully',
         user: userWithoutPassword,
-      });
+      },
+      { status: 201 }
+    );
   } catch (error) {
-    logger.error('Signup error', {}, error as Error);
+    console.error('Signup error:', error);
+
+    if (error instanceof InviteError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
 
     if (error instanceof z.ZodError) {
-      return apiValidationError(error.errors);
+      return NextResponse.json(
+        {
+          error: 'Validation error',
+          details: error.issues,
+        },
+        { status: 400 }
+      );
     }
 
     if (error instanceof Error) {
-      return apiError('BAD_REQUEST', error.message,);
+      return NextResponse.json(
+        {
+          error: error.message,
+        },
+        { status: 400 }
+      );
     }
 
-    return apiError('INTERNAL_ERROR', 'Internal server error',);
+    return NextResponse.json(
+      {
+        error: 'Internal server error',
+      },
+      { status: 500 }
+    );
   }
 }

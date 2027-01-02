@@ -1,0 +1,40 @@
+# Copy to terraform.tfvars (git-ignored). Nothing here is secret.
+
+alert_email = "you@example.com"
+
+# Phase 1: test deploy on the load balancer's own address.
+enable_https     = false
+site_on_aws      = false
+enable_schedules = false
+
+# The site answers 403 to everyone but these addresses until public_access is true.
+public_access = false
+allowed_cidrs = [] # for example ["203.0.113.7/32"]
+
+# Existing public hosted zone for directfanz.io in account 958972795537.
+# Read the ID in that account: Route 53 → Hosted zones → directfanz.io.
+dns_hosted_zone_id = "ZREPLACEWITHREALZONEID"
+
+# Role created by hand in 958972795537. See README.md.
+# dns_role_arn         = "arn:aws:iam::958972795537:role/directfanz-prod-dns"
+# dns_role_external_id = "directfanz-prod-dns"
+
+# The zone holds only NS and SOA today. Leave this empty unless apex or www
+# already point somewhere you need to keep until cutover.
+existing_site_records = {
+  # apex = { type = "A",     records = ["203.0.113.10"] }
+  # www  = { type = "CNAME", records = ["current-host.example.net"] }
+}
+
+# Set once the IVS playback key pair is imported (listening parties).
+ivs_playback_key_pair_arn = ""
+
+# Extra non-secret settings for the app.
+# Full list of setting names: "Environment variables the app receives" in README.md.
+app_environment = {
+  # COMMUNITY_SLUG             = "your-community"
+  # FROM_EMAIL                 = "hello@directfanz.io"
+  # FROM_NAME                  = "DirectFanz"
+  # SMS_PROVIDER               = ""   # unset = texts off
+  # MARKETING_WEBHOOK_URL      = ""   # unset = feed off; must be https
+}

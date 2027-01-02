@@ -2,6 +2,12 @@
 jest.unmock('@/lib/billing');
 
 // Mock dependencies first
+jest.mock('@/lib/artist-stripe-account', () => ({
+  onArtistAccount: jest.fn(async (artistId: string) => {
+    if (!artistId) throw new Error('No artist given');
+    return { stripeAccount: 'acct_artist' };
+  }),
+}));
 jest.mock('@/lib/prisma', () => ({
   prisma: {
     subscriptions: {
@@ -57,6 +63,7 @@ describe('Billing Functions', () => {
     it('should calculate proration for tier upgrade correctly', async () => {
       const mockSubscription = {
         id: 'sub123',
+        artistId: 'artist1',
         amount: new Decimal(10.0),
         tier: { id: 'tier1' },
       };
@@ -96,6 +103,7 @@ describe('Billing Functions', () => {
     it('should calculate proration for tier downgrade correctly', async () => {
       const mockSubscription = {
         id: 'sub123',
+        artistId: 'artist1',
         amount: new Decimal(20.0),
         tier: { id: 'tier1' },
       };
@@ -137,6 +145,7 @@ describe('Billing Functions', () => {
       const mockSubscription = {
         id: 'sub123',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
       };
 
       const mockStripeSubscription = {
@@ -167,6 +176,7 @@ describe('Billing Functions', () => {
       const mockSubscription = {
         id: 'sub123',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
       };
 
       const mockStripeSubscription = {
@@ -198,6 +208,7 @@ describe('Billing Functions', () => {
         amount: new Decimal(10.0),
         status: 'ACTIVE',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
         tier: {
           artist: { id: 'artist123' },
         },
@@ -251,7 +262,8 @@ describe('Billing Functions', () => {
         'stripe_sub123',
         expect.objectContaining({
           proration_behavior: 'create_prorations',
-        })
+        }),
+        { stripeAccount: 'acct_artist' }
       );
 
       jest.useRealTimers();
@@ -299,6 +311,7 @@ describe('Billing Functions', () => {
         amount: new Decimal(20.0),
         status: 'ACTIVE',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
         tier: {
           artist: { id: 'artist123' },
         },

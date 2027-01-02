@@ -1,10 +1,9 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withArtistApi } from '@/lib/api-auth';
 import { getTiersByArtistId, createTier } from '@/lib/database';
 import { createTierSchema } from '@/lib/validations';
+import { assertNoOtherActiveTier, MembershipError } from '@/lib/membership';
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiCreated, apiError } from '@/lib/api-response';
 
 // GET /api/artist/tiers - Get all tiers for the authenticated artist
 export async function GET(request: NextRequest) {
@@ -12,10 +11,19 @@ export async function GET(request: NextRequest) {
     try {
       const tiers = await getTiersByArtistId(req.user.id);
 
-      return apiSuccess(tiers);
+      return NextResponse.json({
+        success: true,
+        data: tiers,
+      });
     } catch (error) {
-      logger.error('Error fetching artist tiers', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to fetch tiers');
+      console.error('Error fetching artist tiers:', error);
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Failed to fetch tiers',
+        },
+        { status: 500 }
+      );
     }
   });
 }
@@ -29,6 +37,9 @@ export async function POST(request: NextRequest) {
       // Validate request body
       const validatedData = createTierSchema.parse(body);
 
+      // One membership per artist.
+      await assertNoOtherActiveTier(req.user.id);
+
       // Check if artist already has a tier with the same name
       const existingTiers = await getTiersByArtistId(req.user.id);
       const duplicateName = existingTiers.find(
@@ -36,7 +47,13 @@ export async function POST(request: NextRequest) {
       );
 
       if (duplicateName) {
-        return apiError('BAD_REQUEST', 'A tier with this name already exists');
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'A tier with this name already exists',
+          },
+          { status: 400 }
+        );
       }
 
       // Create the tier
@@ -47,14 +64,39 @@ export async function POST(request: NextRequest) {
         minimumPrice: validatedData.minimumPrice,
       });
 
-      return apiCreated(newTier);
+      return NextResponse.json(
+        {
+          success: true,
+          data: newTier,
+        },
+        { status: 201 }
+      );
     } catch (error) {
+      if (error instanceof MembershipError) {
+        return NextResponse.json(
+          { success: false, error: error.message },
+          { status: error.status }
+        );
+      }
       if (error instanceof z.ZodError) {
-        return apiError('BAD_REQUEST', 'Validation failed');
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Validation failed',
+            details: error.issues,
+          },
+          { status: 400 }
+        );
       }
 
-      logger.error('Error creating tier', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to create tier');
+      console.error('Error creating tier:', error);
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Failed to create tier',
+        },
+        { status: 500 }
+      );
     }
   });
 }

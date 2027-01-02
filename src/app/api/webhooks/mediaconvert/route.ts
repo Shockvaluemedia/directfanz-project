@@ -1,7 +1,6 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { handleMediaConvertWebhook } from '@/lib/vod-service';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 /**
  * @deprecated This webhook handler is legacy and will be replaced
@@ -15,14 +14,20 @@ export async function POST(request: NextRequest) {
 
     if (!expectedSecret) {
       logger.error('MEDIACONVERT_WEBHOOK_SECRET is not configured');
-      return apiError('INTERNAL_ERROR', 'Webhook not configured');
+      return NextResponse.json(
+        { error: 'Webhook not configured' },
+        { status: 500 }
+      );
     }
 
     if (webhookSecret !== expectedSecret) {
       logger.warn('MediaConvert webhook unauthorized request', {
         hasSecret: !!webhookSecret,
       });
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: 401 }
+      );
     }
 
     const body = await request.json();
@@ -31,16 +36,22 @@ export async function POST(request: NextRequest) {
     if (body.source === 'aws.mediaconvert') {
       await handleMediaConvertWebhook(body);
 
-      return apiSuccess({
+      return NextResponse.json({
         message: 'Webhook processed successfully',
         eventType: body['detail-type'],
         jobId: body.detail?.jobId,
       });
     }
 
-    return apiError('BAD_REQUEST', 'Unknown event source');
+    return NextResponse.json(
+      { error: 'Unknown event source' },
+      { status: 400 }
+    );
   } catch (error) {
     logger.error('MediaConvert webhook error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Webhook processing failed');
+    return NextResponse.json(
+      { error: 'Webhook processing failed' },
+      { status: 500 }
+    );
   }
 }

@@ -1,20 +1,20 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withArtistApi } from '@/lib/api-auth';
-import { updateTier, deleteTier, getTiersByArtistId } from '@/lib/database';
+import { updateTier, deleteTier, getTiersByArtistId, TierRuleError } from '@/lib/database';
 import { updateTierSchema } from '@/lib/validations';
+import { assertNoOtherActiveTier, MembershipError } from '@/lib/membership';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 interface RouteParams {
-  params: {
+  params: Promise<{
     id: string;
-  };
+  }>;
 }
 
 // GET /api/artist/tiers/[id] - Get a specific tier
-export async function GET(request: NextRequest, { params }: RouteParams) {
+export async function GET(request: NextRequest, props: RouteParams) {
+  const params = await props.params;
   return withArtistApi(request, async req => {
     try {
       const tier = await prisma.tiers.findFirst({
@@ -25,22 +25,38 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       });
 
       if (!tier) {
-        return apiError('NOT_FOUND', 'Tier not found');
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Tier not found',
+          },
+          { status: 404 }
+        );
       }
 
-      return apiSuccess({
+      return NextResponse.json({
+        success: true,
+        data: {
           ...tier,
           minimumPrice: Number(tier.minimumPrice),
-        });
+        },
+      });
     } catch (error) {
-      logger.error('Error fetching tier', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to fetch tier');
+      console.error('Error fetching tier:', error);
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Failed to fetch tier',
+        },
+        { status: 500 }
+      );
     }
   });
 }
 
 // PUT /api/artist/tiers/[id] - Update a tier
-export async function PUT(request: NextRequest, { params }: RouteParams) {
+export async function PUT(request: NextRequest, props: RouteParams) {
+  const params = await props.params;
   return withArtistApi(request, async req => {
     try {
       const body = await request.json();
@@ -57,7 +73,18 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       });
 
       if (!existingTier) {
-        return apiError('NOT_FOUND', 'Tier not found');
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Tier not found',
+          },
+          { status: 404 }
+        );
+      }
+
+      // Turning a tier back on must not leave the artist with two memberships.
+      if (validatedData.isActive === true && !existingTier.isActive) {
+        await assertNoOtherActiveTier(req.user.id, existingTier.id);
       }
 
       // Check for duplicate name if name is being updated
@@ -69,27 +96,60 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
         );
 
         if (duplicateName) {
-          return apiError('BAD_REQUEST', 'A tier with this name already exists');
+          return NextResponse.json(
+            {
+              success: false,
+              error: 'A tier with this name already exists',
+            },
+            { status: 400 }
+          );
         }
       }
 
       // Update the tier
       const updatedTier = await updateTier(params.id, validatedData);
 
-      return apiSuccess(updatedTier);
+      return NextResponse.json({
+        success: true,
+        data: updatedTier,
+      });
     } catch (error) {
+      if (error instanceof MembershipError) {
+        return NextResponse.json(
+          { success: false, error: error.message },
+          { status: error.status }
+        );
+      }
       if (error instanceof z.ZodError) {
-        return apiError('BAD_REQUEST', 'Validation failed');
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Validation failed',
+            details: error.issues,
+          },
+          { status: 400 }
+        );
       }
 
-      logger.error('Error updating tier', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to update tier');
+      if (error instanceof TierRuleError) {
+        return NextResponse.json({ success: false, error: error.message }, { status: 409 });
+      }
+
+      console.error('Error updating tier:', error);
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Failed to update tier',
+        },
+        { status: 500 }
+      );
     }
   });
 }
 
 // DELETE /api/artist/tiers/[id] - Delete a tier
-export async function DELETE(request: NextRequest, { params }: RouteParams) {
+export async function DELETE(request: NextRequest, props: RouteParams) {
+  const params = await props.params;
   return withArtistApi(request, async req => {
     try {
       // Check if tier exists and belongs to the artist
@@ -101,20 +161,35 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       });
 
       if (!existingTier) {
-        return apiError('NOT_FOUND', 'Tier not found');
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Tier not found',
+          },
+          { status: 404 }
+        );
       }
 
       // Attempt to delete the tier (this will throw an error if there are active subscriptions)
       await deleteTier(params.id);
 
-      return apiSuccess({ message: 'Tier deleted successfully' });
+      return NextResponse.json({
+        success: true,
+        message: 'Tier deleted successfully',
+      });
     } catch (error) {
-      if (error instanceof Error && error.message.includes('active subscriptions')) {
-        return apiError('BAD_REQUEST', 'Cannot delete tier with active subscriptions');
+      if (error instanceof TierRuleError) {
+        return NextResponse.json({ success: false, error: error.message }, { status: 409 });
       }
 
-      logger.error('Error deleting tier', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to delete tier');
+      console.error('Error deleting tier:', error);
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Failed to delete tier',
+        },
+        { status: 500 }
+      );
     }
   });
 }

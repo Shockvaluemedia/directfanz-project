@@ -224,8 +224,9 @@ export function useAccessibleForm<T extends Record<string, any>>(initialValues: 
     } catch (error: any) {
       const newErrors: Record<string, string> = {};
 
-      if (error.errors) {
-        error.errors.forEach((err: any) => {
+      const issues = error.issues ?? error.errors;
+      if (Array.isArray(issues)) {
+        issues.forEach((err: any) => {
           const path = err.path.join('.');
           newErrors[path] = err.message;
         });

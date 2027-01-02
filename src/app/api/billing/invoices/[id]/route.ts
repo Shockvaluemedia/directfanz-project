@@ -1,22 +1,21 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
-import { logger } from '@/lib/logger';
 import {
   getInvoiceById,
   updateInvoice,
   sendInvoiceNotification,
   processInvoicePayment,
 } from '@/lib/invoice';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
-export async function GET(request: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   try {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const invoice = await getInvoiceById(params.id);
@@ -30,34 +29,35 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     });
 
     if (!subscription) {
-      return apiError('NOT_FOUND', 'Invoice not found');
+      return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
     }
 
-    return apiSuccess({ invoice });
+    return NextResponse.json({ invoice });
   } catch (error) {
-    logger.error(`Error retrieving invoice ${params.id}`, {}, error as Error);
+    console.error(`Error retrieving invoice ${params.id}:`, error);
 
     if (error instanceof Error && error.message === 'Invoice not found') {
-      return apiError('NOT_FOUND', 'Invoice not found');
+      return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
     }
 
-    return apiError('INTERNAL_ERROR', 'Failed to retrieve invoice');
+    return NextResponse.json({ error: 'Failed to retrieve invoice' }, { status: 500 });
   }
 }
 
-export async function POST(request: NextRequest, { params }: { params: { id: string } }) {
+export async function POST(request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   try {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const body = await request.json();
     const { action } = body;
 
     if (!action) {
-      return apiError('BAD_REQUEST', 'Missing action parameter');
+      return NextResponse.json({ error: 'Missing action parameter' }, { status: 400 });
     }
 
     // Get invoice and verify ownership
@@ -71,24 +71,27 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     });
 
     if (!subscription) {
-      return apiError('NOT_FOUND', 'Invoice not found');
+      return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
     }
 
     switch (action) {
       case 'send-notification':
         await sendInvoiceNotification(params.id);
-        return apiSuccess({
+        return NextResponse.json({
           message: 'Invoice notification sent successfully',
         });
 
       case 'process-payment':
         // Only fans can process payments
         if (subscription.fanId !== session.user.id) {
-          return apiError('FORBIDDEN', 'Only the subscriber can process payments');
+          return NextResponse.json(
+            { error: 'Only the subscriber can process payments' },
+            { status: 403 }
+          );
         }
 
         const result = await processInvoicePayment(params.id);
-        return apiSuccess({
+        return NextResponse.json({
           message: result.alreadyPaid
             ? 'Invoice was already paid'
             : 'Payment processed successfully',
@@ -96,15 +99,15 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
         });
 
       default:
-        return apiError('BAD_REQUEST', 'Invalid action');
+        return NextResponse.json({ error: 'Invalid action' }, { status: 400 });
     }
   } catch (error) {
-    logger.error(`Error processing invoice action for ${params.id}`, {}, error as Error);
+    console.error(`Error processing invoice action for ${params.id}:`, error);
 
     if (error instanceof Error && error.message === 'Invoice not found') {
-      return apiError('NOT_FOUND', 'Invoice not found');
+      return NextResponse.json({ error: 'Invoice not found' }, { status: 404 });
     }
 
-    return apiError('INTERNAL_ERROR', 'Failed to process invoice action');
+    return NextResponse.json({ error: 'Failed to process invoice action' }, { status: 500 });
   }
 }

@@ -2,6 +2,12 @@
 jest.unmock('@/lib/billing');
 
 // Mock dependencies first
+jest.mock('@/lib/artist-stripe-account', () => ({
+  onArtistAccount: jest.fn(async (artistId: string) => {
+    if (!artistId) throw new Error('No artist given');
+    return { stripeAccount: 'acct_artist' };
+  }),
+}));
 jest.mock('@/lib/prisma', () => ({
   prisma: {
     subscriptions: {
@@ -76,6 +82,7 @@ describe('Extended Billing Functions', () => {
         amount: new Decimal(10.0),
         status: 'ACTIVE',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
         currentPeriodEnd: new Date('2022-02-01'),
         users: {
           email: 'fan@example.com',
@@ -132,7 +139,8 @@ describe('Extended Billing Functions', () => {
             scheduled_tier_id: 'tier2',
             scheduled_amount: '20',
           }),
-        })
+        }),
+        { stripeAccount: 'acct_artist' }
       );
 
       // Verify invoice creation via $queryRaw
@@ -186,6 +194,7 @@ describe('Extended Billing Functions', () => {
       const mockSubscription = {
         id: 'sub123',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
       };
 
       const mockStripeInvoices = {
@@ -306,6 +315,7 @@ describe('Extended Billing Functions', () => {
       const mockSubscription = {
         id: 'sub123',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
       };
 
       const mockStripeInvoices1 = {
@@ -354,15 +364,21 @@ describe('Extended Billing Functions', () => {
       expect(result.created).toBe(2);
       expect(result.total).toBe(2);
       expect(mockStripe.invoices.list).toHaveBeenCalledTimes(2);
-      expect(mockStripe.invoices.list).toHaveBeenCalledWith({
-        subscription: 'stripe_sub123',
-        limit: 100,
-      });
-      expect(mockStripe.invoices.list).toHaveBeenCalledWith({
-        subscription: 'stripe_sub123',
-        limit: 100,
-        starting_after: 'in_test1',
-      });
+      expect(mockStripe.invoices.list).toHaveBeenCalledWith(
+        {
+          subscription: 'stripe_sub123',
+          limit: 100,
+        },
+        { stripeAccount: 'acct_artist' }
+      );
+      expect(mockStripe.invoices.list).toHaveBeenCalledWith(
+        {
+          subscription: 'stripe_sub123',
+          limit: 100,
+          starting_after: 'in_test1',
+        },
+        { stripeAccount: 'acct_artist' }
+      );
     });
 
     it('should throw error if subscription not found', async () => {
@@ -377,6 +393,7 @@ describe('Extended Billing Functions', () => {
       const mockSubscription = {
         id: 'sub123',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
       };
 
       const mockStripeInvoices = {
@@ -428,16 +445,20 @@ describe('Extended Billing Functions', () => {
 
       expect(result.invoices).toHaveLength(2);
       expect(result.hasMore).toBe(false);
-      expect(mockStripe.invoices.list).toHaveBeenCalledWith({
-        subscription: 'stripe_sub123',
-        limit: 10,
-      });
+      expect(mockStripe.invoices.list).toHaveBeenCalledWith(
+        {
+          subscription: 'stripe_sub123',
+          limit: 10,
+        },
+        { stripeAccount: 'acct_artist' }
+      );
     });
 
     it('should handle pagination options', async () => {
       const mockSubscription = {
         id: 'sub123',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
       };
 
       const mockStripeInvoices = {
@@ -463,11 +484,14 @@ describe('Extended Billing Functions', () => {
       });
 
       expect(result.hasMore).toBe(true);
-      expect(mockStripe.invoices.list).toHaveBeenCalledWith({
-        subscription: 'stripe_sub123',
-        limit: 5,
-        starting_after: 'in_previous',
-      });
+      expect(mockStripe.invoices.list).toHaveBeenCalledWith(
+        {
+          subscription: 'stripe_sub123',
+          limit: 5,
+          starting_after: 'in_previous',
+        },
+        { stripeAccount: 'acct_artist' }
+      );
     });
 
     it('should throw error if subscription not found', async () => {
@@ -482,6 +506,7 @@ describe('Extended Billing Functions', () => {
       const mockSubscription = {
         id: 'sub123',
         stripeSubscriptionId: 'stripe_sub123',
+        artistId: 'artist1',
       };
 
       const mockStripeInvoices = {

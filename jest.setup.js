@@ -452,7 +452,17 @@ function enhanceAudioElement(element) {
   });
 
   element.play = jest.fn().mockImplementation(() => {
-    global._mediaElementSpies.play();
+    // Record the call on the shared spy for assertions, but swallow any promise
+    // it returns. The class-level HTMLAudioElement mock installs a
+    // readyState-gated implementation on this same spy (rejecting when
+    // readyState < 3, bound to a *different* element instance), so invoking it
+    // here can yield a rejected promise. This real jsdom <audio> element is
+    // already loaded, so ignore that foreign rejection instead of letting it
+    // surface as an unhandled rejection and flake the suite.
+    const spyResult = global._mediaElementSpies.play();
+    if (spyResult && typeof spyResult.catch === 'function') {
+      spyResult.catch(() => {});
+    }
     element.paused = false;
     element.dispatchEvent(new Event('play'));
     return Promise.resolve();
@@ -835,6 +845,31 @@ function createPrismaMock() {
     playlist_items: createMockModel(),
     age_verifications: createMockModel(),
     price_optimizations: createMockModel(),
+    purchases: createMockModel(),
+    drops: createMockModel(),
+    drop_content: createMockModel(),
+    events: createMockModel(),
+    event_checkins: createMockModel(),
+    board_threads: createMockModel(),
+    board_replies: createMockModel(),
+    companies: createMockModel(),
+    company_people: createMockModel(),
+    stripe_webhook_events: createMockModel(),
+    follows: createMockModel(),
+    fan_list_members: createMockModel(),
+    fan_list_announcements: createMockModel(),
+    marketing_events: createMockModel(),
+    communities: createMockModel(),
+    artist_invites: createMockModel(),
+    see_markets: createMockModel(),
+    see_artists: createMockModel(),
+    see_releases: createMockModel(),
+    see_event_inbox: createMockModel(),
+    see_sales_ledger: createMockModel(),
+    see_sales_periods: createMockModel(),
+    see_early_refunds: createMockModel(),
+    verificationtokens: createMockModel(),
+    refresh_tokens: createMockModel(),
     // Singular aliases (for tests that use singular names)
     user: createMockModel(),
     artist: createMockModel(),
@@ -876,13 +911,12 @@ jest.mock('@/lib/notifications', () => ({
   DEFAULT_NOTIFICATION_PREFERENCES: {
     newContent: true,
     comments: true,
-    subscriptionUpdates: true,
+    billing: true,
   },
 }));
 
 // Mock RBAC functions for permission checking
 jest.mock('@/lib/rbac', () => ({
-  checkPermission: jest.fn().mockResolvedValue(true),
   hasPermission: jest.fn(),
   hasAnyPermission: jest.fn(),
   hasAllPermissions: jest.fn(),
@@ -942,6 +976,7 @@ jest.mock('@/lib/billing', () => {
 jest.mock('@/lib/validations', () => {
   const { z } = require('zod');
   return {
+    idSchema: jest.requireActual('zod').z.string().min(1),
     createCommentSchema: {
       parse: jest.fn(data => {
         // Basic validation for comments
@@ -1094,21 +1129,6 @@ jest.mock('prom-client', () => ({
   },
 }));
 
-// Mock AWS S3 storage layer
-jest.mock('@/lib/s3', () => ({
-  uploadFile: jest.fn().mockResolvedValue('https://mock-s3.amazonaws.com/test-file'),
-  deleteFile: jest.fn().mockResolvedValue(undefined),
-  headFile: jest.fn().mockResolvedValue({
-    url: 'https://mock-s3.amazonaws.com/test-file',
-    size: 12345,
-    uploadedAt: new Date(),
-    contentType: 'image/jpeg',
-  }),
-  extractKeyFromUrl: jest.fn(url => url),
-  validateFileUpload: jest.fn().mockReturnValue([]),
-  SUPPORTED_FILE_TYPES: {},
-  FILE_SIZE_LIMITS: { AUDIO: 104857600, VIDEO: 524288000, IMAGE: 10485760, DOCUMENT: 26214400 },
-}));
 
 // Mock FFmpeg
 jest.mock('fluent-ffmpeg', () => {

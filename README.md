@@ -3,179 +3,140 @@
 A platform that connects independent artists with their superfans through
 subscription-based exclusive content access.
 
+> **Production status:** DirectFanz is **not yet launch-ready.** A production
+> trust sprint has stabilized the build, tests, CI, and several security holes,
+> but launch blockers remain (see
+> [`PRODUCTION_READINESS.md`](./PRODUCTION_READINESS.md)). Do not treat any
+> older doc that claims "PRODUCTION READY", "LIVE", or "COMPLETE" as accurate —
+> `PRODUCTION_READINESS.md` and this README are the authoritative status.
+
 ## Features
 
-- **Artist Dashboard**: Create subscription tiers, upload exclusive content,
-  track earnings
-- **Fan Experience**: Discover artists, flexible subscription pricing, access
-  exclusive content
-- **Secure Payments**: Stripe Connect integration with daily payouts
-- **Live Streaming**: Real-time streams with chat, polls, and tips
-- **Community Features**: Comments, notifications, messaging, and fan interactions
-- **Campaigns & Challenges**: Gamification with leaderboards, submissions, rewards
-- **Admin Panel**: User management, content moderation, analytics
-- **GDPR Compliance**: Data export, deletion requests, consent tracking
+- **Artist dashboard** — create subscription tiers, upload exclusive content, track earnings
+- **Fan experience** — discover artists, subscribe, access gated content
+- **Payments** — Stripe subscriptions and webhooks
+- **Community** — comments, notifications, messaging
 
-## Tech Stack
+## Tech stack (the real one)
 
-- **Frontend**: Next.js 14 (App Router), React 18, Tailwind CSS
-- **Backend**: Next.js API routes + custom server (Socket.IO)
-- **Database**: PostgreSQL with Prisma ORM
-- **Cache**: Redis (ioredis)
-- **Payments**: Stripe Connect
-- **Storage**: AWS S3 (with optional CloudFront CDN)
-- **Authentication**: NextAuth.js
-- **Real-time**: Pusher + Socket.IO
-- **Deployment**: Docker → AWS ECS (Fargate)
+| Concern        | Technology                                             |
+| -------------- | ------------------------------------------------------ |
+| Framework      | Next.js 14 (App Router), React 18, TypeScript          |
+| Styling        | Tailwind CSS                                            |
+| Database       | PostgreSQL via Prisma ORM                              |
+| Cache / limits | Redis (`ioredis`; e.g. Upstash)                        |
+| Object storage | Private S3 bucket with short-lived signed links          |
+| Payments       | Stripe                                                  |
+| Email          | SendGrid (`@sendgrid/mail`)                             |
+| Auth           | NextAuth.js (JWT sessions)                              |
+| Build gate     | CI — `.github/workflows/ci-cd.yml`                      |
+| Hosting        | Not settled in this repo — see the deployment note below |
 
-## Quick Start (Local Development)
+> The target is AWS, but nothing is provisioned yet. The AWS/ECS/Docker/Terraform
+> files in the repo are from earlier iterations, so treat them as history until
+> the AWS setup is confirmed. Vercel was only an initial setup and its config
+> has been removed. The one enforced
+> build gate is CI (`.github/workflows/ci-cd.yml`). Media is stored in a
+> private S3 bucket (`src/lib/storage/`).
 
-### Prerequisites
+## Local development
 
-- Node.js 20+
-- Docker & Docker Compose (for Postgres + Redis)
-
-### 1. Clone & install
-
-```bash
-git clone https://github.com/Shockvaluemedia/directfanz-project.git
-cd directfanz-project
-npm ci
-```
-
-### 2. Start databases
+Requires Node.js 20+, a PostgreSQL database, and (optionally) a Redis instance.
 
 ```bash
-docker compose up -d postgres redis
+npm install                 # install dependencies
+cp .env.example .env.local  # then fill in the values below
+npm run db:generate         # generate the Prisma client
+npm run db:push             # apply the schema to your dev database
+npm run dev                 # start the dev server on http://localhost:3000
 ```
 
-### 3. Configure environment
+### Quality gates (run these before pushing)
 
 ```bash
-cp .env.example .env.local
-# Edit .env.local with your keys
+npm run typecheck    # tsc --noEmit
+npm run lint:check   # next lint (no autofix)
+npm test             # jest unit + integration suites
+npm audit            # dependency vulnerabilities
+npm run build        # production build
 ```
 
-### 4. Set up database
+CI (`.github/workflows/ci-cd.yml`) runs the same gates on `integration-testing`
+and `main`.
 
-```bash
-npx prisma generate
-npx prisma db push
-# Optional: seed demo data
-npm run db:seed
+## Environment variables
+
+Copy `.env.example` and fill in real values. The essentials:
+
+```env
+# Core (required — the app will not run without these)
+DATABASE_URL="postgresql://user:password@host:5432/directfanz"
+NEXTAUTH_SECRET="<32+ char random string>"     # openssl rand -base64 32
+NEXTAUTH_URL="https://your-domain.com"          # must be HTTPS in production
+JWT_SECRET="<32+ char random string>"
+
+# Payments (required for subscriptions)
+STRIPE_SECRET_KEY="sk_..."
+STRIPE_PUBLISHABLE_KEY="pk_..."
+STRIPE_WEBHOOK_SECRET="whsec_..."
+
+# Object storage (private S3 bucket; see .env.example for the full list)
+AWS_S3_BUCKET_NAME="your-bucket"
+
+# Cache / rate limiting (Redis; e.g. Upstash)
+REDIS_URL="rediss://..."
+
+# Email (required for notifications / password reset)
+SENDGRID_API_KEY="SG...."
+FROM_EMAIL="noreply@your-domain.com"
+
+# App URL
+NEXT_PUBLIC_APP_URL="https://your-domain.com"
 ```
 
-### 5. Run the dev server
+See [`.env.example`](./.env.example) for the full, provider-neutral list.
 
-```bash
-npm run dev
-```
+## Deployment
 
-Open http://localhost:3000.
+The deployment target is **AWS**, but nothing is provisioned yet. The repo
+carries AWS/ECS/Docker/Terraform config from earlier iterations; confirm it
+before launch rather than treating it as the supported path. Vercel was only an
+initial setup: `vercel.json`, its deploy workflow and Vercel Blob support have
+been removed. What *is*
+authoritative here is the build gate: CI (`.github/workflows/ci-cd.yml`) runs
+typecheck, lint, tests, the critical `npm audit` gate, and the production build
+on every push/PR to `integration-testing` and `main`.
 
-## Docker (Full Stack)
+Whatever target you choose, before directing traffic:
 
-```bash
-docker compose up --build
-```
+1. Set every required environment variable (see above) in the host's secret
+   store — never commit real secrets.
+2. Provision the **S3 bucket** and set the S3 variables from `.env.example`.
+3. Provision **Redis** (e.g. Upstash) → `REDIS_URL` for rate limiting / cache.
+4. Configure the **Stripe webhook** to point at
+   `https://your-domain.com/api/payments/webhooks` and set `STRIPE_WEBHOOK_SECRET`.
 
-Services:
-- **app**: Next.js application — http://localhost:3000
-- **postgres**: PostgreSQL — localhost:5432
-- **redis**: Redis — localhost:6379
+The build runs with placeholder env in CI and is build-safe (config validation
+is deferred out of the build phase), so a missing production secret fails at
+runtime rather than silently shipping. Configure all required variables before
+directing traffic.
 
-## Production Deployment (AWS)
+## Authoritative documentation
 
-The project is configured for AWS ECS (Fargate) deployment.
+- [`PRODUCTION_READINESS.md`](./PRODUCTION_READINESS.md) — **current status, blockers, and remaining risks (read this first)**
+- [`NEXT_STEPS.md`](./NEXT_STEPS.md) — action plan and roadmap
+- [`.env.example`](./.env.example) — the full environment-variable list
 
-### Required AWS Resources
-
-| Service | Purpose |
-|---------|---------|
-| ECS Fargate | Application hosting |
-| RDS PostgreSQL | Database |
-| ElastiCache Redis | Cache & sessions |
-| S3 | Media file storage |
-| CloudFront | CDN (optional) |
-| ALB | Load balancer & TLS termination |
-| ECR | Docker image registry |
-| Parameter Store | Secrets management |
-
-### Deploy Steps
-
-1. **Build & push Docker image**:
-   ```bash
-   docker build -t directfanz .
-   # Tag and push to ECR
-   ```
-
-2. **Set environment variables** in AWS Parameter Store or ECS task definition.
-
-3. **Run database migrations**:
-   ```bash
-   npx prisma migrate deploy
-   ```
-
-4. **Deploy ECS service** using the provided task definition.
-
-### Environment Variables
-
-See [`.env.example`](.env.example) for the full list. Key variables:
-
-| Variable | Description |
-|----------|-------------|
-| `DATABASE_URL` | PostgreSQL connection string |
-| `REDIS_URL` | Redis connection string |
-| `NEXTAUTH_SECRET` | Auth session secret |
-| `NEXTAUTH_URL` | Public app URL |
-| `STRIPE_SECRET_KEY` | Stripe API key |
-| `AWS_S3_BUCKET_NAME` | S3 bucket for media |
-| `AWS_REGION` | AWS region |
-| `AWS_CLOUDFRONT_DOMAIN` | CloudFront domain (optional) |
-
-## Scripts
-
-```bash
-npm run dev          # Development server
-npm run build        # Production build
-npm run start        # Start production server
-npm run lint         # Lint & auto-fix
-npm run typecheck    # TypeScript check
-npm run test         # Run unit & integration tests
-npm run db:generate  # Generate Prisma client
-npm run db:push      # Push schema to DB
-npm run db:migrate   # Run migrations
-npm run db:seed      # Seed demo data
-```
-
-## Project Structure
-
-```
-src/
-├── app/           # Next.js App Router (pages + API routes)
-├── components/    # React components
-├── lib/           # Shared utilities, Prisma client, S3, auth
-├── hooks/         # React hooks
-├── contexts/      # React contexts
-├── middleware/     # Rate limiting middleware
-├── types/         # TypeScript types
-└── styles/        # Global CSS
-prisma/            # Prisma schema & migrations
-scripts/           # Utility, debug, test, deploy, and DB scripts
-e2e/               # Playwright end-to-end tests
-tests/             # Jest integration tests
-docker/            # Docker-related configs
-monitoring/        # Monitoring & alerting configs
-```
+Older `DEPLOYMENT_*.md` / `AWS_*.md` / Docker guides, and any doc that names
+Vercel as the platform, are historical and may contradict the above; they are
+pending archival.
 
 ## Contributing
 
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Run `npm run lint && npm run typecheck && npm test`
-5. Submit a pull request
+1. Branch from `integration-testing`.
+2. Make your changes and keep the quality gates green.
+3. Open a pull request against `integration-testing`.
 
 ## License
 
-Proprietary — All rights reserved.
+Proprietary — all rights reserved (update as appropriate).

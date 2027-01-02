@@ -1,5 +1,5 @@
+import { mayUseAccount } from '@/lib/account-status';
 import { NextRequest } from 'next/server';
-import { prisma } from '@/lib/prisma';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { businessMetrics } from '@/lib/business-metrics';
@@ -11,7 +11,8 @@ import {
 } from '@/lib/api-error-handler';
 import { AppError, ErrorCode } from '@/lib/errors';
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
+import { clientIpFromHeaders, getLoginGuard, loginBlockedMessage } from '@/lib/login-guard';
+import { findUserByLoginEmail } from '@/lib/find-user-by-login-email';
 
 const loginSchema = z.object({
   email: z.string().email('Invalid email format').min(1, 'Email is required'),
@@ -24,11 +25,36 @@ export const POST = withApiHandler(
     const body = await request.json();
     const { email, password } = validateApiRequest(loginSchema, body, context);
 
+    // Same sign-in limits as the NextAuth credentials provider, checked before
+    // the database or bcrypt run.
+    const guard = getLoginGuard();
+    const ip = clientIpFromHeaders(request.headers);
+    const check = await guard.begin(email, ip);
+    if (!check.allowed) {
+      throw new AppError(
+        ErrorCode.RATE_LIMIT_EXCEEDED,
+        loginBlockedMessage(check.retryAfterSeconds),
+        429,
+        { retryAfterSeconds: check.retryAfterSeconds },
+        context.requestId
+      );
+    }
+
+    // A database or bcrypt error or timeout is not a wrong password: free the
+    // reservation without counting a failure, then let the error propagate.
+    const reservation = check.reservation;
+    const releaseOnError = async <T>(work: Promise<T>): Promise<T> => {
+      try {
+        return await work;
+      } catch (error) {
+        await guard.cancel(email, reservation);
+        throw error;
+      }
+    };
+
     // Find user by email with timeout protection
-    const user = await Promise.race([
-      prisma.users.findUnique({
-        where: { email: email.toLowerCase() },
-      }),
+    const user = await releaseOnError(Promise.race([
+      findUserByLoginEmail(email),
       new Promise((_, reject) => 
         setTimeout(() => reject(new AppError(
           ErrorCode.REQUEST_TIMEOUT,
@@ -38,9 +64,10 @@ export const POST = withApiHandler(
           context.requestId
         )), 10000)
       )
-    ]) as any;
+    ])) as any;
 
     if (!user || !user.password) {
+      await guard.recordFailure(email, ip, { reservation });
       // Track failed login (non-blocking)
       try {
         businessMetrics.track({
@@ -50,7 +77,7 @@ export const POST = withApiHandler(
             email,
           },
         });
-      } catch (err: unknown) { logger.warn('Failed to track login failure', { error: String(err) }); }
+      } catch (err: unknown) { console.warn('Failed to track login failure:', err); }
 
       throw new AppError(
         ErrorCode.UNAUTHORIZED,
@@ -62,7 +89,7 @@ export const POST = withApiHandler(
     }
 
     // Compare password with timeout protection
-    const isPasswordValid = await Promise.race([
+    const isPasswordValid = await releaseOnError(Promise.race([
       bcrypt.compare(password, user.password),
       new Promise((_, reject) => 
         setTimeout(() => reject(new AppError(
@@ -73,9 +100,10 @@ export const POST = withApiHandler(
           context.requestId
         )), 5000)
       )
-    ]) as boolean;
+    ])) as boolean;
 
     if (!isPasswordValid) {
+      await guard.recordFailure(email, ip, { reservation });
       // Track failed login (non-blocking)
       try {
         businessMetrics.track({
@@ -86,7 +114,7 @@ export const POST = withApiHandler(
             email,
           },
         });
-      } catch (err: unknown) { logger.warn('Failed to track login failure', { error: String(err) }); }
+      } catch (err: unknown) { console.warn('Failed to track login failure:', err); }
 
       throw new AppError(
         ErrorCode.UNAUTHORIZED,
@@ -97,10 +125,36 @@ export const POST = withApiHandler(
       );
     }
 
-    // Generate JWT token
+    await guard.recordSuccess(email, { reservation });
+
+    // Checked after the password so a banned account can't be told apart from
+    // a wrong password by an unauthenticated caller.
+    if (!mayUseAccount(user.status)) {
+      throw new AppError(
+        ErrorCode.FORBIDDEN,
+        'This account has been suspended',
+        403,
+        undefined,
+        context.requestId,
+        user.id
+      );
+    }
+
+    // Generate JWT token. Never fall back to a hardcoded secret — a known
+    // signing key would let anyone forge tokens (including admin roles).
+    const jwtSecret = process.env.JWT_SECRET || process.env.NEXTAUTH_SECRET;
+    if (!jwtSecret) {
+      throw new AppError(
+        ErrorCode.INTERNAL_SERVER_ERROR,
+        'Server authentication is not configured',
+        500,
+        undefined,
+        context.requestId
+      );
+    }
     const token = jwt.sign(
       { userId: user.id, email: user.email, role: user.role },
-      process.env.JWT_SECRET || process.env.NEXTAUTH_SECRET || 'fallback-secret',
+      jwtSecret,
       { expiresIn: '24h' }
     );
 
@@ -126,7 +180,7 @@ export const POST = withApiHandler(
           platform: 'desktop',
         }
       )
-    ]).catch(err => logger.warn('Failed to track login success', { error: String(err) }));
+    ]).catch(err => console.warn('Failed to track login success:', err));
 
     // Return success data (wrapper handles response structure)
     const { password: _, ...userWithoutPassword } = user;

@@ -1,5 +1,4 @@
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
+import { NextResponse } from 'next/server';
 
 /**
  * Workflow Status API Endpoint
@@ -22,10 +21,17 @@ export async function GET() {
       message: 'DirectFanZ workflow integration test successful'
     };
 
-    return apiSuccess(workflowStatus);
+    return NextResponse.json(workflowStatus, { status: 200 });
   } catch (error) {
-    logger.error('Workflow status error', {}, error as Error);
+    console.error('Workflow status error:', error);
     
-    return apiError('INTERNAL_ERROR', 'Workflow status check failed');
+    return NextResponse.json(
+      { 
+        status: 'error', 
+        message: 'Workflow status check failed',
+        timestamp: new Date().toISOString()
+      },
+      { status: 500 }
+    );
   }
 }

@@ -19,7 +19,6 @@ function secureRandomFloat(max: number): number {
   return (crypto.getRandomValues(new Uint32Array(1))[0] / (0xffffffff + 1)) * max;
 }
 import client from 'prom-client';
-import { apiError } from '@/lib/api-response';
 
 interface BusinessMetricsResponse {
   summary: {
@@ -100,8 +99,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   try {
     // Check authentication and admin role
     const session = await getServerSession(authOptions);
-    if (!session || session.user.role !== 'admin') {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+    if (!session?.user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    if (session.user.role !== 'ADMIN') {
+      return NextResponse.json({ error: 'Access denied. Admin role required.' }, { status: 403 });
     }
 
     const searchParams = request.nextUrl.searchParams;
@@ -213,7 +215,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     });
   } catch (error) {
     logger.error('Failed to retrieve business metrics', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
 

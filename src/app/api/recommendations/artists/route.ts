@@ -1,4 +1,4 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
 // Force dynamic rendering for this route
 export const dynamic = 'force-dynamic';
@@ -6,7 +6,6 @@ export const runtime = 'nodejs';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/database';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 export async function GET(request: NextRequest) {
   return withApi(request, async req => {
@@ -159,12 +158,15 @@ export async function GET(request: NextRequest) {
         recommendationCount: formattedRecommendations.length,
       });
 
-      return apiSuccess({
+      return NextResponse.json({
+        success: true,
+        data: {
           artists: formattedRecommendations,
-        });
+        },
+      });
     } catch (error) {
       logger.error('Get recommendations error', { userId: req.user?.id }, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to fetch recommendations');
+      return NextResponse.json({ error: 'Failed to fetch recommendations' }, { status: 500 });
     }
   });
 }

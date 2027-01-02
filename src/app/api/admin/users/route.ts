@@ -1,12 +1,11 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withAdminApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 const userFilterSchema = z.object({
-  role: z.enum(['ARTIST', 'FAN']).optional(),
+  role: z.enum(['ARTIST', 'FAN', 'ADMIN']).optional(),
   status: z.enum(['active', 'suspended', 'all']).default('all'),
   limit: z.number().min(1).max(100).default(20),
   offset: z.number().min(0).default(0),
@@ -79,6 +78,10 @@ export async function GET(request: NextRequest) {
         id: user.id,
         email: user.email,
         displayName: user.displayName,
+        // The admin users page reads `name` and `isBanned` per row.
+        name: user.displayName,
+        status: user.status,
+        isBanned: user.status === 'BANNED',
         bio: user.bio,
         avatar: user.avatar,
         role: user.role,
@@ -116,7 +119,10 @@ export async function GET(request: NextRequest) {
         filters: params,
       });
 
-      return apiSuccess({
+      return NextResponse.json({
+        success: true,
+        data: formattedUsers,
+        // The admin users page reads `users`; `data` is kept for other callers.
         users: formattedUsers,
         pagination: {
           limit: params.limit,
@@ -130,11 +136,17 @@ export async function GET(request: NextRequest) {
       });
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return apiError('BAD_REQUEST', 'Invalid parameters', error.errors);
+        return NextResponse.json(
+          {
+            error: 'Invalid parameters',
+            details: error.issues,
+          },
+          { status: 400 }
+        );
       }
 
       logger.error('Admin users endpoint error', { adminUserId: req.user?.id }, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to fetch users');
+      return NextResponse.json({ error: 'Failed to fetch users' }, { status: 500 });
     }
   });
 }
@@ -146,7 +158,7 @@ export async function POST(request: NextRequest) {
       const { userId, action, ...updateData } = body;
 
       if (!userId) {
-        return apiError('BAD_REQUEST', 'User ID is required');
+        return NextResponse.json({ error: 'User ID is required' }, { status: 400 });
       }
 
       let result;
@@ -186,8 +198,9 @@ export async function POST(request: NextRequest) {
         // Update user data
         const validatedData = userUpdateSchema.parse(updateData);
 
+        // A deleted account stays deleted.
         result = await prisma.users.update({
-          where: { id: userId },
+          where: { id: userId, status: { not: 'DELETED' } },
           data: validatedData,
           include: { artists: true },
         });
@@ -200,18 +213,27 @@ export async function POST(request: NextRequest) {
       }
 
       if (!result) {
-        return apiError('NOT_FOUND', 'User not found');
+        return NextResponse.json({ error: 'User not found' }, { status: 404 });
       }
 
-      return apiSuccess({ message: `User ${action || 'updated'} successfully`,
-        data: result });
+      return NextResponse.json({
+        success: true,
+        message: `User ${action || 'updated'} successfully`,
+        data: result,
+      });
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return apiError('BAD_REQUEST', 'Invalid update data', error.errors);
+        return NextResponse.json(
+          {
+            error: 'Invalid update data',
+            details: error.issues,
+          },
+          { status: 400 }
+        );
       }
 
       logger.error('Admin user update error', { adminUserId: req.user?.id }, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to update user');
+      return NextResponse.json({ error: 'Failed to update user' }, { status: 500 });
     }
   });
 }

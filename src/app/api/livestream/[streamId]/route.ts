@@ -1,15 +1,18 @@
-import { NextRequest } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
+import { canViewStream, clientRecordingUrl, ticketPriceError } from '@/lib/stream-access';
+import { deletePartyChannel, hideIvsFields } from '@/lib/ivs';
+import { heldTickets } from '@/lib/artist-parties';
+import { refundCanceledTickets } from '@/lib/canceled-tickets';
 
 const updateStreamSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().max(1000).optional(),
-  scheduledAt: z.string().datetime().optional(),
+  scheduledAt: z.string().datetime().nullable().optional(),
   isRecorded: z.boolean().optional(),
   tierIds: z.array(z.string()).optional(),
   isPublic: z.boolean().optional(),
@@ -20,12 +23,16 @@ const updateStreamSchema = z.object({
 });
 
 // GET /api/livestream/[streamId] - Get specific stream
-export async function GET(request: NextRequest, { params }: { params: { streamId: string } }) {
+export async function GET(request: NextRequest, props: { params: Promise<{ streamId: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json(
+        { success: false, error: { message: 'Unauthorized' } },
+        { status: 401 }
+      );
     }
 
     const stream = await prisma.live_streams.findUnique({
@@ -66,24 +73,29 @@ export async function GET(request: NextRequest, { params }: { params: { streamId
     });
 
     if (!stream) {
-      return apiError('NOT_FOUND', 'Stream not found');
+      return NextResponse.json(
+        { success: false, error: { message: 'Stream not found' } },
+        { status: 404 }
+      );
     }
 
     // Check access permissions
-    const canView =
-      stream.isPublic ||
-      stream.artistId === session.user.id ||
-      (await checkStreamAccess(session.user.id, stream));
+    const canView = await canViewStream(session.user.id, stream);
 
     if (!canView) {
-      return apiError('FORBIDDEN', 'Access denied');
+      return NextResponse.json(
+        { success: false, error: { message: 'Access denied' } },
+        { status: 403 }
+      );
     }
 
     // Don't expose stream key to non-owners
     const responseStream = {
       ...stream,
+      ...hideIvsFields(stream, session.user.id),
       tierIds: JSON.parse(stream.tierIds),
       streamKey: stream.artistId === session.user.id ? stream.streamKey : undefined,
+      recordingUrl: clientRecordingUrl(stream, session.user.id),
       currentViewers: stream.stream_viewers,
       stats: {
         totalViewers: stream._count.stream_viewers,
@@ -93,7 +105,10 @@ export async function GET(request: NextRequest, { params }: { params: { streamId
       },
     };
 
-    return apiSuccess({ stream: responseStream });
+    return NextResponse.json({
+      success: true,
+      data: { stream: responseStream },
+    });
   } catch (error) {
     logger.error(
       'Failed to fetch livestream',
@@ -104,17 +119,24 @@ export async function GET(request: NextRequest, { params }: { params: { streamId
       error as Error
     );
 
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json(
+      { success: false, error: { message: 'Internal server error' } },
+      { status: 500 }
+    );
   }
 }
 
 // PUT /api/livestream/[streamId] - Update stream
-export async function PUT(request: NextRequest, { params }: { params: { streamId: string } }) {
+export async function PUT(request: NextRequest, props: { params: Promise<{ streamId: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json(
+        { success: false, error: { message: 'Unauthorized' } },
+        { status: 401 }
+      );
     }
 
     // Check if user owns this stream
@@ -126,11 +148,42 @@ export async function PUT(request: NextRequest, { params }: { params: { streamId
     });
 
     if (!existingStream) {
-      return apiError('NOT_FOUND', 'Stream not found or access denied');
+      return NextResponse.json(
+        { success: false, error: { message: 'Stream not found or access denied' } },
+        { status: 404 }
+      );
     }
 
     const body = await request.json();
     const validatedData = updateStreamSchema.parse(body);
+
+    if (
+      existingStream.status === 'CANCELLED' &&
+      validatedData.status &&
+      validatedData.status !== 'CANCELLED'
+    ) {
+      // Its tickets are being refunded, so nobody would hold one.
+      return NextResponse.json(
+        { success: false, error: { message: 'A canceled party cannot be brought back' } },
+        { status: 400 }
+      );
+    }
+
+    if (validatedData.status === 'CANCELLED' && existingStream.startedAt) {
+      // Canceling refunds every ticket, and this party did happen.
+      return NextResponse.json(
+        { success: false, error: { message: 'This party already started. End it instead.' } },
+        { status: 400 }
+      );
+    }
+
+    const priceError = ticketPriceError(
+      validatedData.requiresPayment ?? existingStream.requiresPayment,
+      validatedData.paymentAmount ?? existingStream.paymentAmount
+    );
+    if (priceError) {
+      return NextResponse.json({ success: false, error: { message: priceError } }, { status: 400 });
+    }
 
     // Validate tier access if updating tiers
     if (validatedData.tierIds && validatedData.tierIds.length > 0) {
@@ -143,16 +196,19 @@ export async function PUT(request: NextRequest, { params }: { params: { streamId
       });
 
       if (validTiers.length !== validatedData.tierIds.length) {
-        return apiError('BAD_REQUEST', 'Invalid tier selection');
+        return NextResponse.json(
+          { success: false, error: { message: 'Invalid tier selection' } },
+          { status: 400 }
+        );
       }
     }
 
-    const updateData: any = {};
+    const updateData: any = { updatedAt: new Date() };
 
     if (validatedData.title !== undefined) updateData.title = validatedData.title;
     if (validatedData.description !== undefined) updateData.description = validatedData.description;
     if (validatedData.scheduledAt !== undefined)
-      updateData.scheduledAt = new Date(validatedData.scheduledAt);
+      updateData.scheduledAt = validatedData.scheduledAt ? new Date(validatedData.scheduledAt) : null;
     if (validatedData.isRecorded !== undefined) updateData.isRecorded = validatedData.isRecorded;
     if (validatedData.tierIds !== undefined)
       updateData.tierIds = JSON.stringify(validatedData.tierIds);
@@ -173,12 +229,33 @@ export async function PUT(request: NextRequest, { params }: { params: { streamId
       }
     }
 
-    const updatedStream = await prisma.live_streams.update({
+    // The party may have started or been canceled since it was read above, so the write itself
+    // checks: canceling refunds everyone, and must not overlap with the party going live.
+    const { count } = await prisma.live_streams.updateMany({
       where: {
         id: params.streamId,
+        ...(validatedData.status === 'CANCELLED' ? { startedAt: null } : {}),
+        ...(validatedData.status && validatedData.status !== 'CANCELLED'
+          ? { status: { not: 'CANCELLED' } }
+          : {}),
       },
       data: updateData,
     });
+    const updatedStream =
+      count > 0 && (await prisma.live_streams.findUnique({ where: { id: params.streamId } }));
+    if (!updatedStream) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: { message: 'This party just changed. Refresh the page and try again.' },
+        },
+        { status: 409 }
+      );
+    }
+
+    if (validatedData.status === 'CANCELLED') {
+      after(() => refundCanceledTickets(params.streamId));
+    }
 
     logger.info('Livestream updated', {
       streamId: params.streamId,
@@ -186,15 +263,21 @@ export async function PUT(request: NextRequest, { params }: { params: { streamId
       changes: Object.keys(updateData),
     });
 
-    return apiSuccess({
+    return NextResponse.json({
+      success: true,
+      data: {
         stream: {
           ...updatedStream,
           tierIds: JSON.parse(updatedStream.tierIds),
         },
-      });
+      },
+    });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return apiError('BAD_REQUEST', 'Invalid request data', error.errors);
+      return NextResponse.json(
+        { success: false, error: { message: 'Invalid request data', details: error.issues } },
+        { status: 400 }
+      );
     }
 
     logger.error(
@@ -206,17 +289,24 @@ export async function PUT(request: NextRequest, { params }: { params: { streamId
       error as Error
     );
 
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json(
+      { success: false, error: { message: 'Internal server error' } },
+      { status: 500 }
+    );
   }
 }
 
 // DELETE /api/livestream/[streamId] - Delete stream
-export async function DELETE(request: NextRequest, { params }: { params: { streamId: string } }) {
+export async function DELETE(request: NextRequest, props: { params: Promise<{ streamId: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json(
+        { success: false, error: { message: 'Unauthorized' } },
+        { status: 401 }
+      );
     }
 
     // Check if user owns this stream and it's not currently live
@@ -228,11 +318,27 @@ export async function DELETE(request: NextRequest, { params }: { params: { strea
     });
 
     if (!existingStream) {
-      return apiError('NOT_FOUND', 'Stream not found or access denied');
+      return NextResponse.json(
+        { success: false, error: { message: 'Stream not found or access denied' } },
+        { status: 404 }
+      );
     }
 
     if (existingStream.status === 'LIVE') {
-      return apiError('BAD_REQUEST', 'Cannot delete a live stream');
+      return NextResponse.json(
+        { success: false, error: { message: 'Cannot delete a live stream' } },
+        { status: 400 }
+      );
+    }
+
+    if (await prisma.purchases.findFirst({ where: heldTickets([params.streamId]) })) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: { message: 'Fans hold tickets to this party. Cancel it instead of deleting it.' },
+        },
+        { status: 409 }
+      );
     }
 
     await prisma.live_streams.delete({
@@ -240,13 +346,17 @@ export async function DELETE(request: NextRequest, { params }: { params: { strea
         id: params.streamId,
       },
     });
+    await deletePartyChannel(existingStream.ivsChannelArn);
 
     logger.info('Livestream deleted', {
       streamId: params.streamId,
       artistId: session.user.id,
     });
 
-    return apiSuccess({ message: 'Stream deleted successfully' });
+    return NextResponse.json({
+      success: true,
+      message: 'Stream deleted successfully',
+    });
   } catch (error) {
     logger.error(
       'Failed to delete livestream',
@@ -257,25 +367,9 @@ export async function DELETE(request: NextRequest, { params }: { params: { strea
       error as Error
     );
 
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json(
+      { success: false, error: { message: 'Internal server error' } },
+      { status: 500 }
+    );
   }
-}
-
-// Helper function to check stream access
-async function checkStreamAccess(userId: string, stream: any): Promise<boolean> {
-  if (stream.isPublic) return true;
-
-  const tierIds = JSON.parse(stream.tierIds);
-  if (tierIds.length === 0) return true;
-
-  // Check if user has subscription to any required tier
-  const hasAccess = await prisma.subscriptions.findFirst({
-    where: {
-      fanId: userId,
-      tierId: { in: tierIds },
-      status: 'ACTIVE',
-    },
-  });
-
-  return !!hasAccess;
 }

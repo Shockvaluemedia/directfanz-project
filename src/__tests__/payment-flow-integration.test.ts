@@ -44,6 +44,8 @@ jest.mock('next-auth', () => ({
 
 // Mock Stripe service functions
 jest.mock('@/lib/stripe', () => ({
+  PLATFORM_FEE_RATE: 0.1,
+  calculatePlatformFeeCents: (cents: number) => Math.round(cents * 0.1),
   stripe: {
     webhooks: {
       constructEvent: jest.fn(),
@@ -56,6 +58,8 @@ jest.mock('@/lib/stripe', () => ({
 }));
 
 // Mock email notifications
+jest.mock('@/lib/marketing-events', () => ({ emitMarketingEvent: jest.fn() }));
+
 jest.mock('@/lib/notifications', () => ({
   sendEmail: jest.fn(),
 }));
@@ -187,6 +191,8 @@ describe('Payment Flow Integration Tests', () => {
           artistId: 'artist-123',
           tierId: 'tier-123',
           stripeSubscriptionId: args.where.stripeSubscriptionId,
+          currentPeriodStart: new Date(),
+          currentPeriodEnd: new Date(),
         });
       }
       return Promise.resolve(null); // No existing subscription for fanId_tierId lookup
@@ -275,13 +281,14 @@ describe('Payment Flow Integration Tests', () => {
         'cus_test_123',
         'acct_test_123',
         expect.stringContaining('/dashboard/fan/subscriptions?success=true'),
-        expect.stringContaining('/artist/artist-123?canceled=true'),
+        expect.stringContaining('/membership/artist-123?tier=tier-123&canceled=true'),
         {
           fanId: mockUser.id,
           artistId: mockTier.artistId,
           tierId: mockTier.id,
           amount: '29.99',
-        }
+        },
+        0.1
       );
 
       // Business metrics tracking would be handled by the actual service layer
@@ -332,6 +339,7 @@ describe('Payment Flow Integration Tests', () => {
       // Verify Prisma operations were called for subscription creation
       expect(prisma.subscriptions.create).toHaveBeenCalledWith({
         data: {
+          id: expect.any(String),
           fanId: 'fan-123',
           artistId: 'artist-123',
           tierId: 'tier-123',
@@ -340,6 +348,7 @@ describe('Payment Flow Integration Tests', () => {
           status: 'ACTIVE',
           currentPeriodStart: expect.any(Date),
           currentPeriodEnd: expect.any(Date),
+          updatedAt: expect.any(Date),
         },
       });
 
@@ -351,6 +360,14 @@ describe('Payment Flow Integration Tests', () => {
           },
         },
       });
+
+      const { emitMarketingEvent } = jest.requireMock('@/lib/marketing-events');
+      expect(emitMarketingEvent).toHaveBeenCalledWith({
+        type: 'membership.started',
+        artistId: 'artist-123',
+        fanId: 'fan-123',
+        data: { tierId: 'tier-123', amount: '29.99', subscriptionId: 'sub_test_123' },
+      });
     });
   });
 
@@ -361,7 +378,19 @@ describe('Payment Flow Integration Tests', () => {
         subscription: 'sub_test_123',
         amount_paid: 2999, // $29.99 in cents
         period_start: Math.floor(Date.now() / 1000),
-        period_end: Math.floor(Date.now() / 1000) + 2592000, // 30 days later
+        period_end: Math.floor(Date.now() / 1000),
+        lines: {
+          data: [
+            {
+              type: 'subscription',
+              amount: 2999,
+              period: {
+                start: Math.floor(Date.now() / 1000),
+                end: Math.floor(Date.now() / 1000) + 2592000, // 30 days later
+              },
+            },
+          ],
+        },
       });
 
       // The global mock will handle this subscription lookup
@@ -395,11 +424,12 @@ describe('Payment Flow Integration Tests', () => {
           status: 'ACTIVE',
           currentPeriodStart: expect.any(Date),
           currentPeriodEnd: expect.any(Date),
+          updatedAt: expect.any(Date),
         },
       });
 
-      // Verify artist earnings update (amount - 5% platform fee)
-      const expectedEarnings = (2999 / 100) * 0.95; // $29.99 - 5% platform fee
+      // Verify artist earnings update (amount - 10% platform fee)
+      const expectedEarnings = (2999 / 100) * 0.9; // $29.99 - 10% platform fee
       expect(prisma.artists.update).toHaveBeenCalledWith({
         where: { userId: 'artist-123' },
         data: {
@@ -459,19 +489,21 @@ describe('Payment Flow Integration Tests', () => {
         next_payment_attempt: Math.floor(Date.now() / 1000) + 86400, // Tomorrow
       });
 
-      // Set up existing subscription mock with fan and tier data
+      // Set up existing subscription mock with fan and tier data. Relation
+      // names must match the Prisma schema: the fan is `users` and the tier's
+      // artist is `tiers.users`.
       const mockSubscription = {
         id: 'sub_internal_123',
         artistId: 'artist-123',
         fanId: 'fan-123',
-        fan: {
+        users: {
           id: 'fan-123',
           email: 'fan@example.com',
         },
-        tier: {
+        tiers: {
           id: 'tier-123',
           name: 'Premium Tier',
-          artist: {
+          users: {
             id: 'artist-123',
             displayName: 'Test Artist',
           },
@@ -507,6 +539,7 @@ describe('Payment Flow Integration Tests', () => {
         where: { id: 'sub_internal_123' },
         data: {
           status: 'PAST_DUE',
+          updatedAt: expect.any(Date),
         },
       });
     });
@@ -559,6 +592,8 @@ describe('Payment Flow Integration Tests', () => {
           status: 'ACTIVE',
           currentPeriodStart: expect.any(Date),
           currentPeriodEnd: expect.any(Date),
+          cancelAt: null,
+          updatedAt: expect.any(Date),
         },
       });
     });
@@ -602,7 +637,7 @@ describe('Payment Flow Integration Tests', () => {
       // Verify subscription cancellation in database
       expect(prisma.subscriptions.update).toHaveBeenCalledWith({
         where: { id: 'sub_internal_123' },
-        data: { status: 'CANCELED' },
+        data: { status: 'CANCELED', updatedAt: expect.any(Date) },
       });
 
       // Verify tier subscriber count decrement
@@ -624,6 +659,15 @@ describe('Payment Flow Integration Tests', () => {
           },
         },
       });
+
+      const { emitMarketingEvent } = jest.requireMock('@/lib/marketing-events');
+      expect(emitMarketingEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'membership.cancelled',
+          artistId: 'artist-123',
+          data: { tierId: 'tier-123', subscriptionId: 'sub_test_123' },
+        })
+      );
     });
   });
 

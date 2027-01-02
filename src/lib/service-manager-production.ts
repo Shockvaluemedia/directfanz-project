@@ -1,6 +1,6 @@
 import Stripe from 'stripe';
+import { getObjectStorage, toStorageRef } from '@/lib/storage';
 import sgMail from '@sendgrid/mail';
-import { uploadFile as s3Upload, headFile } from '@/lib/s3';
 
 interface ServiceHealthStatus {
   healthy: boolean;
@@ -14,14 +14,14 @@ export class ProductionServiceManager {
   private sendGridConfigured = false;
   private healthStatus: {
     stripe: ServiceHealthStatus;
-    s3: ServiceHealthStatus;
+    blob: ServiceHealthStatus;
     sendgrid: ServiceHealthStatus;
   };
 
   constructor() {
     this.healthStatus = {
       stripe: { healthy: false, lastChecked: new Date() },
-      s3: { healthy: false, lastChecked: new Date() },
+      blob: { healthy: false, lastChecked: new Date() },
       sendgrid: { healthy: false, lastChecked: new Date() },
     };
 
@@ -121,34 +121,42 @@ export class ProductionServiceManager {
     }
   }
 
-  // S3 storage methods
+  // Object storage (private S3 bucket). The health key stays 'blob' so
+  // existing health consumers keep working.
   async uploadFile(key: string, body: Buffer | Uint8Array | string, contentType?: string): Promise<string> {
+    const storage = getObjectStorage();
+    if (!storage) throw new Error('Object storage is not configured');
     try {
       const start = Date.now();
-      const buf = Buffer.isBuffer(body) ? body : Buffer.from(body as any);
-      const url = await s3Upload(key, buf, contentType || 'application/octet-stream');
-      this.updateHealthStatus('s3', true, Date.now() - start);
-      return url;
+      const data = typeof body === 'string' ? Buffer.from(body) : Buffer.from(body);
+      await storage.putObject(key, data, {
+        contentType: contentType ?? 'application/octet-stream',
+        contentLength: data.length,
+      });
+      this.updateHealthStatus('blob', true, Date.now() - start);
+      return toStorageRef(key, storage.bucket);
     } catch (error) {
-      this.updateHealthStatus('s3', false, undefined, error as Error);
+      this.updateHealthStatus('blob', false, undefined, error as Error);
       throw error;
     }
   }
 
-  async checkS3Health(): Promise<ServiceHealthStatus> {
-    if (!process.env.AWS_S3_BUCKET_NAME) {
-      this.updateHealthStatus('s3', false, undefined, new Error('AWS_S3_BUCKET_NAME not configured'));
-      return this.healthStatus.s3;
+  async checkBlobHealth(): Promise<ServiceHealthStatus> {
+    const storage = getObjectStorage();
+    if (!storage) {
+      this.updateHealthStatus('blob', false, undefined, new Error('AWS_S3_BUCKET_NAME not configured'));
+      return this.healthStatus.blob;
     }
 
     try {
       const start = Date.now();
-      await s3Upload('_health-check', Buffer.from('ok'), 'text/plain');
-      this.updateHealthStatus('s3', true, Date.now() - start);
-      return this.healthStatus.s3;
+      // Read-only check: the bucket answers to the task role.
+      await storage.ping();
+      this.updateHealthStatus('blob', true, Date.now() - start);
+      return this.healthStatus.blob;
     } catch (error) {
-      this.updateHealthStatus('s3', false, undefined, error as Error);
-      return this.healthStatus.s3;
+      this.updateHealthStatus('blob', false, undefined, error as Error);
+      return this.healthStatus.blob;
     }
   }
 
@@ -216,7 +224,7 @@ export class ProductionServiceManager {
   async checkAllServicesHealth(): Promise<typeof this.healthStatus> {
     await Promise.all([
       this.checkStripeHealth(),
-      this.checkS3Health(),
+      this.checkBlobHealth(),
       this.checkSendGridHealth(),
     ]);
     return this.healthStatus;

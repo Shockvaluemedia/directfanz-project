@@ -1,28 +1,38 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { generatePresignedUrl, validateFileUpload } from '@/lib/s3';
+import { getObjectStorage } from '@/lib/storage';
+import { StorageNotConfiguredError, UploadRejectedError } from '@/lib/storage/uploads';
 import { UnauthorizedError, ValidationError } from '@/lib/api-error-handler';
 import { z } from 'zod';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
+import { UPLOAD_PURPOSES, type UploadPurpose } from '@/lib/upload-policy';
 
 const presignedUrlSchema = z.object({
   fileName: z.string().min(1, 'File name is required').max(255, 'File name too long'),
   fileType: z.string().min(1, 'File type is required'),
   fileSize: z.number().positive('File size must be positive'),
+  // content (default, artists only), image, submission or attachment.
+  purpose: z.enum(Object.keys(UPLOAD_PURPOSES) as [UploadPurpose, ...UploadPurpose[]]).optional(),
 });
 
 export async function POST(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions) as any;
 
-    if (!session?.user?.id || session.user.role !== 'ARTIST') {
-      throw new UnauthorizedError('Artist authentication required');
+    if (!session?.user?.id) {
+      throw new UnauthorizedError('Authentication required');
     }
 
     const body = await request.json();
     const validatedData = presignedUrlSchema.parse(body);
+    const purpose: UploadPurpose = validatedData.purpose ?? 'content';
+
+    // Paid content is for artists; images, entries and attachments for anyone signed in.
+    if (UPLOAD_PURPOSES[purpose].artistOnly && session.user.role !== 'ARTIST') {
+      throw new UnauthorizedError('Artist authentication required');
+    }
 
     // Additional validation using the S3 utility
     const validationErrors = validateFileUpload(
@@ -35,8 +45,8 @@ export async function POST(request: NextRequest) {
       throw new ValidationError('File validation failed');
     }
 
-    // Check if we're using local storage for development
-    const useLocalStorage = process.env.USE_LOCAL_STORAGE === 'true';
+    // Local development without a bucket keeps using the on-disk uploader.
+    const useLocalStorage = process.env.USE_LOCAL_STORAGE === 'true' || !getObjectStorage();
     
     let uploadInfo: any;
     if (useLocalStorage) {
@@ -49,12 +59,14 @@ export async function POST(request: NextRequest) {
         useLocalStorage: true,
       };
     } else {
-      // Generate presigned URL for S3
+      // Signed link(s) straight to the private bucket: one PUT for small
+      // files, one per part for large ones. The app never sees the bytes.
       uploadInfo = await generatePresignedUrl({
         fileName: validatedData.fileName,
         fileType: validatedData.fileType,
         fileSize: validatedData.fileSize,
         artistId: session.user.id,
+        purpose, // createDirectUpload checks the type is allowed for it
       });
       uploadInfo.useLocalStorage = false;
     }
@@ -65,24 +77,48 @@ export async function POST(request: NextRequest) {
       fileName: validatedData.fileName,
       fileType: validatedData.fileType,
       fileSize: validatedData.fileSize,
+      purpose,
       key: uploadInfo.key,
     });
 
-    return apiSuccess(uploadInfo);
+    return NextResponse.json({
+      success: true,
+      data: uploadInfo,
+    });
   } catch (error: unknown) {
     if (error instanceof z.ZodError) {
-      return apiError('BAD_REQUEST', 'Invalid request data', error.errors);
+      return NextResponse.json(
+        { error: 'Invalid request data', details: error.issues },
+        { status: 400 }
+      );
     }
 
     if (error instanceof UnauthorizedError) {
-      return apiError('UNAUTHORIZED', error.message);
+      return NextResponse.json(
+        { error: error.message },
+        { status: 401 }
+      );
+    }
+
+    if (error instanceof UploadRejectedError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+
+    if (error instanceof StorageNotConfiguredError) {
+      return NextResponse.json({ error: 'Storage is not configured' }, { status: 503 });
     }
 
     if (error instanceof ValidationError) {
-      return apiError('BAD_REQUEST', error.message);
+      return NextResponse.json(
+        { error: error.message },
+        { status: 400 }
+      );
     }
 
     const message = error instanceof Error ? error.message : 'Internal server error';
-    return apiError('INTERNAL_ERROR', message);
+    return NextResponse.json(
+      { error: message },
+      { status: 500 }
+    );
   }
 }

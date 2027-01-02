@@ -5,16 +5,48 @@
  * recommendations to ensure compliance with Requirements 12.4
  */
 
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { getServerSession } from 'next-auth';
+import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { getDatabaseQueryOptimizer, checkQueryPerformanceHealth } from '@/lib/database-query-optimizer';
 import { getOptimizedQueries } from '@/lib/optimized-queries';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
+/**
+ * Ensure the caller is an authenticated ADMIN. Returns a NextResponse to short
+ * circuit the handler when access is denied, or null when access is granted.
+ */
+async function requireAdmin(): Promise<NextResponse | null> {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) {
+    return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const user = await prisma.users.findUnique({
+    where: { id: session.user.id },
+    select: { role: true },
+  });
+
+  if (user?.role !== 'ADMIN') {
+    return NextResponse.json(
+      { success: false, error: 'Access denied. Admin role required.' },
+      { status: 403 }
+    );
+  }
+
+  return null;
+}
 
 // GET /api/admin/database/performance - Get performance metrics
 export async function GET(request: NextRequest) {
   try {
+    const denied = await requireAdmin();
+    if (denied) return denied;
+
     const { searchParams } = new URL(request.url);
     const action = searchParams.get('action') || 'summary';
 
@@ -23,46 +55,81 @@ export async function GET(request: NextRequest) {
     switch (action) {
       case 'summary':
         const report = await optimizer.getPerformanceReport();
-        return apiSuccess({ ...report, timestamp: new Date().toISOString() });
+        return NextResponse.json({
+          success: true,
+          data: report,
+          timestamp: new Date().toISOString()
+        });
 
       case 'health':
         const health = await checkQueryPerformanceHealth(optimizer);
-        return apiSuccess({ ...health, timestamp: new Date().toISOString() });
+        return NextResponse.json({
+          success: true,
+          data: health,
+          timestamp: new Date().toISOString()
+        });
 
       case 'analyze':
         const queryId = searchParams.get('queryId');
         if (!queryId) {
-          return apiError('BAD_REQUEST', 'queryId parameter is required for analysis');
+          return NextResponse.json(
+            { success: false, error: 'queryId parameter is required for analysis' },
+            { status: 400 }
+          );
         }
 
         const analysis = await optimizer.analyzeQueryPerformance(queryId);
-        return apiSuccess({ ...analysis, timestamp: new Date().toISOString() });
+        return NextResponse.json({
+          success: true,
+          data: analysis,
+          timestamp: new Date().toISOString()
+        });
 
       case 'indexes':
         const indexSuggestions = await optimizer.generateOptimalIndexes();
-        return apiSuccess({
+        return NextResponse.json({
+          success: true,
+          data: {
             suggestions: indexSuggestions,
             count: indexSuggestions.length,
-            estimatedTotalImpact: indexSuggestions.reduce((sum, s) => sum + s.estimatedImpact, 0) / indexSuggestions.length,
-            timestamp: new Date().toISOString(),
-          });
+            estimatedTotalImpact: indexSuggestions.reduce((sum, s) => sum + s.estimatedImpact, 0) / indexSuggestions.length
+          },
+          timestamp: new Date().toISOString()
+        });
 
       case 'optimizations':
         const optimizations = await optimizer.applyAutomaticOptimizations();
-        return apiSuccess({ ...optimizations, timestamp: new Date().toISOString() });
+        return NextResponse.json({
+          success: true,
+          data: optimizations,
+          timestamp: new Date().toISOString()
+        });
 
       default:
-        return apiError('BAD_REQUEST', 'Invalid action parameter');
+        return NextResponse.json(
+          { success: false, error: 'Invalid action parameter' },
+          { status: 400 }
+        );
     }
   } catch (error) {
     logger.error('Database performance API error:', undefined, error instanceof Error ? error : undefined);
-    return apiError('INTERNAL_ERROR', error instanceof Error ? error.message : 'Unknown error');
+    return NextResponse.json(
+      { 
+        success: false, 
+        error: error instanceof Error ? error.message : 'Unknown error',
+        timestamp: new Date().toISOString()
+      },
+      { status: 500 }
+    );
   }
 }
 
 // POST /api/admin/database/performance - Execute performance tests
 export async function POST(request: NextRequest) {
   try {
+    const denied = await requireAdmin();
+    if (denied) return denied;
+
     const body = await request.json();
     const { action, parameters = {} } = body;
 
@@ -72,22 +139,44 @@ export async function POST(request: NextRequest) {
     switch (action) {
       case 'benchmark':
         const benchmarkResults = await runPerformanceBenchmark(optimizedQueries, parameters);
-        return apiSuccess({ ...benchmarkResults, timestamp: new Date().toISOString() });
+        return NextResponse.json({
+          success: true,
+          data: benchmarkResults,
+          timestamp: new Date().toISOString()
+        });
 
       case 'stress_test':
         const stressResults = await runStressTest(optimizedQueries, parameters);
-        return apiSuccess({ ...stressResults, timestamp: new Date().toISOString() });
+        return NextResponse.json({
+          success: true,
+          data: stressResults,
+          timestamp: new Date().toISOString()
+        });
 
       case 'validate_indexes':
         const validationResults = await validateIndexPerformance(parameters);
-        return apiSuccess({ ...validationResults, timestamp: new Date().toISOString() });
+        return NextResponse.json({
+          success: true,
+          data: validationResults,
+          timestamp: new Date().toISOString()
+        });
 
       default:
-        return apiError('BAD_REQUEST', 'Invalid action parameter');
+        return NextResponse.json(
+          { success: false, error: 'Invalid action parameter' },
+          { status: 400 }
+        );
     }
   } catch (error) {
     logger.error('Database performance test error:', undefined, error instanceof Error ? error : undefined);
-    return apiError('INTERNAL_ERROR', error instanceof Error ? error.message : 'Unknown error');
+    return NextResponse.json(
+      { 
+        success: false, 
+        error: error instanceof Error ? error.message : 'Unknown error',
+        timestamp: new Date().toISOString()
+      },
+      { status: 500 }
+    );
   }
 }
 

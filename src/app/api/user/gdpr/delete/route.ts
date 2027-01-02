@@ -1,17 +1,18 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { deletionBlocker, deletionDate, GRACE_PERIOD_DAYS } from '@/lib/account-deletion';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
-
-const GRACE_PERIOD_DAYS = 30;
 
 export async function POST(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json(
+        { success: false, error: { message: 'Unauthorized' } },
+        { status: 401 }
+      );
     }
 
     const userId = (session.user as Record<string, unknown>).id as string;
@@ -27,15 +28,21 @@ export async function POST(request: NextRequest) {
     });
 
     if (existingRequest) {
-      return apiSuccess({ message: 'A deletion request is already pending',
+      return NextResponse.json({
+        success: true,
+        message: 'A deletion request is already pending',
         data: {
           requestId: existingRequest.id,
           status: existingRequest.status,
           requestDate: existingRequest.requestDate,
-          scheduledDeletion: new Date(
-            existingRequest.requestDate.getTime() + GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000
-          ).toISOString(),
-        } });
+          scheduledDeletion: deletionDate(existingRequest.requestDate).toISOString(),
+        },
+      });
+    }
+
+    const blocker = await deletionBlocker(userId);
+    if (blocker) {
+      return NextResponse.json({ success: false, error: { message: blocker } }, { status: 409 });
     }
 
     // Create a new GDPR deletion request with grace period
@@ -49,9 +56,7 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    const scheduledDeletion = new Date(
-      Date.now() + GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000
-    );
+    const scheduledDeletion = deletionDate(gdprRequest.requestDate);
 
     logger.info('GDPR deletion request created with grace period', {
       userId,
@@ -60,15 +65,21 @@ export async function POST(request: NextRequest) {
       scheduledDeletion: scheduledDeletion.toISOString(),
     });
 
-    return apiSuccess({ message: `Account deletion scheduled. You have ${GRACE_PERIOD_DAYS} days to cancel this request.`,
+    return NextResponse.json({
+      success: true,
+      message: `Account deletion scheduled. You have ${GRACE_PERIOD_DAYS} days to cancel this request.`,
       data: {
         requestId: gdprRequest.id,
         scheduledDeletion: scheduledDeletion.toISOString(),
         gracePeriodDays: GRACE_PERIOD_DAYS,
-      } });
+      },
+    });
   } catch (error) {
-    logger.error('GDPR deletion request failed', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    console.error('GDPR deletion request failed:', error);
+    return NextResponse.json(
+      { success: false, error: { message: 'Internal server error' } },
+      { status: 500 }
+    );
   }
 }
 
@@ -77,40 +88,44 @@ export async function DELETE(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json(
+        { success: false, error: { message: 'Unauthorized' } },
+        { status: 401 }
+      );
     }
 
     const userId = (session.user as Record<string, unknown>).id as string;
 
-    const pendingRequest = await prisma.gdpr_requests.findFirst({
-      where: {
-        userId,
-        type: 'DATA_DELETION',
-        status: 'PENDING',
-      },
-    });
-
-    if (!pendingRequest) {
-      return apiError('NOT_FOUND', 'No pending deletion request found');
-    }
-
-    await prisma.gdpr_requests.update({
-      where: { id: pendingRequest.id },
+    // Only while it is waiting. The scheduled run claims a request the same way, so an
+    // account can't be both kept and closed.
+    const canceled = await prisma.gdpr_requests.updateMany({
+      where: { userId, type: 'DATA_DELETION', status: 'PENDING' },
       data: {
         status: 'REJECTED',
         reason: 'Cancelled by user',
         completionDate: new Date(),
       },
     });
+    if (canceled.count === 0) {
+      return NextResponse.json(
+        { success: false, error: { message: 'No pending deletion request found' } },
+        { status: 404 }
+      );
+    }
 
     logger.info('GDPR deletion request cancelled by user', {
       userId,
-      requestId: pendingRequest.id,
     });
 
-    return apiSuccess({ message: 'Deletion request has been cancelled' });
+    return NextResponse.json({
+      success: true,
+      message: 'Deletion request has been cancelled',
+    });
   } catch (error) {
-    logger.error('GDPR deletion cancel failed', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    console.error('GDPR deletion cancel failed:', error);
+    return NextResponse.json(
+      { success: false, error: { message: 'Internal server error' } },
+      { status: 500 }
+    );
   }
 }

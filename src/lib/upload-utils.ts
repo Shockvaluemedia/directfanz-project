@@ -1,7 +1,12 @@
+import { uploadDirect, type DirectUploadInfo } from '@/lib/direct-upload';
+import type { UploadPurpose } from '@/lib/upload-policy';
+
 export interface UploadConfig {
   fileName: string;
   fileType: string;
   fileSize: number;
+  /** content (default, artists), image (avatars, covers), submission or attachment. */
+  purpose?: UploadPurpose;
 }
 
 export interface PresignedUrlResponse {
@@ -11,7 +16,8 @@ export interface PresignedUrlResponse {
     fileUrl: string;
     key: string;
     useLocalStorage: boolean;
-    fields?: Record<string, string>;
+    contentType?: string;
+    multipart?: DirectUploadInfo['multipart'];
   };
 }
 
@@ -40,67 +46,62 @@ export async function uploadFileWithProgress(
   onProgress?: UploadProgressCallback
 ): Promise<string> {
   if (uploadInfo.useLocalStorage) {
-    return simulateLocalUpload(file, uploadInfo.fileUrl, onProgress);
+    return uploadToContentApi(file, onProgress);
   }
   return uploadToS3(file, uploadInfo, onProgress);
 }
 
-async function simulateLocalUpload(
+// When object storage (the S3 bucket) is not configured, persist the file
+// through the hardened /api/upload endpoint, which validates the type/size and
+// writes it to local content storage, returning a servable /api/files URL.
+// Previously this "local" path only animated a progress bar and returned a URL
+// pointing at a file that was never stored, so uploads silently lost data.
+async function uploadToContentApi(
   file: File,
-  fileUrl: string,
   onProgress?: UploadProgressCallback
 ): Promise<string> {
-  const totalSteps = 10;
-  for (let step = 1; step <= totalSteps; step++) {
-    const progress = (step / totalSteps) * 100;
-    onProgress?.(progress);
-    const delay = Math.random() * 200 + 100;
-    await new Promise(resolve => setTimeout(resolve, delay));
-  }
-  return fileUrl;
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const formData = new FormData();
+    formData.append('files', file);
+
+    xhr.upload.addEventListener('progress', event => {
+      if (event.lengthComputable) {
+        onProgress?.((event.loaded / event.total) * 100);
+      }
+    });
+
+    xhr.addEventListener('load', () => {
+      try {
+        const res = JSON.parse(xhr.responseText);
+        const first = res?.files?.[0];
+        if (xhr.status >= 200 && xhr.status < 300 && first?.success && first.url) {
+          onProgress?.(100);
+          resolve(first.url as string);
+        } else {
+          reject(new Error(first?.error || res?.error || `Upload failed (HTTP ${xhr.status})`));
+        }
+      } catch {
+        reject(new Error('Upload failed: invalid server response'));
+      }
+    });
+
+    xhr.addEventListener('error', () => reject(new Error('Network error during upload')));
+
+    xhr.open('POST', '/api/upload');
+    xhr.send(formData);
+  });
 }
 
+// Direct to the private bucket with signed link(s), then confirmed by the
+// server. Resolves to the storage reference to save on the content row.
 async function uploadToS3(
   file: File,
   uploadInfo: PresignedUrlResponse['data'],
   onProgress?: UploadProgressCallback
 ): Promise<string> {
-  const xhr = new XMLHttpRequest();
-  
-  return new Promise((resolve, reject) => {
-    xhr.upload.addEventListener('progress', (event) => {
-      if (event.lengthComputable) {
-        const progress = (event.loaded / event.total) * 100;
-        onProgress?.(progress);
-      }
-    });
-
-    xhr.addEventListener('load', () => {
-      if (xhr.status === 200 || xhr.status === 204) {
-        resolve(uploadInfo.fileUrl);
-      } else {
-        reject(new Error(`Upload failed with status ${xhr.status}`));
-      }
-    });
-
-    xhr.addEventListener('error', () => {
-      reject(new Error('Network error during upload'));
-    });
-
-    if (uploadInfo.fields) {
-      const formData = new FormData();
-      Object.entries(uploadInfo.fields).forEach(([key, value]) => {
-        formData.append(key, value);
-      });
-      formData.append('file', file);
-      xhr.open('POST', uploadInfo.uploadUrl);
-      xhr.send(formData);
-    } else {
-      xhr.open('PUT', uploadInfo.uploadUrl);
-      xhr.setRequestHeader('Content-Type', file.type);
-      xhr.send(file);
-    }
-  });
+  const confirmed = await uploadDirect(file, uploadInfo, onProgress);
+  return confirmed.fileUrl;
 }
 
 export function validateFile(file: File): string[] {

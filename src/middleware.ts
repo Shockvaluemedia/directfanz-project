@@ -11,10 +11,15 @@ import {
 import { addSecurityHeaders, detectSuspiciousActivity } from '@/lib/security';
 import { createRateLimitResponse } from '@/lib/error-handler';
 import { logger, generateRequestId } from '@/lib/logger';
-import { applySecurityHeaders } from '@/lib/security-headers';
+import {
+  applySecurityHeaders,
+  createCspNonce,
+  SecurityHeadersManager,
+} from '@/lib/security-headers';
 import { AdaptiveRateLimiter } from './lib/adaptive-rate-limiter';
 import { getToken } from 'next-auth/jwt';
-import { captureError } from '@/lib/sentry'; // now a no-op stub
+import { captureError } from '@/lib/sentry';
+import { parkedFeatureForPath } from '@/lib/parked-features';
 
 // Define adaptive rate limiters with different configurations
 const apiRateLimiter = new AdaptiveRateLimiter({
@@ -27,13 +32,17 @@ const apiRateLimiter = new AdaptiveRateLimiter({
   maxViolations: 3,
 });
 
+// Coarse per-instance flood guard for every /api/auth/ route, including the
+// session reads NextAuth makes on each page. Wrong-password limits and account
+// lockout are enforced with Redis where the password is checked
+// (src/lib/login-guard.ts), because this edge middleware can't reach Redis.
 const authRateLimiter = new AdaptiveRateLimiter({
   windowMs: 60 * 1000, // 1 minute
-  maxRequests: 100, // 100 requests per minute (increased for testing)
-  adaptiveRateLimiting: false, // Disabled for testing
-  burstProtection: false, // Disabled for testing
-  blockDuration: 60000, // 1 minute
-  maxViolations: 10, // Higher threshold for testing
+  maxRequests: 60, // 60 requests per minute per IP
+  adaptiveRateLimiting: false, // Session polling would read as suspicious
+  burstProtection: false,
+  blockDuration: 5 * 60 * 1000, // 5 minutes
+  maxViolations: 5,
   skipIpRanges: ['127.0.0.1', '::1'], // Skip localhost
 });
 
@@ -46,12 +55,28 @@ const contentRateLimiter = new AdaptiveRateLimiter({
   maxViolations: 3,
 });
 
+// Media playback issues many small Range requests (seeking, chunked loading at
+// 4 MiB per request), which any burst-detecting limiter would flag and then
+// block the IP for every /api route. Stream/download are already gated by
+// session + subscription checks on each request, so they get a dedicated,
+// generous limiter with burst and adaptive behaviour off.
+// Media loads (playback chunks, images on busy pages) get the roomier media limit.
+const MEDIA_ROUTE = /^\/api\/(content\/[^/]+\/(stream|download|thumbnail)$|media\/)/;
+const mediaRateLimiter = new AdaptiveRateLimiter({
+  windowMs: 60 * 1000, // 1 minute
+  maxRequests: 600, // ~10 chunk requests per second
+  adaptiveRateLimiting: false,
+  burstProtection: false,
+  blockDuration: 60000, // 1 minute
+  maxViolations: 10,
+});
+
 export async function middleware(request: NextRequest) {
   const requestId = generateRequestId();
   const startTime = Date.now();
   const url = request.nextUrl.pathname;
   const method = request.method;
-  const ip = request.ip || request.headers.get('x-forwarded-for') || 'unknown';
+  const ip = request.headers.get('x-forwarded-for') || 'unknown';
   const userAgent = request.headers.get('user-agent') || 'unknown';
   const origin = request.headers.get('origin') || 'unknown';
 
@@ -60,11 +85,57 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // For non-API routes, apply browser security headers
-  if (!url.startsWith('/api/')) {
-    const response = NextResponse.next();
-    // Apply browser-specific security headers
+  // Parked features (see src/lib/parked-features.ts) answer as if they did not exist.
+  if (parkedFeatureForPath(url)) {
+    const response = url.startsWith('/api/')
+      ? NextResponse.json({ error: 'Not found' }, { status: 404 })
+      : new NextResponse('Not found', { status: 404 });
     applySecurityHeaders(response);
+    return response;
+  }
+
+  // For non-API routes, gate protected pages and apply browser security headers.
+  if (!url.startsWith('/api/')) {
+    // Server-side auth gate: redirect unauthenticated users away from protected
+    // pages before they render (prevents the content flash and the JS-off
+    // bypass that a client-only useSession guard leaves open). We check for the
+    // session cookie rather than decoding it, because this app signs a custom
+    // HS256 JWT that next-auth/jwt getToken can't read in the edge runtime;
+    // full role authorization still happens in the pages and API routes.
+    const PROTECTED_PAGE_PREFIXES = [
+      '/dashboard',
+      '/messages',
+      '/settings',
+      '/admin',
+    ];
+    const isProtectedPage = PROTECTED_PAGE_PREFIXES.some(
+      p => url === p || url.startsWith(p + '/')
+    );
+
+    if (isProtectedPage) {
+      const hasSession =
+        request.cookies.has('next-auth.session-token') ||
+        request.cookies.has('__Secure-next-auth.session-token');
+
+      if (!hasSession) {
+        const signinUrl = request.nextUrl.clone();
+        signinUrl.pathname = '/auth/signin';
+        signinUrl.search = `?callbackUrl=${encodeURIComponent(url + request.nextUrl.search)}`;
+        return NextResponse.redirect(signinUrl);
+      }
+    }
+
+    // Next.js reads the nonce from the request's CSP header and stamps it on
+    // the scripts it renders; the root layout reads headers so every page
+    // renders per request with its own nonce.
+    const nonce = createCspNonce();
+    const pageHeaders = new Headers(request.headers);
+    pageHeaders.set('x-nonce', nonce);
+    pageHeaders.set('Content-Security-Policy', SecurityHeadersManager.getCSPHeader(nonce));
+    const response = NextResponse.next({ request: { headers: pageHeaders } });
+    // Apply browser-specific security headers (camera and mic only on the
+    // listening party broadcast page)
+    applySecurityHeaders(response, request.nextUrl.pathname, nonce);
     return response;
   }
 
@@ -74,9 +145,6 @@ export async function middleware(request: NextRequest) {
 
   // CSRF Protection for state-changing operations (check BEFORE rate limiting for security)
   if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(method)) {
-    const csrfToken = request.headers.get('x-csrf-token');
-    const cookieCSRF = request.cookies.get('csrf-token')?.value;
-
     // Define specific CSRF-exempt routes (more secure than blanket exemption)
     const CSRF_EXEMPT_ROUTES = [
       '/api/auth/', // All NextAuth routes need to be exempt
@@ -86,24 +154,51 @@ export async function middleware(request: NextRequest) {
 
     const isCSRFExempt = CSRF_EXEMPT_ROUTES.some(exemptRoute => url.startsWith(exemptRoute));
 
-    // Only exempt specific routes, not all auth routes
-    if (!isCSRFExempt && (!csrfToken || csrfToken !== cookieCSRF)) {
-      logger.securityEvent('CSRF token validation failed', 'high', {
+    // Origin-based CSRF protection (OWASP "verifying origin" pattern). Browsers
+    // always attach an Origin header to state-changing cross-origin requests, and
+    // same-origin fetches from our own pages send an Origin equal to our host.
+    // Requiring the Origin (or Referer) to match an allowed origin blocks
+    // cross-site forgery without needing a client-issued token, and composes with
+    // the SameSite=Lax session cookie. Requests with no Origin/Referer are
+    // non-browser clients (server-to-server, curl); the SameSite session cookie
+    // still prevents an authenticated cross-site browser request from carrying
+    // credentials, so those are allowed through here.
+    let sourceOrigin: string | null = request.headers.get('origin');
+    if (!sourceOrigin) {
+      const referer = request.headers.get('referer');
+      if (referer) {
+        try {
+          sourceOrigin = new URL(referer).origin;
+        } catch {
+          sourceOrigin = 'invalid';
+        }
+      }
+    }
+
+    const allowedOrigins = new Set(
+      [
+        request.nextUrl.origin,
+        process.env.NEXTAUTH_URL,
+        process.env.NEXT_PUBLIC_APP_URL,
+        process.env.NEXT_PUBLIC_FRONTEND_URL,
+      ].filter(Boolean) as string[]
+    );
+
+    if (!isCSRFExempt && sourceOrigin && !allowedOrigins.has(sourceOrigin)) {
+      logger.securityEvent('CSRF origin validation failed', 'high', {
         requestId,
         ip,
         url,
         method,
-        hasCSRFHeader: !!csrfToken,
-        hasCSRFCookie: !!cookieCSRF,
-        isExemptRoute: isCSRFExempt,
+        sourceOrigin,
       });
 
       return new NextResponse(
         JSON.stringify({
           success: false,
           error: {
-            code: 'CSRF_TOKEN_INVALID',
-            message: 'CSRF token validation failed',
+            code: 'CSRF_ORIGIN_INVALID',
+            message: 'Cross-site request blocked',
           },
           requestId,
           timestamp: new Date().toISOString(),
@@ -124,6 +219,8 @@ export async function middleware(request: NextRequest) {
 
   if (url.startsWith('/api/auth/')) {
     rateLimitResult = authRateLimiter.checkRequest(request);
+  } else if (MEDIA_ROUTE.test(url)) {
+    rateLimitResult = mediaRateLimiter.checkRequest(request);
   } else if (url.startsWith('/api/content/')) {
     rateLimitResult = contentRateLimiter.checkRequest(request);
   } else {
@@ -273,7 +370,7 @@ export async function middleware(request: NextRequest) {
     const allowedOrigins = [
       process.env.NEXT_PUBLIC_FRONTEND_URL || '',
       'http://localhost:3000',
-      process.env.NEXT_PUBLIC_APP_URL || '',
+      'https://direct-fan-platform.vercel.app',
     ];
 
     if (allowedOrigins.includes(origin)) {

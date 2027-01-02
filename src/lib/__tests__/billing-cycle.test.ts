@@ -1,4 +1,10 @@
 // Mock dependencies first
+jest.mock('@/lib/artist-stripe-account', () => ({
+  onArtistAccount: jest.fn(async (artistId: string) => {
+    if (!artistId) throw new Error('No artist given');
+    return { stripeAccount: 'acct_artist' };
+  }),
+}));
 jest.mock('@/lib/prisma', () => ({
   prisma: {
     subscriptions: {
@@ -13,6 +19,7 @@ jest.mock('@/lib/prisma', () => ({
       update: jest.fn(),
       count: jest.fn(),
     },
+    payment_failures: { count: jest.fn() },
     $queryRaw: jest.fn().mockResolvedValue([]),
     $executeRaw: jest.fn().mockResolvedValue(1),
   },
@@ -67,12 +74,14 @@ describe('Billing Cycle Functions', () => {
         {
           id: 'sub1',
           stripeSubscriptionId: 'stripe_sub1',
+          artistId: 'artist1',
           fan: { id: 'fan1' },
           tier: { artist: { id: 'artist1' } },
         },
         {
           id: 'sub2',
           stripeSubscriptionId: 'stripe_sub2',
+          artistId: 'artist1',
           fan: { id: 'fan2' },
           tier: { artist: { id: 'artist2' } },
         },
@@ -132,10 +141,12 @@ describe('Billing Cycle Functions', () => {
         {
           id: 'sub1',
           stripeSubscriptionId: 'stripe_sub1',
+          artistId: 'artist1',
         },
         {
           id: 'sub2',
           stripeSubscriptionId: 'stripe_sub2',
+          artistId: 'artist1',
         },
       ];
 
@@ -159,26 +170,21 @@ describe('Billing Cycle Functions', () => {
 
   describe('processBillingRenewals', () => {
     it('should process renewals for subscriptions due in next 24 hours', async () => {
-      const OriginalDate = Date;
-      const now = new OriginalDate('2022-01-31T12:00:00Z');
-      const tomorrow = new OriginalDate('2022-02-01T12:00:00Z');
-
-      jest.spyOn(global, 'Date').mockImplementation((dateString?: string) => {
-        if (dateString) return new OriginalDate(dateString) as any;
-        return now as any;
-      });
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date('2022-01-31T12:00:00Z'));
 
       const mockSubscriptions = [
         {
           id: 'sub1',
           stripeSubscriptionId: 'stripe_sub1',
+          artistId: 'artist1',
           users: {
             email: 'fan1@example.com',
             notificationPreferences: { billing: true },
           },
           tiers: {
             name: 'Premium',
-            artist: { displayName: 'Test Artist' },
+            users: { displayName: 'Test Artist' },
           },
           amount: new Decimal(10.0),
         },
@@ -195,7 +201,7 @@ describe('Billing Cycle Functions', () => {
       mockPrisma.subscriptions.update.mockResolvedValue({} as any);
       mockSendEmail.mockResolvedValue(undefined);
 
-      const result = await processBillingRenewals();
+      const result = await processBillingRenewals('artist1');
 
       expect(result).toHaveLength(1);
       expect(result[0].type).toBe('renewal');
@@ -218,29 +224,25 @@ describe('Billing Cycle Functions', () => {
         text: expect.stringContaining('Subscription Renewed'),
       });
 
-      jest.restoreAllMocks();
+      jest.useRealTimers();
     });
 
     it('should skip email notification if billing notifications disabled', async () => {
-      const OriginalDate = Date;
-      const now = new OriginalDate('2022-01-31T12:00:00Z');
-
-      jest.spyOn(global, 'Date').mockImplementation((dateString?: string) => {
-        if (dateString) return new OriginalDate(dateString) as any;
-        return now as any;
-      });
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date('2022-01-31T12:00:00Z'));
 
       const mockSubscriptions = [
         {
           id: 'sub1',
           stripeSubscriptionId: 'stripe_sub1',
+          artistId: 'artist1',
           users: {
             email: 'fan1@example.com',
             notificationPreferences: { billing: false },
           },
           tiers: {
             name: 'Premium',
-            artist: { displayName: 'Test Artist' },
+            users: { displayName: 'Test Artist' },
           },
           amount: new Decimal(10.0),
         },
@@ -256,11 +258,11 @@ describe('Billing Cycle Functions', () => {
       mockStripe.subscriptions.retrieve.mockResolvedValue(mockStripeSubscription as any);
       mockPrisma.subscriptions.update.mockResolvedValue({} as any);
 
-      await processBillingRenewals();
+      await processBillingRenewals('artist1');
 
       expect(mockSendEmail).not.toHaveBeenCalled();
 
-      jest.restoreAllMocks();
+      jest.useRealTimers();
     });
   });
 
@@ -274,6 +276,7 @@ describe('Billing Cycle Functions', () => {
           id: 'failure1',
           subscriptionId: 'sub1',
           stripeInvoiceId: 'in_test123',
+          artistId: 'artist1',
           amount: new Decimal(10.0),
           attemptCount: 2,
           fanEmail: 'fan@example.com',
@@ -293,7 +296,7 @@ describe('Billing Cycle Functions', () => {
       mockPrisma.$executeRaw.mockResolvedValue(1);
       mockPrisma.subscriptions.update.mockResolvedValue({} as any);
 
-      const result = await processFailedPaymentRetries();
+      const result = await processFailedPaymentRetries('artist1');
 
       expect(result).toHaveLength(1);
       expect(result[0].type).toBe('retry');
@@ -323,6 +326,7 @@ describe('Billing Cycle Functions', () => {
           subscriptionId: 'sub1',
           stripeSubscriptionId: 'stripe_sub1',
           stripeInvoiceId: 'in_test123',
+          artistId: 'artist1',
           amount: new Decimal(10.0),
           attemptCount: 3,
           artistId: 'artist1',
@@ -344,16 +348,18 @@ describe('Billing Cycle Functions', () => {
       mockPrisma.subscriptions.update.mockResolvedValue({} as any);
       mockSendEmail.mockResolvedValue(undefined);
 
-      const result = await processFailedPaymentRetries();
+      const result = await processFailedPaymentRetries('artist1');
 
       expect(result).toHaveLength(1);
       expect(result[0].type).toBe('cancellation');
       expect(result[0].metadata?.reason).toBe('payment_failure');
 
-      expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('stripe_sub1');
+      expect(mockStripe.subscriptions.cancel).toHaveBeenCalledWith('stripe_sub1', {
+        stripeAccount: 'acct_artist',
+      });
       expect(mockPrisma.subscriptions.update).toHaveBeenCalledWith({
         where: { id: 'sub1' },
-        data: { status: 'CANCELED' },
+        data: { status: 'CANCELED', updatedAt: expect.any(Date) },
       });
 
       expect(mockSendEmail).toHaveBeenCalledWith({
@@ -377,6 +383,7 @@ describe('Billing Cycle Functions', () => {
           id: 'failure1',
           subscriptionId: 'sub1',
           stripeInvoiceId: 'in_test123',
+          artistId: 'artist1',
           amount: new Decimal(10.0),
           attemptCount: 1,
           fanEmail: 'fan@example.com',
@@ -396,7 +403,7 @@ describe('Billing Cycle Functions', () => {
       mockStripe.invoices.retrieve.mockResolvedValue(mockInvoice as any);
       mockPrisma.$executeRaw.mockResolvedValue(1);
 
-      const result = await processFailedPaymentRetries();
+      const result = await processFailedPaymentRetries('artist1');
 
       expect(result).toHaveLength(1);
       expect(result[0].type).toBe('retry');
@@ -430,7 +437,7 @@ describe('Billing Cycle Functions', () => {
           },
           tiers: {
             name: 'Premium',
-            artist: { displayName: 'Test Artist' },
+            users: { displayName: 'Test Artist' },
           },
         },
         {
@@ -443,7 +450,7 @@ describe('Billing Cycle Functions', () => {
           },
           tiers: {
             name: 'VIP',
-            artist: { displayName: 'Test Artist' },
+            users: { displayName: 'Test Artist' },
           },
         },
       ];
@@ -451,7 +458,7 @@ describe('Billing Cycle Functions', () => {
       mockPrisma.subscriptions.findMany.mockResolvedValue(mockSubscriptions as any);
       mockSendEmail.mockResolvedValue(undefined);
 
-      const result = await sendBillingReminders();
+      const result = await sendBillingReminders('artist1');
 
       expect(result).toBe(1); // Only one reminder sent (second one disabled)
       expect(mockSendEmail).toHaveBeenCalledTimes(1);
@@ -475,14 +482,13 @@ describe('Billing Cycle Functions', () => {
         .mockResolvedValueOnce(100) // Active subscriptions
         .mockResolvedValueOnce(15); // Upcoming renewals
 
-      // Mock $queryRaw for payment failures count
-      mockPrisma.$queryRaw.mockResolvedValue([{ count: '5' }]);
+      (mockPrisma.payment_failures.count as jest.Mock).mockResolvedValue(5);
 
       mockPrisma.subscriptions.aggregate.mockResolvedValue({
         _sum: { amount: new Decimal(2500.0) },
       } as any);
 
-      const result = await getBillingCycleStats();
+      const result = await getBillingCycleStats('artist1');
 
       expect(result).toEqual({
         activeSubscriptions: 100,
@@ -490,6 +496,13 @@ describe('Billing Cycle Functions', () => {
         failedPayments: 5,
         totalMonthlyRevenue: 2500.0,
       });
+      // One artist never sees another's numbers.
+      for (const [query] of [
+        ...mockPrisma.subscriptions.count.mock.calls,
+        ...mockPrisma.subscriptions.aggregate.mock.calls,
+      ]) {
+        expect(query?.where).toEqual(expect.objectContaining({ artistId: 'artist1' }));
+      }
 
       jest.useRealTimers();
     });
@@ -500,14 +513,13 @@ describe('Billing Cycle Functions', () => {
 
       mockPrisma.subscriptions.count.mockResolvedValueOnce(0).mockResolvedValueOnce(0);
 
-      // Mock $queryRaw for payment failures count
-      mockPrisma.$queryRaw.mockResolvedValue([{ count: '0' }]);
+      (mockPrisma.payment_failures.count as jest.Mock).mockResolvedValue(0);
 
       mockPrisma.subscriptions.aggregate.mockResolvedValue({
         _sum: { amount: null },
       } as any);
 
-      const result = await getBillingCycleStats();
+      const result = await getBillingCycleStats('artist1');
 
       expect(result.totalMonthlyRevenue).toBe(0);
 

@@ -1,4 +1,6 @@
-import { NextRequest } from 'next/server';
+import { mayUseAccount } from '@/lib/account-status';
+import { feeRateFor } from '@/lib/artist-plan';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
@@ -9,8 +11,6 @@ import {
   createOrRetrieveCustomer,
 } from '@/lib/stripe';
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 const createCheckoutSchema = z.object({
   tierId: z.string(),
@@ -22,7 +22,7 @@ export async function POST(request: NextRequest) {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const body = await request.json();
@@ -33,8 +33,8 @@ export async function POST(request: NextRequest) {
       where: { id: session.user.id },
     });
 
-    if (!user || user.role !== 'FAN') {
-      return apiError('FORBIDDEN', 'Only fans can create subscriptions');
+    if (!user || user.role !== 'FAN' || !mayUseAccount(user.status)) {
+      return NextResponse.json({ error: 'Only fans can create subscriptions' }, { status: 403 });
     }
 
     // Get tier and artist details
@@ -50,21 +50,25 @@ export async function POST(request: NextRequest) {
     });
 
     if (!tier) {
-      return apiError('NOT_FOUND', 'Tier not found');
+      return NextResponse.json({ error: 'Tier not found' }, { status: 404 });
     }
 
-    if (!tier.isActive) {
-      return apiError('BAD_REQUEST', 'Tier is not active');
+    // A closed artist's session can turn a tier back on for a few minutes.
+    if (!tier.isActive || !mayUseAccount(tier.users.status)) {
+      return NextResponse.json({ error: 'Tier is not active' }, { status: 400 });
     }
 
     // Validate minimum amount
     if (amount < parseFloat(tier.minimumPrice.toString())) {
-      return apiError('BAD_REQUEST', 'Amount is below minimum price');
+      return NextResponse.json({ error: 'Amount is below minimum price' }, { status: 400 });
     }
 
     // Check if artist is onboarded with Stripe
     if (!tier.users.artists?.stripeAccountId || !tier.users.artists.isStripeOnboarded) {
-      return apiError('BAD_REQUEST', 'Artist is not set up to receive payments');
+      return NextResponse.json(
+        { error: 'Artist is not set up to receive payments' },
+        { status: 400 }
+      );
     }
 
     // Check if fan already has a subscription to this tier
@@ -78,7 +82,7 @@ export async function POST(request: NextRequest) {
     });
 
     if (existingSubscription && existingSubscription.status === 'ACTIVE') {
-      return apiError('BAD_REQUEST', 'Already subscribed to this tier');
+      return NextResponse.json({ error: 'Already subscribed to this tier' }, { status: 400 });
     }
 
     const stripeAccountId = tier.users.artists.stripeAccountId;
@@ -99,7 +103,7 @@ export async function POST(request: NextRequest) {
     // Create checkout session
     const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
     const successUrl = `${baseUrl}/dashboard/fan/subscriptions?success=true&session_id={CHECKOUT_SESSION_ID}`;
-    const cancelUrl = `${baseUrl}/artist/${tier.artistId}?canceled=true`;
+    const cancelUrl = `${baseUrl}/membership/${tier.artistId}?tier=${tier.id}&canceled=true`;
 
     const metadata = {
       fanId: user.id,
@@ -114,19 +118,23 @@ export async function POST(request: NextRequest) {
       stripeAccountId,
       successUrl,
       cancelUrl,
-      metadata
+      metadata,
+      feeRateFor(tier.users.artists)
     );
 
-    return apiSuccess({
+    return NextResponse.json({
       checkoutUrl,
     });
   } catch (error) {
-    logger.error('Create checkout error', {}, error as Error);
+    console.error('Create checkout error:', error);
 
     if (error instanceof z.ZodError) {
-      return apiError('BAD_REQUEST', 'Invalid request data', error.errors);
+      return NextResponse.json(
+        { error: 'Invalid request data', details: error.issues },
+        { status: 400 }
+      );
     }
 
-    return apiError('INTERNAL_ERROR', 'Failed to create checkout session');
+    return NextResponse.json({ error: 'Failed to create checkout session' }, { status: 500 });
   }
 }

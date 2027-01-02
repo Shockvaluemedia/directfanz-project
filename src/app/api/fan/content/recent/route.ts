@@ -1,9 +1,8 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/database';
 import { logger } from '@/lib/logger';
 import { safeParseURL } from '@/lib/api-utils';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 // Force dynamic rendering for this route
 export const dynamic = 'force-dynamic';
@@ -14,7 +13,7 @@ export async function GET(request: NextRequest) {
     try {
       // Verify user is a fan
       if (req.user.role !== 'FAN') {
-        return apiError('FORBIDDEN', 'Access denied. Fan role required.');
+        return NextResponse.json({ error: 'Access denied. Fan role required.' }, { status: 403 });
       }
 
       const url = safeParseURL(request);
@@ -40,9 +39,12 @@ export async function GET(request: NextRequest) {
       });
 
       if (activeSubscriptions.length === 0) {
-        return apiSuccess({
+        return NextResponse.json({
+          success: true,
+          data: {
             content: [],
-          });
+          },
+        });
       }
 
       const subscribedArtistIds = activeSubscriptions.map(sub => sub.artistId);
@@ -109,12 +111,15 @@ export async function GET(request: NextRequest) {
         subscribedArtists: subscribedArtistIds.length,
       });
 
-      return apiSuccess({
+      return NextResponse.json({
+        success: true,
+        data: {
           content: formattedContent,
-        });
+        },
+      });
     } catch (error) {
       logger.error('Get fan content feed error', { userId: req.user?.id }, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to fetch content feed');
+      return NextResponse.json({ error: 'Failed to fetch content feed' }, { status: 500 });
     }
   });
 }

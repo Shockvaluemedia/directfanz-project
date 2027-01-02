@@ -33,7 +33,7 @@ export interface EmailOptions {
 const emailConfig: EmailConfig = {
   provider: (process.env.EMAIL_PROVIDER as any) || 'sendgrid',
   apiKey: process.env.SENDGRID_API_KEY || process.env.MAILGUN_API_KEY || '',
-  fromEmail: process.env.FROM_EMAIL || 'noreply@directfan.com',
+  fromEmail: process.env.FROM_EMAIL || 'noreply@directfanz.io',
   fromName: process.env.FROM_NAME || 'Direct Fan',
   replyTo: process.env.REPLY_TO_EMAIL,
 };
@@ -238,7 +238,7 @@ The Direct Fan Team
           </div>
           <div class="footer">
             <p>© 2024 Direct Fan. All rights reserved.</p>
-            <p>For security questions, contact: security@directfan.com</p>
+            <p>For security questions, contact: support@directfanz.io</p>
           </div>
         </div>
       </body>
@@ -255,7 +255,7 @@ ${variables.resetUrl}
 
 Security Alert: This password reset link will expire in 1 hour. If you didn't request this reset, please contact our support team immediately.
 
-For security questions, contact: security@directfan.com
+For security questions, contact: support@directfanz.io
 
 Best regards,
 The Direct Fan Team
@@ -388,7 +388,7 @@ The Direct Fan Team
           </div>
           <div class="footer">
             <p>© 2024 Direct Fan. All rights reserved.</p>
-            <p>Support: support@directfan.com</p>
+            <p>Support: support@directfanz.io</p>
           </div>
         </div>
       </body>
@@ -411,7 +411,7 @@ Common reasons for payment failures:
 
 Update your payment method: ${variables.retryUrl}
 
-If you continue to experience issues, please contact our support team at support@directfan.com.
+If you continue to experience issues, please contact our support team at support@directfanz.io.
 
 Best regards,
 The Direct Fan Team
@@ -604,6 +604,7 @@ class EmailService {
         html: options.html,
         replyTo: this.config.replyTo,
         attachments: options.attachments,
+        headers: options.headers,
         customArgs: options.tags ? { tags: options.tags.join(',') } : undefined,
       };
 
@@ -635,35 +636,8 @@ class EmailService {
   private async sendViaSES(
     options: EmailOptions
   ): Promise<{ success: boolean; messageId?: string }> {
-    try {
-      const { SESClient, SendEmailCommand } = await import('@aws-sdk/client-ses');
-      const ses = new SESClient({ region: process.env.AWS_REGION || 'us-east-1' });
-
-      const recipients = Array.isArray(options.to) ? options.to : [options.to];
-
-      const command = new SendEmailCommand({
-        Source: `${this.config.fromName} <${this.config.fromEmail}>`,
-        Destination: { ToAddresses: recipients },
-        Message: {
-          Subject: { Data: options.subject || '', Charset: 'UTF-8' },
-          Body: {
-            ...(options.html && { Html: { Data: options.html, Charset: 'UTF-8' } }),
-            ...(options.text && { Text: { Data: options.text, Charset: 'UTF-8' } }),
-          },
-        },
-        ...(this.config.replyTo && { ReplyToAddresses: [this.config.replyTo] }),
-        Tags: options.tags?.map(tag => ({ Name: 'tag', Value: tag })),
-      });
-
-      const response = await ses.send(command);
-
-      return {
-        success: true,
-        messageId: response.MessageId,
-      };
-    } catch (error) {
-      throw new Error(`SES error: ${(error as Error).message}`);
-    }
+    // Implementation for AWS SES
+    throw new Error('SES integration not implemented yet');
   }
 
   private isValidEmail(email: string): boolean {

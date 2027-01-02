@@ -1,29 +1,30 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
 import { z } from 'zod';
 import { SubmissionContentType, SubmissionStatus } from '@/lib/types/enums';
-import { apiSuccess, apiCreated, apiError, apiValidationError } from '@/lib/api-response';
+import { fileUrlField } from '@/lib/storage/validation';
 
 // Validation schema for creating submissions
 const createSubmissionSchema = z.object({
   title: z.string().min(1).max(200),
   description: z.string().optional(),
   contentType: z.nativeEnum(SubmissionContentType),
-  contentUrl: z.string().url(),
-  thumbnailUrl: z.string().url().optional(),
-  metadata: z.record(z.any()).optional(),
+  contentUrl: fileUrlField(),
+  thumbnailUrl: fileUrlField().optional(),
+  metadata: z.record(z.string(), z.any()).optional(),
 });
 
 // GET /api/challenges/[challengeId]/submissions - List submissions for challenge
-export async function GET(request: NextRequest, { params }: { params: { challengeId: string } }) {
+export async function GET(request: NextRequest, props: { params: Promise<{ challengeId: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const { searchParams } = new URL(request.url);
@@ -47,7 +48,7 @@ export async function GET(request: NextRequest, { params }: { params: { challeng
     });
 
     if (!challenge) {
-      return apiError('NOT_FOUND', 'Challenge not found');
+      return NextResponse.json({ error: 'Challenge not found' }, { status: 404 });
     }
 
     // Check if user can view submissions
@@ -57,7 +58,7 @@ export async function GET(request: NextRequest, { params }: { params: { challeng
       challenge.status === 'ACTIVE';
 
     if (!canViewAll && !mySubmissions) {
-      return apiError('FORBIDDEN', 'Access denied');
+      return NextResponse.json({ error: 'Access denied' }, { status: 403 });
     }
 
     // Build where clause
@@ -101,7 +102,7 @@ export async function GET(request: NextRequest, { params }: { params: { challeng
       metadata: submission.metadata ? JSON.parse(submission.metadata) : null,
     }));
 
-    return apiSuccess({
+    return NextResponse.json({
       challenge_submissions: submissionsWithParsedData,
       pagination: {
         page,
@@ -119,17 +120,18 @@ export async function GET(request: NextRequest, { params }: { params: { challeng
       },
       error as Error
     );
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
 
 // POST /api/challenges/[challengeId]/submissions - Create new submission
-export async function POST(request: NextRequest, { params }: { params: { challengeId: string } }) {
+export async function POST(request: NextRequest, props: { params: Promise<{ challengeId: string }> }) {
+  const params = await props.params;
   let session: any;
   try {
     session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     // Get challenge and participation details
@@ -151,37 +153,52 @@ export async function POST(request: NextRequest, { params }: { params: { challen
     });
 
     if (!challengeWithParticipation) {
-      return apiError('NOT_FOUND', 'Challenge not found');
+      return NextResponse.json({ error: 'Challenge not found' }, { status: 404 });
     }
 
     const challenge = challengeWithParticipation;
     const participation = challenge.challenge_participations[0];
 
     if (!participation) {
-      return apiError('BAD_REQUEST', 'You must join the challenge before submitting',);
+      return NextResponse.json(
+        {
+          error: 'You must join the challenge before submitting',
+        },
+        { status: 400 }
+      );
     }
 
     if (participation.status !== 'ACTIVE') {
-      return apiError('BAD_REQUEST', 'Your participation is not active',);
+      return NextResponse.json(
+        {
+          error: 'Your participation is not active',
+        },
+        { status: 400 }
+      );
     }
 
     // Check if challenge and campaign are active
     if (challenge.status !== 'ACTIVE') {
-      return apiError('BAD_REQUEST', 'Challenge is not active');
+      return NextResponse.json({ error: 'Challenge is not active' }, { status: 400 });
     }
 
     if (challenge.campaigns.status !== 'ACTIVE') {
-      return apiError('BAD_REQUEST', 'Campaign is not active');
+      return NextResponse.json({ error: 'Campaign is not active' }, { status: 400 });
     }
 
     // Check if submission period is still open
     if (challenge.submissionDeadline && new Date() > challenge.submissionDeadline) {
-      return apiError('BAD_REQUEST', 'Submission deadline has passed');
+      return NextResponse.json({ error: 'Submission deadline has passed' }, { status: 400 });
     }
 
     // Check submission limits
     if (challenge.maxSubmissions && participation.challenge_submissions.length >= challenge.maxSubmissions) {
-      return apiError('BAD_REQUEST', `Maximum ${challenge.maxSubmissions} submissions allowed per participant`,);
+      return NextResponse.json(
+        {
+          error: `Maximum ${challenge.maxSubmissions} submissions allowed per participant`,
+        },
+        { status: 400 }
+      );
     }
 
     const body = await request.json();
@@ -190,7 +207,12 @@ export async function POST(request: NextRequest, { params }: { params: { challen
     // Check if content type is allowed
     const allowedTypes = JSON.parse(challenge.submissionTypes);
     if (!allowedTypes.includes(validatedData.contentType)) {
-      return apiError('BAD_REQUEST', `Content type ${validatedData.contentType} is not allowed for this challenge`,);
+      return NextResponse.json(
+        {
+          error: `Content type ${validatedData.contentType} is not allowed for this challenge`,
+        },
+        { status: 400 }
+      );
     }
 
     // Create submission
@@ -259,13 +281,19 @@ export async function POST(request: NextRequest, { params }: { params: { challen
       contentType: submission.contentType,
     });
 
-    return apiCreated({
+    return NextResponse.json(
+      {
         ...submission,
         metadata: submission.metadata ? JSON.parse(submission.metadata) : null,
-      });
+      },
+      { status: 201 }
+    );
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return apiValidationError(error.errors);
+      return NextResponse.json(
+        { error: 'Validation error', details: error.issues },
+        { status: 400 }
+      );
     }
 
     logger.error(
@@ -276,6 +304,6 @@ export async function POST(request: NextRequest, { params }: { params: { challen
       },
       error as Error
     );
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

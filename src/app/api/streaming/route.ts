@@ -1,16 +1,15 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { withoutStreamSecrets } from '@/lib/stream-access';
 import { v4 as uuidv4 } from 'uuid';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 export async function POST(request: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const user = await prisma.users.findUnique({
@@ -19,13 +18,13 @@ export async function POST(request: NextRequest) {
     });
 
     if (user?.role !== 'ARTIST') {
-      return apiError('FORBIDDEN', 'Only artists can create streams');
+      return NextResponse.json({ error: 'Only artists can create streams' }, { status: 403 });
     }
 
     const { title, description, category = 'Music' } = await request.json();
 
     if (!title?.trim()) {
-      return apiError('BAD_REQUEST', 'Stream title required');
+      return NextResponse.json({ error: 'Stream title required' }, { status: 400 });
     }
 
     // Generate stream key for WebRTC signaling
@@ -45,7 +44,7 @@ export async function POST(request: NextRequest) {
       }
     });
 
-    return apiSuccess({
+    return NextResponse.json({
       streamId: stream.id,
       title: stream.title,
       streamKey,
@@ -54,8 +53,8 @@ export async function POST(request: NextRequest) {
     });
 
   } catch (error) {
-    logger.error('Stream creation error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to create stream');
+    console.error('Stream creation error:', error);
+    return NextResponse.json({ error: 'Failed to create stream' }, { status: 500 });
   }
 }
 
@@ -85,10 +84,11 @@ export async function GET(request: NextRequest) {
       take: 20
     });
 
-    return apiSuccess({ streams });
+    // Open to anyone, so strip what only the artist may hold.
+    return NextResponse.json({ streams: streams.map(stream => withoutStreamSecrets(stream, null)) });
 
   } catch (error) {
-    logger.error('Stream fetch error', {}, error as Error);
-    return apiError('INTERNAL_ERROR', 'Failed to fetch streams');
+    console.error('Stream fetch error:', error);
+    return NextResponse.json({ error: 'Failed to fetch streams' }, { status: 500 });
   }
 }

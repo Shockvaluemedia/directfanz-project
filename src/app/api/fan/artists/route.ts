@@ -1,4 +1,4 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
 // Force dynamic rendering for this route
 export const dynamic = 'force-dynamic';
@@ -7,9 +7,8 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { safeParseURL } from '@/lib/api-utils';
+import { simulatedSubscriptionsEnabled } from '@/lib/subscription-mode';
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 const searchSchema = z.object({
   search: z.string().optional(),
@@ -24,7 +23,7 @@ export async function GET(request: NextRequest) {
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     // Get user and verify they are a fan
@@ -33,7 +32,7 @@ export async function GET(request: NextRequest) {
     });
 
     if (!user || user.role !== 'FAN') {
-      return apiError('FORBIDDEN', 'Only fans can discover artists');
+      return NextResponse.json({ error: 'Only fans can discover artists' }, { status: 403 });
     }
 
     const url = safeParseURL(request);
@@ -48,12 +47,14 @@ export async function GET(request: NextRequest) {
 
     const { search, genre, tags, limit, offset } = searchSchema.parse(params);
 
-    // Build where clause for filtering
+    // Build where clause for filtering. While simulated subscriptions are enabled
+    // (Stripe not configured), don't hide artists who haven't onboarded to Stripe
+    // yet — otherwise no one is discoverable before billing is set up.
     const whereClause: any = {
       role: 'ARTIST',
-      artists: {
-        isStripeOnboarded: true, // Only show artists who can accept payments
-      },
+      ...(simulatedSubscriptionsEnabled()
+        ? {}
+        : { artists: { isStripeOnboarded: true } }),
       tiers: {
         some: {
           isActive: true, // Only show artists with active tiers
@@ -91,8 +92,9 @@ export async function GET(request: NextRequest) {
         createdAt: true,
         artists: {
           select: {
+            // Do not expose an artist's earnings to fans; only public,
+            // non-sensitive aggregate stats belong in this list endpoint.
             totalSubscribers: true,
-            totalEarnings: true,
           },
         },
         tiers: {
@@ -129,7 +131,7 @@ export async function GET(request: NextRequest) {
       where: whereClause,
     });
 
-    return apiSuccess({
+    return NextResponse.json({
       artists,
       pagination: {
         total: totalCount,
@@ -139,12 +141,15 @@ export async function GET(request: NextRequest) {
       },
     });
   } catch (error) {
-    logger.error('Get artists error', {}, error as Error);
+    console.error('Get artists error:', error);
 
     if (error instanceof z.ZodError) {
-      return apiError('BAD_REQUEST', 'Invalid request parameters', error.errors);
+      return NextResponse.json(
+        { error: 'Invalid request parameters', details: error.issues },
+        { status: 400 }
+      );
     }
 
-    return apiError('INTERNAL_ERROR', 'Failed to fetch artists');
+    return NextResponse.json({ error: 'Failed to fetch artists' }, { status: 500 });
   }
 }

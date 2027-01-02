@@ -1,18 +1,21 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withApi } from '@/lib/api-auth';
 import { prisma } from '@/lib/prisma';
 import { z } from 'zod';
+import { idSchema } from '@/lib/validations';
 import { logger } from '@/lib/logger';
 import { FileUploader } from '@/lib/upload';
-import { deleteFile as s3Delete } from '@/lib/s3';
-import { apiSuccess, apiError } from '@/lib/api-response';
+import { deleteStoredFile } from '@/lib/storage';
+import { withClientMediaUrls } from '@/lib/content-access';
+import { parseStoredTags } from '@/lib/content-tags';
+import { deleteUnlockedContent, isReleaseMediaLockError } from '@/lib/see/media-lock';
 
 const listQuerySchema = z.object({
   page: z.string().optional().default('1'),
   limit: z.string().optional().default('20'),
   type: z.enum(['AUDIO', 'VIDEO', 'IMAGE', 'DOCUMENT']).optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'TIER_LOCKED']).optional(),
-  tierId: z.string().cuid().optional(),
+  tierId: idSchema.optional(),
   search: z.string().optional(),
   sortBy: z.enum(['createdAt', 'title', 'fileSize', 'duration']).optional().default('createdAt'),
   sortOrder: z.enum(['asc', 'desc']).optional().default('desc'),
@@ -22,7 +25,7 @@ const updateSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   description: z.string().optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'TIER_LOCKED']).optional(),
-  tierIds: z.array(z.string().cuid()).optional(),
+  tierIds: z.array(idSchema).optional(),
   tags: z.array(z.string()).optional(),
 });
 
@@ -67,14 +70,21 @@ export async function GET(request: NextRequest) {
 
         const subscribedTierIds = subscriptions.map(sub => sub.tierId);
 
-        where.OR = [
-          { visibility: 'PUBLIC' },
+        // The subscription/visibility gate MUST always apply. Keep it as an
+        // AND clause so later filters (e.g. search) can never widen access by
+        // being ORed alongside it.
+        where.AND = [
           {
-            tiers: {
-              some: {
-                id: { in: subscribedTierIds },
+            OR: [
+              { visibility: 'PUBLIC' },
+              {
+                tiers: {
+                  some: {
+                    id: { in: subscribedTierIds },
+                  },
+                },
               },
-            },
+            ],
           },
         ];
       }
@@ -95,13 +105,16 @@ export async function GET(request: NextRequest) {
       }
 
       if (query.search) {
-        where.OR = where.OR
-          ? [
-              ...where.OR,
-              { title: { contains: query.search } },
-              { description: { contains: query.search } },
-            ]
-          : [{ title: { contains: query.search } }, { description: { contains: query.search } }];
+        // AND the search on top of the access gate — never merge it into the
+        // gate's OR (that would let a fan retrieve any content whose title or
+        // description matched, bypassing the subscription check).
+        const searchClause = {
+          OR: [
+            { title: { contains: query.search } },
+            { description: { contains: query.search } },
+          ],
+        };
+        where.AND = where.AND ? [...where.AND, searchClause] : [searchClause];
       }
 
       // Build order by
@@ -140,10 +153,11 @@ export async function GET(request: NextRequest) {
         prisma.content.count({ where }),
       ]);
 
-      // Parse tags and format response
+      // Parse tags and format response. Raw storage URLs only go to the owner
+      // or for public items; gated items get the access-checked app URLs.
       const formattedContent = content.map(item => ({
-        ...item,
-        tags: JSON.parse(item.tags),
+        ...withClientMediaUrls(item, req.user.id),
+        tags: parseStoredTags(item.tags),
         commentCount: item._count.comments,
         _count: undefined,
       }));
@@ -152,7 +166,9 @@ export async function GET(request: NextRequest) {
       const hasNextPage = page < totalPages;
       const hasPreviousPage = page > 1;
 
-      return apiSuccess({
+      return NextResponse.json({
+        success: true,
+        data: {
           content: formattedContent,
           pagination: {
             page,
@@ -162,14 +178,27 @@ export async function GET(request: NextRequest) {
             hasNextPage,
             hasPreviousPage,
           },
-        });
+        },
+      });
     } catch (error) {
+      if (isReleaseMediaLockError(error)) {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
       if (error instanceof z.ZodError) {
-        return apiError('BAD_REQUEST', 'Invalid query parameters', error.errors);
+        return NextResponse.json(
+          {
+            error: 'Invalid query parameters',
+            details: error.issues,
+          },
+          { status: 400 }
+        );
       }
 
       logger.error('Content list error', { userId: req.user?.id }, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to fetch content');
+      return NextResponse.json({ error: 'Failed to fetch content' }, { status: 500 });
     }
   });
 }
@@ -179,7 +208,7 @@ export async function POST(request: NextRequest) {
   return withApi(request, async req => {
     try {
       if (req.user.role !== 'ARTIST') {
-        return apiError('FORBIDDEN', 'Only artists can create content');
+        return NextResponse.json({ error: 'Only artists can create content' }, { status: 403 });
       }
 
       const body = await request.json();
@@ -197,20 +226,38 @@ export async function POST(request: NextRequest) {
         });
 
         if (userTiers.length !== validatedData.tierIds.length) {
-          return apiError('BAD_REQUEST', 'One or more specified tiers do not exist or are not owned by you');
+          return NextResponse.json(
+            { error: 'One or more specified tiers do not exist or are not owned by you' },
+            { status: 400 }
+          );
         }
       }
 
       // This endpoint is for metadata-only creation
       // Files should be uploaded via /api/content/upload
-      return apiError('BAD_REQUEST', 'Use /api/content/upload for file uploads');
+      return NextResponse.json(
+        { error: 'Use /api/content/upload for file uploads' },
+        { status: 400 }
+      );
     } catch (error) {
+      if (isReleaseMediaLockError(error)) {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
       if (error instanceof z.ZodError) {
-        return apiError('BAD_REQUEST', 'Invalid content data', error.errors);
+        return NextResponse.json(
+          {
+            error: 'Invalid content data',
+            details: error.issues,
+          },
+          { status: 400 }
+        );
       }
 
       logger.error('Content creation error', { userId: req.user?.id }, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to create content');
+      return NextResponse.json({ error: 'Failed to create content' }, { status: 500 });
     }
   });
 }
@@ -220,14 +267,14 @@ export async function PUT(request: NextRequest) {
   return withApi(request, async req => {
     try {
       if (req.user.role !== 'ARTIST') {
-        return apiError('FORBIDDEN', 'Only artists can update content');
+        return NextResponse.json({ error: 'Only artists can update content' }, { status: 403 });
       }
 
       const { searchParams } = new URL(request.url);
       const contentId = searchParams.get('id');
 
       if (!contentId) {
-        return apiError('BAD_REQUEST', 'Content ID is required');
+        return NextResponse.json({ error: 'Content ID is required' }, { status: 400 });
       }
 
       // Verify content ownership
@@ -244,11 +291,19 @@ export async function PUT(request: NextRequest) {
       });
 
       if (!existingContent) {
-        return apiError('NOT_FOUND', 'Content not found or access denied');
+        return NextResponse.json({ error: 'Content not found or access denied' }, { status: 404 });
       }
 
       const body = await request.json();
       const validatedData = updateSchema.parse(body);
+
+      // An artist cannot put back what an admin took down.
+      if (existingContent.status === 'REJECTED' && validatedData.visibility !== undefined) {
+        return NextResponse.json(
+          { error: 'Our team removed this item, so its visibility cannot be changed' },
+          { status: 403 }
+        );
+      }
 
       // Validate tier ownership if specified
       if (validatedData.tierIds && validatedData.tierIds.length > 0) {
@@ -262,7 +317,10 @@ export async function PUT(request: NextRequest) {
         });
 
         if (userTiers.length !== validatedData.tierIds.length) {
-          return apiError('BAD_REQUEST', 'One or more specified tiers do not exist or are not owned by you');
+          return NextResponse.json(
+            { error: 'One or more specified tiers do not exist or are not owned by you' },
+            { status: 400 }
+          );
         }
       }
 
@@ -321,14 +379,29 @@ export async function PUT(request: NextRequest) {
         changes: Object.keys(updateData),
       });
 
-      return apiSuccess(formattedContent);
+      return NextResponse.json({
+        success: true,
+        data: formattedContent,
+      });
     } catch (error) {
+      if (isReleaseMediaLockError(error)) {
+        return NextResponse.json(
+          { error: 'This media is part of a release order and cannot be changed or deleted' },
+          { status: 409 }
+        );
+      }
       if (error instanceof z.ZodError) {
-        return apiError('BAD_REQUEST', 'Invalid update data', error.errors);
+        return NextResponse.json(
+          {
+            error: 'Invalid update data',
+            details: error.issues,
+          },
+          { status: 400 }
+        );
       }
 
       logger.error('Content update error', { userId: req.user?.id }, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to update content');
+      return NextResponse.json({ error: 'Failed to update content' }, { status: 500 });
     }
   });
 }
@@ -338,14 +411,14 @@ export async function DELETE(request: NextRequest) {
   return withApi(request, async req => {
     try {
       if (req.user.role !== 'ARTIST') {
-        return apiError('FORBIDDEN', 'Only artists can delete content');
+        return NextResponse.json({ error: 'Only artists can delete content' }, { status: 403 });
       }
 
       const { searchParams } = new URL(request.url);
       const contentId = searchParams.get('id');
 
       if (!contentId) {
-        return apiError('BAD_REQUEST', 'Content ID is required');
+        return NextResponse.json({ error: 'Content ID is required' }, { status: 400 });
       }
 
       // Verify content ownership and get file info
@@ -363,22 +436,32 @@ export async function DELETE(request: NextRequest) {
       });
 
       if (!existingContent) {
-        return apiError('NOT_FOUND', 'Content not found or access denied');
+        return NextResponse.json({ error: 'Content not found or access denied' }, { status: 404 });
       }
 
-      // Delete the content record (this will also cascade delete related records)
-      await prisma.content.delete({
-        where: { id: contentId },
-      });
+      // Delete the row first, unless a release order or a sold drop holds the media
+      // (409, file kept).
+      const removed = await deleteUnlockedContent(contentId, { keepSold: true });
+      if (removed !== 'deleted') {
+        return NextResponse.json(
+          {
+            error:
+              removed === 'locked'
+                ? 'This media is part of a release order and cannot be changed or deleted'
+                : 'Fans have bought a drop with this in it, so it has to stay available to them',
+          },
+          { status: 409 }
+        );
+      }
 
-      // Delete actual files from S3
+      // Delete the stored files (only those in this artist's own prefix)
       if (existingContent.fileUrl) {
         const filesToDelete = [existingContent.fileUrl, existingContent.thumbnailUrl].filter(Boolean) as string[];
 
         await Promise.allSettled(
           filesToDelete.map(async (url) => {
-            await s3Delete(url);
-            logger.info('S3 file deleted', { contentId, url });
+            await deleteStoredFile(url, req.user.id);
+            logger.info('Stored file deleted', { contentId });
           })
         );
       }
@@ -389,10 +472,13 @@ export async function DELETE(request: NextRequest) {
         title: existingContent.title,
       });
 
-      return apiSuccess({ message: 'Content deleted successfully' });
+      return NextResponse.json({
+        success: true,
+        message: 'Content deleted successfully',
+      });
     } catch (error) {
       logger.error('Content deletion error', { userId: req.user?.id }, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to delete content');
+      return NextResponse.json({ error: 'Failed to delete content' }, { status: 500 });
     }
   });
 }

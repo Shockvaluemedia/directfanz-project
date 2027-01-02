@@ -4,10 +4,9 @@
  * Implements Requirements 11.6
  */
 
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { MigrationProgressTracker } from '@/lib/migration-progress-tracker';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 export async function GET(request: NextRequest) {
   try {
@@ -17,12 +16,18 @@ export async function GET(request: NextRequest) {
     const tracker = new MigrationProgressTracker(migrationId);
     const overview = await tracker.getOverview();
 
-    return apiSuccess(overview);
+    return NextResponse.json({
+      success: true,
+      data: overview
+    });
   } catch (error: unknown) {
     const errMessage = error instanceof Error ? error.message : 'Unknown error';
     logger.error('Failed to get migration progress', { error: errMessage });
 
-    return apiError('INTERNAL_ERROR', errMessage);
+    return NextResponse.json({
+      success: false,
+      error: errMessage
+    }, { status: 500 });
   }
 }
 
@@ -33,7 +38,10 @@ export async function POST(request: NextRequest) {
     const { migrationId, action, phaseId, subTaskId, ...params } = body;
 
     if (!migrationId) {
-      return apiError('BAD_REQUEST', 'Migration ID is required');
+      return NextResponse.json({
+        success: false,
+        error: 'Migration ID is required'
+      }, { status: 400 });
     }
 
     const tracker = new MigrationProgressTracker(migrationId);
@@ -45,65 +53,95 @@ export async function POST(request: NextRequest) {
       
       case 'start_phase':
         if (!phaseId) {
-          return apiError('BAD_REQUEST', 'Phase ID is required for start_phase action');
+          return NextResponse.json({
+            success: false,
+            error: 'Phase ID is required for start_phase action'
+          }, { status: 400 });
         }
         await tracker.startPhase(phaseId);
         break;
       
       case 'update_phase_progress':
         if (!phaseId || params.progress === undefined) {
-          return apiError('BAD_REQUEST', 'Phase ID and progress are required for update_phase_progress action');
+          return NextResponse.json({
+            success: false,
+            error: 'Phase ID and progress are required for update_phase_progress action'
+          }, { status: 400 });
         }
         await tracker.updatePhaseProgress(phaseId, params.progress, params.metadata);
         break;
       
       case 'complete_phase':
         if (!phaseId) {
-          return apiError('BAD_REQUEST', 'Phase ID is required for complete_phase action');
+          return NextResponse.json({
+            success: false,
+            error: 'Phase ID is required for complete_phase action'
+          }, { status: 400 });
         }
         await tracker.completePhase(phaseId, params.metadata);
         break;
       
       case 'fail_phase':
         if (!phaseId || !params.error) {
-          return apiError('BAD_REQUEST', 'Phase ID and error message are required for fail_phase action');
+          return NextResponse.json({
+            success: false,
+            error: 'Phase ID and error message are required for fail_phase action'
+          }, { status: 400 });
         }
         await tracker.failPhase(phaseId, params.error, params.metadata);
         break;
       
       case 'start_subtask':
         if (!phaseId || !subTaskId) {
-          return apiError('BAD_REQUEST', 'Phase ID and SubTask ID are required for start_subtask action');
+          return NextResponse.json({
+            success: false,
+            error: 'Phase ID and SubTask ID are required for start_subtask action'
+          }, { status: 400 });
         }
         await tracker.startSubTask(phaseId, subTaskId);
         break;
       
       case 'update_subtask_progress':
         if (!phaseId || !subTaskId || params.progress === undefined) {
-          return apiError('BAD_REQUEST', 'Phase ID, SubTask ID, and progress are required for update_subtask_progress action');
+          return NextResponse.json({
+            success: false,
+            error: 'Phase ID, SubTask ID, and progress are required for update_subtask_progress action'
+          }, { status: 400 });
         }
         await tracker.updateSubTaskProgress(phaseId, subTaskId, params.progress, params.metadata);
         break;
       
       case 'complete_subtask':
         if (!phaseId || !subTaskId) {
-          return apiError('BAD_REQUEST', 'Phase ID and SubTask ID are required for complete_subtask action');
+          return NextResponse.json({
+            success: false,
+            error: 'Phase ID and SubTask ID are required for complete_subtask action'
+          }, { status: 400 });
         }
         await tracker.completeSubTask(phaseId, subTaskId, params.metadata);
         break;
       
       case 'fail_subtask':
         if (!phaseId || !subTaskId || !params.error) {
-          return apiError('BAD_REQUEST', 'Phase ID, SubTask ID, and error are required for fail_subtask action');
+          return NextResponse.json({
+            success: false,
+            error: 'Phase ID, SubTask ID, and error message are required for fail_subtask action'
+          }, { status: 400 });
         }
         await tracker.failSubTask(phaseId, subTaskId, params.error, params.metadata);
         break;
       
       default:
-        return apiError('BAD_REQUEST', `Unknown action: ${action}`);
+        return NextResponse.json({
+          success: false,
+          error: `Unknown action: ${action}`
+        }, { status: 400 });
     }
 
-    return apiSuccess({ message: `Action ${action} completed successfully` });
+    return NextResponse.json({
+      success: true,
+      message: `Action ${action} completed successfully`
+    });
   } catch (error: unknown) {
     const errMessage = error instanceof Error ? error.message : 'Unknown error';
     logger.error('Failed to execute migration progress action', {
@@ -112,7 +150,10 @@ export async function POST(request: NextRequest) {
       migrationId: body?.migrationId
     });
 
-    return apiError('INTERNAL_ERROR', errMessage);
+    return NextResponse.json({
+      success: false,
+      error: errMessage
+    }, { status: 500 });
   }
 }
 
@@ -122,23 +163,35 @@ export async function PUT(request: NextRequest) {
     const { migrationId, estimateCompletion } = body;
 
     if (!migrationId) {
-      return apiError('BAD_REQUEST', 'Migration ID is required');
+      return NextResponse.json({
+        success: false,
+        error: 'Migration ID is required'
+      }, { status: 400 });
     }
 
     const tracker = new MigrationProgressTracker(migrationId);
 
     if (estimateCompletion) {
       const estimatedCompletion = await tracker.estimateCompletion();
-      return apiSuccess({
+      return NextResponse.json({
+        success: true,
+        data: {
           estimatedCompletion
-        });
+        }
+      });
     }
 
-    return apiError('BAD_REQUEST', 'No valid operation specified');
+    return NextResponse.json({
+      success: false,
+      error: 'No valid operation specified'
+    }, { status: 400 });
   } catch (error: unknown) {
     const errMessage = error instanceof Error ? error.message : 'Unknown error';
     logger.error('Failed to execute migration progress operation', { error: errMessage });
 
-    return apiError('INTERNAL_ERROR', errMessage);
+    return NextResponse.json({
+      success: false,
+      error: errMessage
+    }, { status: 500 });
   }
 }

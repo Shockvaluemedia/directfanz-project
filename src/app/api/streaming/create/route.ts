@@ -1,7 +1,5 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withArtistStreaming, createStreamSession } from '@/lib/streaming-auth';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 export async function POST(request: NextRequest) {
   return withArtistStreaming<any>(request, async (req) => {
@@ -10,11 +8,17 @@ export async function POST(request: NextRequest) {
       const { title, description, isPrivate = false } = body;
 
       if (!title || title.trim().length === 0) {
-        return apiError('BAD_REQUEST', 'Stream title is required');
+        return NextResponse.json(
+          { error: 'Stream title is required' },
+          { status: 400 }
+        );
       }
 
       if (title.length > 100) {
-        return apiError('BAD_REQUEST', 'Stream title must be 100 characters or less');
+        return NextResponse.json(
+          { error: 'Stream title must be 100 characters or less' },
+          { status: 400 }
+        );
       }
 
       // Create new stream session
@@ -25,11 +29,14 @@ export async function POST(request: NextRequest) {
       );
 
       if (!streamSession) {
-        return apiError('INTERNAL_ERROR', 'Failed to create stream session');
+        return NextResponse.json(
+          { error: 'Failed to create stream session' },
+          { status: 500 }
+        );
       }
 
       // Return stream details (excluding sensitive information)
-      return apiSuccess({
+      return NextResponse.json({
         streamId: streamSession.streamId,
         title,
         description,
@@ -39,8 +46,11 @@ export async function POST(request: NextRequest) {
         streamKey: streamSession.streamKey, // Only return to stream owner
       });
     } catch (error) {
-      logger.error('Stream creation error', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to create stream');
+      console.error('Stream creation error:', error);
+      return NextResponse.json(
+        { error: 'Failed to create stream' },
+        { status: 500 }
+      );
     }
   });
 }

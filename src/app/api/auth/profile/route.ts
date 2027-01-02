@@ -1,31 +1,39 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 
 // Force dynamic rendering for this route
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 import { getCurrentUser, updateUserProfile, updateProfileSchema } from '@/lib/auth-utils';
 import { z } from 'zod';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError, apiValidationError } from '@/lib/api-response';
 
 export async function GET() {
   try {
     const user = await getCurrentUser();
 
     if (!user) {
-      return apiError('UNAUTHORIZED', 'Authentication required',);
+      return NextResponse.json(
+        {
+          error: 'Authentication required',
+        },
+        { status: 401 }
+      );
     }
 
     // Return user profile without password
     const { password, ...userProfile } = user;
 
-    return apiSuccess({
+    return NextResponse.json({
       user: userProfile,
     });
   } catch (error) {
-    logger.error('Profile fetch error', {}, error as Error);
+    console.error('Profile fetch error:', error);
 
-    return apiError('INTERNAL_ERROR', 'Internal server error',);
+    return NextResponse.json(
+      {
+        error: 'Internal server error',
+      },
+      { status: 500 }
+    );
   }
 }
 
@@ -34,7 +42,12 @@ export async function PUT(request: NextRequest) {
     const user = await getCurrentUser();
 
     if (!user) {
-      return apiError('UNAUTHORIZED', 'Authentication required',);
+      return NextResponse.json(
+        {
+          error: 'Authentication required',
+        },
+        { status: 401 }
+      );
     }
 
     const body = await request.json();
@@ -48,21 +61,37 @@ export async function PUT(request: NextRequest) {
     // Return updated user data (without password)
     const { password, ...userProfile } = updatedUser;
 
-    return apiSuccess({
+    return NextResponse.json({
       message: 'Profile updated successfully',
       user: userProfile,
     });
   } catch (error) {
-    logger.error('Profile update error', {}, error as Error);
+    console.error('Profile update error:', error);
 
     if (error instanceof z.ZodError) {
-      return apiValidationError(error.errors);
+      return NextResponse.json(
+        {
+          error: 'Validation error',
+          details: error.issues,
+        },
+        { status: 400 }
+      );
     }
 
     if (error instanceof Error) {
-      return apiError('BAD_REQUEST', error.message,);
+      return NextResponse.json(
+        {
+          error: error.message,
+        },
+        { status: 400 }
+      );
     }
 
-    return apiError('INTERNAL_ERROR', 'Internal server error',);
+    return NextResponse.json(
+      {
+        error: 'Internal server error',
+      },
+      { status: 500 }
+    );
   }
 }

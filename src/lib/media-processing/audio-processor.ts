@@ -18,11 +18,12 @@ import path from 'path';
 import { logger } from '../logger';
 import { mediaProcessor, type ProcessingJob } from './core';
 
-// Upload to S3
+// Stores a processed file in the private bucket; returns its storage reference.
 const uploadToS3 = async (key: string, filePath: string) => {
   const data = await fs.readFile(filePath);
-  const { uploadFile } = await import('../s3');
-  return await uploadFile(key, data, 'application/octet-stream');
+  const { storeServerFile } = await import('@/lib/storage/uploads');
+  const { mimeFromExtension } = await import('@/lib/media-proxy');
+  return storeServerFile(key, data, mimeFromExtension(filePath));
 };
 
 // Audio Processing Configuration

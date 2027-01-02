@@ -1,18 +1,17 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { withFanStreaming, generateStreamAccessUrl, checkStreamAccess } from '@/lib/streaming-auth';
-import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
-export async function GET(
-  request: NextRequest,
-  { params }: { params: { streamId: string } }
-) {
+export async function GET(request: NextRequest, props: { params: Promise<{ streamId: string }> }) {
+  const params = await props.params;
   return withFanStreaming<any>(request, async (req) => {
     try {
       const { streamId } = params;
 
       if (!streamId) {
-        return apiError('BAD_REQUEST', 'Stream ID is required');
+        return NextResponse.json(
+          { error: 'Stream ID is required' },
+          { status: 400 }
+        );
       }
 
       // Check if user can access this stream
@@ -24,7 +23,10 @@ export async function GET(
       });
 
       if (!canAccess) {
-        return apiError('FORBIDDEN', 'Access denied to this stream');
+        return NextResponse.json(
+          { error: 'Access denied to this stream' },
+          { status: 403 }
+        );
       }
 
       // Generate signed access URL
@@ -36,10 +38,13 @@ export async function GET(
       );
 
       if (!accessUrl) {
-        return apiError('INTERNAL_ERROR', 'Failed to generate stream access URL');
+        return NextResponse.json(
+          { error: 'Failed to generate stream access URL' },
+          { status: 500 }
+        );
       }
 
-      return apiSuccess({
+      return NextResponse.json({
         streamId,
         accessUrl,
         expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(), // 1 hour from now
@@ -47,8 +52,11 @@ export async function GET(
         quality: 'adaptive',
       });
     } catch (error) {
-      logger.error('Stream access error', {}, error as Error);
-      return apiError('INTERNAL_ERROR', 'Failed to get stream access');
+      console.error('Stream access error:', error);
+      return NextResponse.json(
+        { error: 'Failed to get stream access' },
+        { status: 500 }
+      );
     }
   });
 }

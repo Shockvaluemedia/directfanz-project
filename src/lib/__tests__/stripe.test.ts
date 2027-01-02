@@ -39,12 +39,16 @@ const mockStripe = require('stripe')();
 import {
   createStripeConnectAccount,
   createAccountLink,
-  checkAccountOnboardingStatus,
   createStripeProduct,
   createStripePrice,
   createCheckoutSession,
   createOrRetrieveCustomer,
   createCustomerPortalSession,
+  calculatePlatformFeeCents,
+  DEFAULT_PLATFORM_FEE_PERCENT,
+  PLATFORM_FEE_RATE,
+  platformFeePercentForStripe,
+  resolvePlatformFeePercent,
 } from '../stripe';
 
 describe('Stripe Integration', () => {
@@ -57,28 +61,35 @@ describe('Stripe Integration', () => {
       const mockAccount = { id: 'acct_test123' };
       mockStripe.accounts.create.mockResolvedValue(mockAccount);
 
-      const result = await createStripeConnectAccount('test@example.com', 'Test Artist');
+      const result = await createStripeConnectAccount(
+        'test@example.com',
+        'Test Artist',
+        'artist-1'
+      );
 
-      expect(mockStripe.accounts.create).toHaveBeenCalledWith({
-        type: 'express',
-        email: 'test@example.com',
-        business_profile: {
-          name: 'Test Artist',
+      expect(mockStripe.accounts.create).toHaveBeenCalledWith(
+        {
+          type: 'express',
+          email: 'test@example.com',
+          business_profile: {
+            name: 'Test Artist',
+          },
+          capabilities: {
+            card_payments: { requested: true },
+            transfers: { requested: true },
+          },
         },
-        capabilities: {
-          card_payments: { requested: true },
-          transfers: { requested: true },
-        },
-      });
+        { idempotencyKey: expect.stringMatching(/^connect-account-artist-1-[0-9a-f]{16}$/) }
+      );
       expect(result).toBe('acct_test123');
     });
 
     it('should throw error when Stripe account creation fails', async () => {
       mockStripe.accounts.create.mockRejectedValue(new Error('Stripe error'));
 
-      await expect(createStripeConnectAccount('test@example.com', 'Test Artist')).rejects.toThrow(
-        'Failed to create Stripe Connect account'
-      );
+      await expect(
+        createStripeConnectAccount('test@example.com', 'Test Artist', 'artist-1')
+      ).rejects.toThrow('Failed to create Stripe Connect account');
     });
   });
 
@@ -100,40 +111,6 @@ describe('Stripe Integration', () => {
         type: 'account_onboarding',
       });
       expect(result).toBe('https://connect.stripe.com/setup/test');
-    });
-  });
-
-  describe('checkAccountOnboardingStatus', () => {
-    it('should return true for fully onboarded account', async () => {
-      const mockAccount = {
-        details_submitted: true,
-        charges_enabled: true,
-      };
-      mockStripe.accounts.retrieve.mockResolvedValue(mockAccount);
-
-      const result = await checkAccountOnboardingStatus('acct_test123');
-
-      expect(result).toBe(true);
-    });
-
-    it('should return false for incomplete account', async () => {
-      const mockAccount = {
-        details_submitted: false,
-        charges_enabled: false,
-      };
-      mockStripe.accounts.retrieve.mockResolvedValue(mockAccount);
-
-      const result = await checkAccountOnboardingStatus('acct_test123');
-
-      expect(result).toBe(false);
-    });
-
-    it('should return false when account retrieval fails', async () => {
-      mockStripe.accounts.retrieve.mockRejectedValue(new Error('Account not found'));
-
-      const result = await checkAccountOnboardingStatus('acct_test123');
-
-      expect(result).toBe(false);
     });
   });
 
@@ -223,9 +200,7 @@ describe('Stripe Integration', () => {
           metadata,
           subscription_data: {
             metadata,
-          },
-          payment_intent_data: {
-            application_fee_amount: 50, // 5% of $10.00
+            application_fee_percent: 10,
           },
         },
         {
@@ -233,6 +208,14 @@ describe('Stripe Integration', () => {
         }
       );
       expect(result).toBe('https://checkout.stripe.com/test');
+    });
+  });
+
+  describe('platformFeePercentForStripe', () => {
+    it('turns the fee rate into a percent with at most two decimals', () => {
+      expect(platformFeePercentForStripe(0.1)).toBe(10);
+      expect(platformFeePercentForStripe(0.075)).toBe(7.5);
+      expect(platformFeePercentForStripe(0.12345)).toBe(12.35);
     });
   });
 
@@ -301,5 +284,24 @@ describe('Stripe Integration', () => {
       );
       expect(result).toBe('https://billing.stripe.com/test');
     });
+  });
+});
+
+describe('platform fee', () => {
+  it('defaults to 10% on every checkout', () => {
+    expect(DEFAULT_PLATFORM_FEE_PERCENT).toBe(10);
+    expect(PLATFORM_FEE_RATE).toBe(0.1);
+    expect(calculatePlatformFeeCents(1000)).toBe(100);
+    expect(calculatePlatformFeeCents(333)).toBe(33);
+  });
+
+  it('reads PLATFORM_FEE_PERCENT and ignores values nobody would choose', () => {
+    expect(resolvePlatformFeePercent(undefined)).toBe(10);
+    expect(resolvePlatformFeePercent('')).toBe(10);
+    expect(resolvePlatformFeePercent('7.5')).toBe(7.5);
+    expect(resolvePlatformFeePercent('0')).toBe(0);
+    expect(resolvePlatformFeePercent('abc')).toBe(10);
+    expect(resolvePlatformFeePercent('-1')).toBe(10);
+    expect(resolvePlatformFeePercent('80')).toBe(10);
   });
 });

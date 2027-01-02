@@ -1,18 +1,18 @@
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
-import { apiSuccess, apiError } from '@/lib/api-response';
 
 // GET /api/campaigns/[id]/analytics - Get campaign analytics
-export async function GET(request: NextRequest, { params }: { params: { id: string } }) {
+export async function GET(request: NextRequest, props: { params: Promise<{ id: string }> }) {
+  const params = await props.params;
   try {
     const { id: campaignId } = params;
     const session = await getServerSession(authOptions);
 
     if (!session?.user?.id) {
-      return apiError('UNAUTHORIZED', 'Unauthorized');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     // Check if campaign exists and user has access
@@ -22,12 +22,12 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     });
 
     if (!campaign) {
-      return apiError('NOT_FOUND', 'Campaign not found');
+      return NextResponse.json({ error: 'Campaign not found' }, { status: 404 });
     }
 
     // Only campaign owner or admin can view analytics
     if (campaign.artistId !== session.user.id && session.user.role !== 'ADMIN') {
-      return apiError('FORBIDDEN', 'Access denied');
+      return NextResponse.json({ error: 'Access denied' }, { status: 403 });
     }
 
     // Get campaign analytics from existing data
@@ -58,7 +58,7 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
     });
 
     if (!analyticsData) {
-      return apiError('NOT_FOUND', 'Analytics data not found');
+      return NextResponse.json({ error: 'Analytics data not found' }, { status: 404 });
     }
 
     // Calculate key metrics
@@ -181,9 +181,9 @@ export async function GET(request: NextRequest, { params }: { params: { id: stri
       },
     };
 
-    return apiSuccess(analytics);
+    return NextResponse.json(analytics);
   } catch (error) {
     logger.error('Error fetching campaign analytics', { campaignId: params.id }, error as Error);
-    return apiError('INTERNAL_ERROR', 'Internal server error');
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }
