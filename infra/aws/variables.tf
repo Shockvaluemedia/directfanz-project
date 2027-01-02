@@ -44,37 +44,45 @@ variable "availability_zones" {
 # --- Domain, DNS and TLS ---------------------------------------------------
 
 variable "domain_name" {
-  description = "Apex domain. Registration stays at the current registrar; DNS moves to Route 53."
+  description = "Apex domain. Registration stays at Hostinger. DNS stays in the existing Route 53 zone."
   type        = string
   default     = "directfanz.io"
 }
 
-variable "existing_dns_records" {
-  description = <<-EOT
-    Records copied from the current DNS host into the new Route 53 zone before the
-    name servers are switched (mail, verification TXT and so on). Key is any unique
-    label. The current site's own records go in existing_site_records instead.
-    Values are public DNS data, not secrets.
-  EOT
-  type = map(object({
-    name    = string # "" for the apex, or a label such as "www" or "em1234"
-    type    = string
-    ttl     = optional(number, 300)
-    records = list(string)
-  }))
-  default = {}
+variable "dns_account_id" {
+  description = "AWS account that holds the existing directfanz.io public hosted zone."
+  type        = string
+  default     = "958972795537"
+}
+
+variable "dns_hosted_zone_id" {
+  description = "ID of the existing public hosted zone for directfanz.io in the management account, for example Z0123456789ABC. Required before plan or apply."
+  type        = string
 
   validation {
-    condition     = alltrue([for r in var.existing_dns_records : !(contains(["", "@", "www"], r.name) && contains(["A", "AAAA", "CNAME"], r.type))])
-    error_message = "Put the apex and www A or CNAME records in existing_site_records, and leave their AAAA records out: the load balancer is IPv4 only."
+    condition     = can(regex("^Z[A-Z0-9]+$", var.dns_hosted_zone_id))
+    error_message = "Give the Route 53 hosted zone ID, which starts with Z."
   }
+}
+
+variable "dns_role_arn" {
+  description = "Role in the management account that Terraform assumes to write records in that one hosted zone. Create it by hand first; see README.md."
+  type        = string
+  default     = "arn:aws:iam::958972795537:role/directfanz-prod-dns"
+}
+
+variable "dns_role_external_id" {
+  description = "External ID required by the DNS role trust policy. Leave empty only if the role has no ExternalId condition."
+  type        = string
+  default     = "directfanz-prod-dns"
 }
 
 variable "existing_site_records" {
   description = <<-EOT
-    Where the apex and www point today, used until site_on_aws is true. Leave the
-    values in place at cutover: the records are switched in place, and setting
-    site_on_aws back to false restores them.
+    Where the apex and www point today, used until site_on_aws is true. The
+    existing zone holds only NS and SOA, so leave this empty. If you later add
+    values, leave them in place at cutover: the records are switched in place,
+    and setting site_on_aws back to false restores them.
   EOT
   type = map(object({
     type    = string
@@ -92,8 +100,9 @@ variable "existing_site_records" {
 variable "enable_https" {
   description = <<-EOT
     Phase switch. false: the load balancer serves plain HTTP on its own AWS address
-    for the first test deploy. true: wait for the ACM certificate (needs the name
-    servers switched to Route 53), serve HTTPS on 443, redirect HTTP to HTTPS.
+    for the first test deploy. true: wait for the ACM certificate (the validation
+    records must already be in the existing zone), serve HTTPS on 443, redirect
+    HTTP to HTTPS.
   EOT
   type        = bool
   default     = false
@@ -120,7 +129,7 @@ variable "allowed_cidrs" {
 }
 
 variable "site_on_aws" {
-  description = "Cutover switch. true points directfanz.io and www at the load balancer in Route 53."
+  description = "Cutover switch. true points directfanz.io and www at the load balancer in the existing Route 53 zone."
   type        = bool
   default     = false
 }

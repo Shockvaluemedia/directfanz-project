@@ -11,14 +11,16 @@ enable_schedules = false
 public_access = false
 allowed_cidrs = [] # for example ["203.0.113.7/32"]
 
-# Copy today's records from the current DNS host before switching name servers.
-# Example shapes only; replace with the real records.
-existing_dns_records = {
-  # mail = { name = "", type = "MX",  records = ["10 mx1.example.net"] }
-  # spf  = { name = "", type = "TXT", records = ["v=spf1 include:example.net ~all"] }
-}
+# Existing public hosted zone for directfanz.io in account 958972795537.
+# Read the ID in that account: Route 53 → Hosted zones → directfanz.io.
+dns_hosted_zone_id = "ZREPLACEWITHREALZONEID"
 
-# Where the site points today. Leave these in place at cutover.
+# Role created by hand in 958972795537. See README.md.
+# dns_role_arn         = "arn:aws:iam::958972795537:role/directfanz-prod-dns"
+# dns_role_external_id = "directfanz-prod-dns"
+
+# The zone holds only NS and SOA today. Leave this empty unless apex or www
+# already point somewhere you need to keep until cutover.
 existing_site_records = {
   # apex = { type = "A",     records = ["203.0.113.10"] }
   # www  = { type = "CNAME", records = ["current-host.example.net"] }

@@ -1,6 +1,11 @@
-output "route53_name_servers" {
-  description = "Set these four as the name servers for directfanz.io at the registrar (after copying records)."
-  value       = aws_route53_zone.main.name_servers
+output "route53_zone_id" {
+  description = "Existing public hosted zone for directfanz.io. Name servers stay as they are."
+  value       = data.aws_route53_zone.main.zone_id
+}
+
+output "route53_zone_name_servers" {
+  description = "Name servers already delegated for directfanz.io. Do not change them at the registrar."
+  value       = data.aws_route53_zone.main.name_servers
 }
 
 output "load_balancer_url" {

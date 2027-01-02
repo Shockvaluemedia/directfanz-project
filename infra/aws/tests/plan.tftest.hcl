@@ -2,6 +2,24 @@
 # no AWS calls, nothing created.
 
 mock_provider "aws" {
+  alias = "dns"
+
+  mock_data "aws_route53_zone" {
+    defaults = {
+      zone_id      = "Z0123456789ABC"
+      name         = "directfanz.io."
+      private_zone = false
+      name_servers = [
+        "ns-1.awsdns-01.com",
+        "ns-2.awsdns-02.net",
+        "ns-3.awsdns-03.org",
+        "ns-4.awsdns-04.co.uk",
+      ]
+    }
+  }
+}
+
+mock_provider "aws" {
   mock_resource "aws_iam_openid_connect_provider" {
     defaults = {
       arn = "arn:aws:iam::776498672997:oidc-provider/token.actions.githubusercontent.com"
@@ -57,7 +75,8 @@ mock_provider "aws" {
 }
 
 variables {
-  alert_email = "alerts@example.com"
+  alert_email        = "alerts@example.com"
+  dns_hosted_zone_id = "Z0123456789ABC"
 }
 
 run "phase_1_test_address" {
@@ -70,6 +89,10 @@ run "phase_1_test_address" {
   assert {
     condition     = length(aws_route53_record.site) == 0
     error_message = "Phase 1 must not point the domain at AWS."
+  }
+  assert {
+    condition     = length(aws_route53_record.cert_validation) == 2 && aws_route53_record.caa.type == "CAA"
+    error_message = "Phase 1 must write certificate validation and CAA records in the existing zone."
   }
   assert {
     condition     = length(aws_cloudwatch_event_rule.cron) == 0 && length(aws_cloudwatch_event_rule.ivs_stream_state) == 0
@@ -118,14 +141,14 @@ run "before_cutover" {
   }
 }
 
-run "refuses_site_records_in_the_wrong_list" {
+run "refuses_a_zone_id_that_is_not_a_zone_id" {
   command = plan
 
   variables {
-    existing_dns_records = { site = { name = "", type = "A", records = ["203.0.113.10"] } }
+    dns_hosted_zone_id = "directfanz.io"
   }
 
-  expect_failures = [var.existing_dns_records]
+  expect_failures = [var.dns_hosted_zone_id]
 }
 
 run "phase_2_https_and_cutover" {

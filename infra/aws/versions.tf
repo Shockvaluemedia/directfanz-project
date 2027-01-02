@@ -26,6 +26,22 @@ provider "aws" {
   }
 }
 
+# Route 53 records for directfanz.io live in the management account. This
+# provider assumes a role there that can change only that one hosted zone.
+# The role is created by hand; see README.md. Route 53 records are not tagged.
+provider "aws" {
+  alias  = "dns"
+  region = var.aws_region
+
+  allowed_account_ids = [var.dns_account_id]
+
+  assume_role {
+    role_arn     = var.dns_role_arn
+    session_name = "directfanz-terraform-dns"
+    external_id  = var.dns_role_external_id != "" ? var.dns_role_external_id : null
+  }
+}
+
 locals {
   name = "${var.project}-${var.environment}"
 

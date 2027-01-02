@@ -23,7 +23,7 @@ Sonic Launchpad and Sonic Rights stay off until `see_integration_enabled`.
 | Cache | `data.tf` | ElastiCache Valkey 8, cache.t4g.micro, encrypted at rest and in transit (`rediss://`). |
 | Files | `storage.tf` | Private S3 bucket, all public access blocked, TLS only, encrypted, versioned (old versions gone after 30 days), CORS for signed browser uploads. |
 | Listening parties | `app.tf` | Task role may create and manage only IVS channels tagged `Project=directfanz`. Playback key pair is made by hand (below). |
-| Domain | `dns.tf` | Route 53 zone for directfanz.io, copied records, ACM certificate for apex and www, CAA, and (at cutover) apex/www aliases to the load balancer. www redirects to the apex. |
+| Domain | `dns.tf` | Uses the existing public Route 53 zone for directfanz.io in the management account (958972795537). Writes ACM validation records, CAA, and (at cutover) apex/www aliases to the load balancer. Does not create a zone or change name servers. www redirects to the apex. |
 | Scheduled calls and IVS events | `schedules.tf` | EventBridge POSTs `/api/cron/marketing-events` every 5 min, `/api/cron/party-reminders` every 10 min, `/api/cron/ticket-refunds` every 15 min and `/api/cron/account-deletions` every hour, and forwards IVS "Stream Start"/"Stream End" events to `/api/webhooks/ivs` (so OBS-only parties go live and end by themselves), all with `Authorization: Bearer <CRON_SECRET>`. Off until switched on. |
 | Database tunnel | `db-access.tf` + `scripts/db-tunnel.sh` | No standing access. A one-off ARM task (no secrets, SSM-only role, own security group) that the script starts with ECS Exec, port-forwards to RDS through, and stops on exit. It also stops itself after the time given (4 hours at most). |
 | Alerts | `monitoring.tf` | $100 monthly budget (80% actual, 100% forecast) and alarms for no healthy task, memory over 85%, 5xx bursts and low database storage, by email. |
@@ -59,45 +59,80 @@ come from GitHub environment variables in the deploy workflow. The browser
 finds the chat server through `NEXT_PUBLIC_WEBSOCKET_URL`; left unset it uses
 the site's own address, which is right here because one task serves both.
 
+## DNS role in the management account (create by hand)
+
+directfanz.io is registered at Hostinger. Its DNS is the existing public
+hosted zone in the Organization management account, 958972795537. That zone
+holds only NS and SOA today. Keep it. Do not create a second zone, and do
+not change the name servers.
+
+Terraform in directfanz-prod assumes a role in 958972795537 and writes only
+the records this site needs: ACM DNS validation, CAA, and later the apex and
+www aliases. Create that role before the first `terraform plan`.
+
+1. In 958972795537, open the existing `directfanz.io` hosted zone and copy
+   its zone ID (starts with `Z`). Put that value in `dns_hosted_zone_id`.
+2. Create IAM role `directfanz-prod-dns` with the trust policy in
+   `dns-role-trust.json`. Replace `TERRAFORM_OPERATOR_ARN` with the IAM user
+   or role in 776498672997 that will run Terraform. The ExternalId is
+   `directfanz-prod-dns` unless you change `dns_role_external_id`.
+3. Attach the permissions policy in `dns-role-policy.json`. Replace
+   `HOSTED_ZONE_ID` with the zone ID from step 1. The role can read that one
+   zone and change records in it. It cannot create or delete zones, and it
+   cannot touch any other zone. `route53:GetChange` is required so Terraform
+   can wait for a record change to finish; change IDs are not zone-scoped.
+4. In 776498672997, the identity that runs Terraform needs
+   `sts:AssumeRole` on `arn:aws:iam::958972795537:role/directfanz-prod-dns`.
+5. Leave Hostinger pointing at the existing zone's name servers.
+
+The default provider still refuses any account other than 776498672997. The
+`aws.dns` provider refuses any account other than 958972795537.
+
 ## Order of steps (each needs a yes)
 
-1. **State bucket.** Create the S3 bucket named in `backend.hcl.example` with
-   versioning and encryption on, then `cp backend.hcl.example backend.hcl` and
+1. **State bucket.** In 776498672997, create the S3 bucket named in
+   `backend.hcl.example` (`directfanz-terraform-state-776498672997`) with
+   versioning, default encryption, and Block Public Access on. Then
+   `cp backend.hcl.example backend.hcl` and
    `terraform init -backend-config=backend.hcl`. Use an administrator sign-in
    for the directfanz-prod account; Terraform refuses any other account.
-2. **Variables.** `cp terraform.tfvars.example terraform.tfvars`, set
-   `alert_email`, put the testers' addresses in `allowed_cidrs`, and copy every current directfanz.io DNS record: the
-   apex and www into `existing_site_records`, the rest (mail, verification TXT)
-   into `existing_dns_records`.
-3. **Phase 1 apply.** `terraform plan`, review, then `terraform apply`. This
-   creates everything (the bill starts here) with the site on the load
-   balancer's own HTTP address. It changes nothing at the registrar.
-4. **Secrets.** Generate fresh values on your own computer, leave the Stripe
+2. **DNS role and zone ID.** Create the role in 958972795537 as described
+   above, and note the existing hosted zone ID.
+3. **Variables.** `cp terraform.tfvars.example terraform.tfvars`, set
+   `alert_email` and `dns_hosted_zone_id`, and put the testers' addresses in
+   `allowed_cidrs`. Leave `existing_site_records` empty: the zone has no apex
+   or www records today.
+4. **Phase 1 apply.** `terraform plan`, review, then `terraform apply`. This
+   creates everything in 776498672997 (the bill starts here) with the site on
+   the load balancer's own HTTP address. It also writes the certificate
+   validation records and CAA into the existing zone. It changes nothing at
+   the registrar.
+5. **Secrets.** Generate fresh values on your own computer, leave the Stripe
    keys as empty strings, and save the whole JSON straight into the
    `directfanz-prod/app` secret, for example with
    `aws secretsmanager put-secret-value --secret-id directfanz-prod/app --secret-string file://app-secret.json`,
-   then delete the local file. Never reuse the leaked values.
-5. **IVS playback key.** Make a P-384 key pair locally, import the public
+   then delete the local file. Never reuse the leaked values. Include
+   `DB_APP_PASSWORD`. Every key in `app_secret_keys` must be present; an empty
+   string is fine for a feature that is off.
+6. **IVS playback key.** Make a P-384 key pair locally, import the public
    half with `aws ivs import-playback-key-pair`, put the private half in the
    app secret as `IVS_PLAYBACK_PRIVATE_KEY`, and set
    `ivs_playback_key_pair_arn`.
-6. **GitHub.** Create the `production` environment with required reviewers,
+7. **GitHub.** Create the `production` environment with required reviewers,
    and set its variable `AWS_DEPLOY_ROLE_ARN` to the `github_deploy_role_arn`
    output. Optional variables: `NEXT_PUBLIC_APP_URL`,
    `NEXT_PUBLIC_SENTRY_DSN`.
-7. **First deploy.** Run "Deploy to AWS (manual)" from `main`. It builds the
+8. **First deploy.** Run "Deploy to AWS (manual)" from `main`. It builds the
    image, starts it once against a throwaway database, pushes it, runs the migrations, and rolls the service. Check that the public pages
    load on the `load_balancer_url` output. Sign-in only works over HTTPS (its
-   cookies are refused on plain HTTP), so test accounts after step 10.
-8. **Name servers.** At the registrar, replace directfanz.io's name servers
-   with the four in the `route53_name_servers` output. The site keeps working
-   from the copied records.
+   cookies are refused on plain HTTP), so test accounts after step 9.
 9. **Phase 2 apply.** Set `enable_https = true` and apply. Terraform waits for
    the certificate, then serves HTTPS. Run the deploy again so the app gets its
-   new address (see below).
+   new address (see below). Name servers stay unchanged.
 10. **Cutover.** Set `site_on_aws = true` and apply. The apex and www records
-    are switched in place, each in one step. Leave `existing_site_records` as it
-    is: setting `site_on_aws` back to false points the domain at the old site.
+    are written as aliases to the load balancer. Leave `existing_site_records`
+    as it is: setting `site_on_aws` back to false removes those aliases when
+    the map is empty, or restores the saved records when it is not.
 11. **Scheduled calls and IVS events.** Set `enable_schedules = true` and apply, then copy the
     cron secret into the EventBridge connection once (the value never enters
     Terraform):
@@ -152,8 +187,9 @@ has no AWS credentials.
 
 ## Known limits
 
-- Nothing has run against real AWS: permissions, the certificate wait, the
-  tunnel and Valkey over TLS are first proven by the phase 1 apply.
+- Nothing has run against real AWS: permissions, the cross-account DNS role,
+  the certificate wait, the tunnel and Valkey over TLS are first proven by
+  the phase 1 apply.
 - One task only. A second copy needs a socket.io Redis adapter first.
 - While the site is closed, Stripe and the other apps can't reach it either.
   Before test payments or the app links are turned on, either open the site or

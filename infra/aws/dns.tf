@@ -1,25 +1,22 @@
-# Route 53 zone for directfanz.io. Registration stays at the current registrar;
-# only the name servers change there (by hand, after this zone holds copies of
-# the current records). See README.md for the order of steps.
+# DNS for directfanz.io stays in the existing public Route 53 zone in the
+# Organization management account (958972795537). Registration stays at
+# Hostinger, and the name servers stay as they are. This stack does not create
+# a zone. It writes only the records the site needs, through a role in that
+# account that can change this one zone. See README.md.
 
-resource "aws_route53_zone" "main" {
-  name    = var.domain_name
-  comment = "DirectFanz. Name servers set at the registrar by hand."
+data "aws_route53_zone" "main" {
+  provider = aws.dns
+  zone_id  = var.dns_hosted_zone_id
 }
 
-# Copies of the records that exist at the current DNS host today, except the
-# site's own (see aws_route53_record.site).
-resource "aws_route53_record" "existing" {
-  for_each = var.existing_dns_records
-
-  zone_id = aws_route53_zone.main.zone_id
-  name    = each.value.name == "" ? var.domain_name : "${each.value.name}.${var.domain_name}"
-  type    = each.value.type
-  ttl     = each.value.ttl
-  records = each.value.records
+locals {
+  dns_zone_id = data.aws_route53_zone.main.zone_id
 }
 
 # --- Certificate -----------------------------------------------------------
+# The certificate lives in directfanz-prod. Validation records go in the
+# existing zone, which the public internet already uses, so ACM can see them
+# as soon as they are written.
 
 resource "aws_acm_certificate" "site" {
   domain_name               = var.domain_name
@@ -28,21 +25,30 @@ resource "aws_acm_certificate" "site" {
 
   lifecycle {
     create_before_destroy = true
+
+    precondition {
+      condition     = trimsuffix(data.aws_route53_zone.main.name, ".") == var.domain_name
+      error_message = "dns_hosted_zone_id must be the existing public zone for domain_name."
+    }
+
+    precondition {
+      condition     = data.aws_route53_zone.main.private_zone != true
+      error_message = "dns_hosted_zone_id must be a public hosted zone."
+    }
   }
 }
 
-# Validation records go in the zone right away; ACM can only see them once the
-# registrar points the domain at Route 53's name servers.
 locals {
   cert_domains = [var.domain_name, "www.${var.domain_name}"]
   cert_dvo     = { for o in aws_acm_certificate.site.domain_validation_options : o.domain_name => o }
 }
 
 resource "aws_route53_record" "cert_validation" {
+  provider = aws.dns
   # Keys are known at plan time; values come from ACM.
   for_each = toset(local.cert_domains)
 
-  zone_id         = aws_route53_zone.main.zone_id
+  zone_id         = local.dns_zone_id
   name            = local.cert_dvo[each.key].resource_record_name
   type            = local.cert_dvo[each.key].resource_record_type
   ttl             = 300
@@ -65,14 +71,18 @@ resource "aws_acm_certificate_validation" "site" {
 # provider swaps old for new in one Route 53 transaction. Separate resources
 # would race: the new record can't be created while the old one still exists.
 # The load balancer is IPv4 only, so there are no AAAA records.
+# Until site_on_aws is true, nothing is written unless existing_site_records
+# names the apex or www. The zone holds only NS and SOA today, so leave that
+# map empty.
 locals {
   site_record_names = { apex = var.domain_name, www = "www.${var.domain_name}" }
 }
 
 resource "aws_route53_record" "site" {
+  provider = aws.dns
   for_each = var.site_on_aws ? local.site_record_names : { for k, v in local.site_record_names : k => v if contains(keys(var.existing_site_records), k) }
 
-  zone_id = aws_route53_zone.main.zone_id
+  zone_id = local.dns_zone_id
   name    = each.value
   type    = var.site_on_aws ? "A" : var.existing_site_records[each.key].type
   ttl     = var.site_on_aws ? null : var.existing_site_records[each.key].ttl
@@ -90,10 +100,11 @@ resource "aws_route53_record" "site" {
 
 # CAA: only Amazon may issue certificates for the domain.
 resource "aws_route53_record" "caa" {
-  zone_id = aws_route53_zone.main.zone_id
-  name    = var.domain_name
-  type    = "CAA"
-  ttl     = 3600
+  provider = aws.dns
+  zone_id  = local.dns_zone_id
+  name     = var.domain_name
+  type     = "CAA"
+  ttl      = 3600
   records = [
     "0 issue \"amazon.com\"",
     "0 issue \"amazontrust.com\"",
